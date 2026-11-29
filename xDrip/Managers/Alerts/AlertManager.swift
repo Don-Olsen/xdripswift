@@ -54,19 +54,22 @@ public class AlertManager: NSObject {
     }
 
     static func highSoonNotificationBody(_ prediction: HighSoonAdvisoryPolicy.Prediction,
-                                         usesMgDl: Bool) -> String {
+                                         usesMgDl: Bool, isFollowUp: Bool = false) -> String {
         let glucoseText = prediction.peakMgdl.mgDlToMmolAndToString(mgDl: usesMgDl)
         let unit = usesMgDl ? "mg/dL" : "mmol/L"
         let minutes = max(0, Int(ceil(prediction.peakDate.timeIntervalSince(prediction.windowStart) / 60)))
         let timeText = minutes == 0 ? "nu" : "om \(minutes) min"
-        return "Forventet højt blodsukker: ca. \(glucoseText) \(unit) \(timeText). Åbn beregner."
+        let advice = isFollowUp ? "Korrektion kan stadig være relevant." : "Mulig korrektion."
+        return "\(advice) Forventet ca. \(glucoseText) \(unit) \(timeText). Åbn beregner for en ny vurdering."
     }
 
     /// The optional advice owns only this request; disabling it cannot dismiss measured alarms.
     static func clearHighSoonNotifications(
+        defaults: UserDefaults = .standard,
         removePending: ([String]) -> Void = { UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: $0) },
         removeDelivered: ([String]) -> Void = { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: $0) }
     ) {
+        _ = markHighSoonWithdrawn(defaults: defaults)
         let identifiers = [HighSoonAdvisoryPolicy.notificationIdentifier]
         removePending(identifiers)
         removeDelivered(identifiers)
@@ -149,6 +152,9 @@ public class AlertManager: NSObject {
     private var mealQuietGenerations: [AlertKind: Int] = [:]
     private var mealQuietRequestIDs: [AlertKind: UUID] = [:]
     private static let highSoonPendingRequestKey = "highSoonPendingRequestID"
+    private static let highSoonCurrentRequestKey = "highSoonCurrentRequestID"
+    private var highSoonAssessment: (date: Date, sensorID: String?, hasNotice: Bool)?
+    private var highSoonRequestRevision: (id: String, revision: Int)?
     
     // MARK: - initializer
     
@@ -409,6 +415,49 @@ public class AlertManager: NSObject {
         }
     }
 
+    static func ownsHighSoonNotification(_ content: UNNotificationContent, defaults: UserDefaults = .standard) -> Bool {
+        guard let id = content.userInfo[highSoonCurrentRequestKey] as? String, !id.isEmpty else { return false }
+        return defaults.string(forKey: highSoonCurrentRequestKey) == id
+    }
+
+    static func isCurrentHighSoonNotification(_ content: UNNotificationContent,
+                                              defaults: UserDefaults = .standard, at now: Date = .now) -> Bool {
+        guard let scheduledAt = defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date else { return false }
+        return ownsHighSoonNotification(content, defaults: defaults) &&
+            (0...GlucoseForecastEngine.configuration.maximumGlucoseAgeSeconds).contains(now.timeIntervalSince(scheduledAt))
+    }
+
+    // An empty ID marks a withdrawn notice. A missing ID with an existing reservation can
+    // be a pre-upgrade notification; remove it once without resetting the repeat limit.
+    private static func markHighSoonWithdrawn(defaults: UserDefaults) -> Bool {
+        if let id = defaults.string(forKey: highSoonCurrentRequestKey) {
+            guard !id.isEmpty else { return false }
+        } else if defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) == nil {
+            return false
+        }
+        defaults.set("", forKey: highSoonCurrentRequestKey)
+        return true
+    }
+
+    @MainActor
+    func withdrawHighSoonAdvice(defaults: UserDefaults = .standard,
+                                clearNotifications: (@MainActor () -> Void)? = nil) {
+        highSoonAssessment = nil
+        highSoonRequestRevision = nil
+        if Self.markHighSoonWithdrawn(defaults: defaults) {
+            (clearNotifications ?? { Self.clearHighSoonNotifications(defaults: defaults) })()
+        }
+    }
+
+    @MainActor
+    func withdrawHighSoonAdvice(afterBolusAtRevision revision: Int, defaults: UserDefaults = .standard,
+                                clearNotifications: (@MainActor () -> Void)? = nil) {
+        // A newer forecast may already include this commit when its main-queue notice arrives.
+        if let current = highSoonRequestRevision, current.id == defaults.string(forKey: Self.highSoonCurrentRequestKey),
+           current.revision >= revision { return }
+        withdrawHighSoonAdvice(defaults: defaults, clearNotifications: clearNotifications)
+    }
+
     /// Optional forecast advice uses the current ordinary high rule's threshold and schedule.
     /// It does not create an AlertKind, change measured alarms, or carry a calculated dose.
     /// The caller supplies the same durable, latest-reading-checked result used by Low Soon.
@@ -425,29 +474,45 @@ public class AlertManager: NSObject {
             let suppressed = MealQuietManager.shared.shouldSuppressHighSoon()
             return (suppressed, mealQuietGenerations[.high, default: 0])
         }
+        let clear: @MainActor () -> Void = clearNotifications ?? { Self.clearHighSoonNotifications(defaults: defaults) }
+        func withdraw() { withdrawHighSoonAdvice(defaults: defaults, clearNotifications: clear) }
         let quietAtScheduling = quietState()
         let silenceRevision = SelectiveAlarmSilence.revision(defaults: defaults)
         guard !SelectiveAlarmSilence.isActive(at: now, defaults: defaults),
               !quietAtScheduling.suppressed,
-              HighSoonAdvisoryPolicy.isEnabled(defaults: defaults) else { return }
+              HighSoonAdvisoryPolicy.isEnabled(defaults: defaults) else { withdraw(); return }
         let (entry, _) = alertEntriesAccessor.getCurrentAndNextAlertEntry(
             forAlertKind: .high, forWhen: now, alertTypesAccessor: alertTypesAccessor)
         guard !entry.isDisabled, entry.alertType.enabled,
-              !(defaults.snoozeAllAlertsUntilDate.map { $0 > now } ?? false) else { return }
+              !(defaults.snoozeAllAlertsUntilDate.map { $0 > now } ?? false) else { withdraw(); return }
         let snooze = getSnoozeParameters(alertKind: .high)
         if snooze.snoozePeriodInMinutes > 0,
            let until = snooze.snoozeTimeStamp?.addingTimeInterval(Double(snooze.snoozePeriodInMinutes) * 60),
-           until >= now { return }
+           until >= now { withdraw(); return }
         guard let prediction = HighSoonAdvisoryPolicy.prediction(from: outcome,
             expectedReferenceDate: expectedReferenceDate, expectedSensorID: expectedSensorID,
             expectedGlucoseMgdl: expectedGlucoseMgdl, highLimitMgdl: Double(entry.value), at: now)
-        else { return }
+        else { withdraw(); return }
         let previousReservation = defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date
-        guard HighSoonAdvisoryPolicy.maySchedule(lastScheduled: previousReservation, at: now) else { return }
+        let isContinuous = highSoonAssessment.map { previous in
+            let gap = expectedReferenceDate.timeIntervalSince(previous.date)
+            return expectedSensorID != nil && previous.sensorID == expectedSensorID &&
+                (0...GlucoseForecastEngine.configuration.maximumHistoryGapSeconds).contains(gap)
+        } ?? false
+        let isFollowUp = isContinuous && highSoonAssessment?.hasNotice == true &&
+            defaults.string(forKey: Self.highSoonCurrentRequestKey)?.isEmpty == false
+        if !HighSoonAdvisoryPolicy.maySchedule(lastScheduled: previousReservation, at: now) {
+            if !isContinuous { withdraw() }
+            highSoonAssessment = (expectedReferenceDate, expectedSensorID, isFollowUp)
+            return
+        }
 
         let content = UNMutableNotificationContent()
         content.title = "Højt om lidt"
-        content.body = Self.highSoonNotificationBody(prediction, usesMgDl: defaults.bloodGlucoseUnitIsMgDl)
+        let requestID = UUID().uuidString
+        content.userInfo = [Self.highSoonCurrentRequestKey: requestID]
+        content.body = Self.highSoonNotificationBody(prediction, usesMgDl: defaults.bloodGlucoseUnitIsMgDl,
+            isFollowUp: isFollowUp && defaults.string(forKey: Self.highSoonPendingRequestKey) == nil)
         content.categoryIdentifier = HighSoonAdvisoryPolicy.categoryIdentifier
         content.sound = HighSoonAdvisorySound.load(defaults: defaults).notificationSound
         content.interruptionLevel = .active
@@ -456,10 +521,11 @@ public class AlertManager: NSObject {
         let add: (UNNotificationRequest, @escaping @Sendable (Error?) -> Void) -> Void = schedule ?? { [uNUserNotificationCenter] request, completion in
             uNUserNotificationCenter.add(request, withCompletionHandler: completion)
         }
-        let clear: @MainActor () -> Void = clearNotifications ?? { Self.clearHighSoonNotifications() }
         // The UUID distinguishes overlapping replies, including two attempts using the same
         // timestamp or different AlertManager instances. Only its owner may undo a reservation.
-        let requestID = UUID().uuidString
+        highSoonAssessment = (expectedReferenceDate, expectedSensorID, true)
+        highSoonRequestRevision = outcome.highAdvisory.map { (requestID, $0.treatmentRevision) }
+        defaults.set(requestID, forKey: Self.highSoonCurrentRequestKey)
         defaults.set(requestID, forKey: Self.highSoonPendingRequestKey)
         defaults.set(now, forKey: HighSoonAdvisoryPolicy.lastScheduledKey)
         add(request) { [weak self] error in
@@ -477,11 +543,20 @@ public class AlertManager: NSObject {
                         defaults.removeObject(forKey: HighSoonAdvisoryPolicy.lastScheduledKey)
                     }
                     defaults.removeObject(forKey: Self.highSoonPendingRequestKey)
+                    _ = Self.markHighSoonWithdrawn(defaults: defaults)
                     clear()
                     return
                 }
                 defaults.removeObject(forKey: Self.highSoonPendingRequestKey)
+                if defaults.string(forKey: Self.highSoonCurrentRequestKey) != requestID {
+                    // The system may finish adding an already withdrawn request. A newer
+                    // request cannot reach this branch because it owns the pending UUID.
+                    if error == nil { clear() }
+                    return
+                }
                 if let error {
+                    _ = Self.markHighSoonWithdrawn(defaults: defaults)
+                    clear()
                     if (defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date) == now {
                         defaults.removeObject(forKey: HighSoonAdvisoryPolicy.lastScheduledKey)
                     }
@@ -493,6 +568,7 @@ public class AlertManager: NSObject {
                     }
                 } else if !HighSoonAdvisoryPolicy.isEnabled(defaults: defaults) {
                     // A user may disable advice while the system is still accepting the request.
+                    _ = Self.markHighSoonWithdrawn(defaults: defaults)
                     clear()
                 }
             }
@@ -1592,6 +1668,7 @@ public class AlertManager: NSObject {
 
     private func clearSelectiveSilenceNotifications() {
         guard SelectiveAlarmSilence.isActive(defaults: silenceDefaults) else { return }
+        _ = Self.markHighSoonWithdrawn(defaults: silenceDefaults)
         let ids = SelectiveAlarmSilence.notificationIdentifiers
         uNUserNotificationCenter.removePendingNotificationRequests(withIdentifiers: ids)
         uNUserNotificationCenter.removeDeliveredNotifications(withIdentifiers: ids)

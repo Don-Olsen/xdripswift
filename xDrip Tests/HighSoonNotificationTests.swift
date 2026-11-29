@@ -8,15 +8,16 @@ import XCTest
 final class HighSoonNotificationTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func outcome(at date: Date) throws -> GlucoseForecastSafetyOutcome {
+    private func outcome(at date: Date, withRecentBolus: Bool = false, revision: Int = 1) throws -> GlucoseForecastSafetyOutcome {
         // A real engine/calculator run: rising measured glucose crosses 180 mg/dL,
-        // with complete known-zero treatment history and a confirmed pen profile.
+        // with a confirmed pen profile and a known treatment history.
         let samples = stride(from: -30, through: 0, by: 5).map { minute in
             GlucoseForecastSample(date: date.addingTimeInterval(Double(minute) * 60),
                 glucoseMgdl: 175 + Double(minute) * 2, sensorID: "high-soon-test-sensor")
         }
         let snapshot = try PenDoseInputSnapshot.make(capturedAt: date, glucose: samples,
-            treatments: [], therapySettings: TherapyModelSettings(), treatmentRevision: 1,
+            treatments: withRecentBolus ? [TherapyTreatment(date: date, amount: 3, isIOB: true)] : [],
+            therapySettings: TherapyModelSettings(), treatmentRevision: revision,
             sourceSignature: "synthetic-local-source").get()
         let settings = PenDoseProfile.Settings(
             carbohydrateRatios: [.init(startMinute: 0, value: 10)],
@@ -27,10 +28,11 @@ final class HighSoonNotificationTests: XCTestCase {
         let result = GlucoseForecastDataAdapter.engineOnlyOutcome(snapshot: snapshot,
             at: date, sensitivityMgdlPerUnit: 40, carbohydrateRatioGramsPerUnit: 10,
             highAdvisoryProfile: profile)
-        XCTAssertNotNil(HighSoonAdvisoryPolicy.prediction(from: result,
+        let prediction = HighSoonAdvisoryPolicy.prediction(from: result,
             expectedReferenceDate: date, expectedSensorID: "high-soon-test-sensor",
-            expectedGlucoseMgdl: 175, highLimitMgdl: 180, at: date),
-            "The scheduling fixture must pass the production safety policy")
+            expectedGlucoseMgdl: 175, highLimitMgdl: 180, at: date)
+        XCTAssertEqual(prediction != nil, !withRecentBolus,
+            "Only the rising example without an already recorded bolus should need a correction")
         return result
     }
 
@@ -60,13 +62,179 @@ final class HighSoonNotificationTests: XCTestCase {
         XCTAssertNotNil(request.content.sound)
         XCTAssertEqual(request.content.interruptionLevel, .active)
         XCTAssertNil(request.trigger)
-        XCTAssertTrue(request.content.userInfo.isEmpty, "No frozen dose is transported by a notification")
+        XCTAssertEqual(request.content.userInfo.count, 1, "Only an opaque ownership token travels in the notification")
+        let token = try XCTUnwrap(request.content.userInfo.values.first as? String)
+        XCTAssertNotNil(UUID(uuidString: token))
+        XCTAssertTrue(AlertManager.isCurrentHighSoonNotification(request.content, defaults: harness.defaults, at: now))
+        XCTAssertFalse(AlertManager.isCurrentHighSoonNotification(request.content, defaults: harness.defaults,
+            at: now.addingTimeInterval(-1)))
+        XCTAssertFalse(AlertManager.isCurrentHighSoonNotification(request.content, defaults: harness.defaults,
+            at: now.addingTimeInterval(GlucoseForecastEngine.configuration.maximumGlucoseAgeSeconds + 1)))
         XCTAssertEqual(harness.defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date, now)
         XCTAssertNil(harness.defaults.object(forKey: LowSoonAlertState.lastScheduledDefaultsKey))
         XCTAssertFalse(AlertManager.ownedPendingNotificationIdentifiers.contains(request.identifier))
         XCTAssertTrue(AlertManager.ownedPendingNotificationIdentifiers.contains(AlertKind.high.notificationIdentifier()))
         XCTAssertFalse(harness.manager.getSnoozeParameters(alertKind: .high).getSnoozeValue().isSnoozed)
         XCTAssertTrue(try harness.core.mainManagedObjectContext.fetch(TreatmentEntry.fetchRequest()).isEmpty)
+    }
+
+    func testTapOnReplacedNoticeKeepsNewerNoticeAndBothTapsOpenFreshCalculator() throws {
+        let harness = Harness()
+        defer { harness.finish() }
+        let later = now.addingTimeInterval(HighSoonAdvisoryPolicy.minimumInterval)
+        harness.evaluate(try outcome(at: now), at: now)
+        harness.evaluate(try outcome(at: later), at: later)
+        let old = try XCTUnwrap(harness.requests.first)
+        let current = try XCTUnwrap(harness.requests.last)
+        XCTAssertEqual(harness.requests.count, 2)
+        XCTAssertEqual(old.identifier, current.identifier)
+        var clears = 0
+        var opens = 0
+        func tap(_ request: UNNotificationRequest) {
+            XCTAssertTrue(RootApplicationCoordinator.routeHighSoonCalculatorAction(
+                notificationIdentifier: request.identifier, actionIdentifier: UNNotificationDefaultActionIdentifier,
+                ownsNotification: AlertManager.ownsHighSoonNotification(request.content, defaults: harness.defaults),
+                acknowledgeAdvisory: { clears += 1 }, openCalculator: { opens += 1; return true }))
+        }
+        tap(old)
+        XCTAssertEqual(clears, 0)
+        XCTAssertEqual(opens, 1)
+        tap(current)
+        XCTAssertEqual(clears, 1)
+        XCTAssertEqual(opens, 2)
+    }
+
+    func testContinuousFreshNeedGivesOneActionableFollowUpAtExistingInterval() async throws {
+        let harness = Harness()
+        defer { harness.finish() }
+        harness.evaluate(try outcome(at: now), at: now)
+        let first = try XCTUnwrap(harness.requests.first)
+        XCTAssertTrue(first.content.body.contains("Mulig korrektion."))
+        harness.completions[0](nil)
+        await drainCallbacks()
+
+        for seconds in [300, 600, 900, 1200, 1500, 1799] {
+            let date = now.addingTimeInterval(TimeInterval(seconds))
+            harness.evaluate(try outcome(at: date), at: date)
+        }
+        XCTAssertEqual(harness.requests.count, 1)
+        let due = now.addingTimeInterval(1800)
+        harness.evaluate(try outcome(at: due), at: due)
+        harness.evaluate(try outcome(at: due), at: due)
+        XCTAssertEqual(harness.requests.count, 2)
+        let followUp = try XCTUnwrap(harness.requests.last)
+        XCTAssertEqual(followUp.identifier, first.identifier)
+        XCTAssertTrue(followUp.content.body.contains("Korrektion kan stadig være relevant."))
+        XCTAssertEqual(followUp.content.userInfo.count, 1)
+        XCTAssertTrue(AlertManager.isCurrentHighSoonNotification(followUp.content, defaults: harness.defaults, at: due))
+        XCTAssertFalse(AlertManager.isCurrentHighSoonNotification(first.content, defaults: harness.defaults, at: due))
+        XCTAssertFalse(followUp.content.body.contains(" E"))
+        XCTAssertEqual(harness.clearCount, 0)
+    }
+
+    func testARequestStillAwaitingSystemAcceptanceCannotBeCalledAFollowUp() throws {
+        let harness = Harness()
+        defer { harness.finish() }
+        for minutes in stride(from: 0, through: 30, by: 5) {
+            let reading = now.addingTimeInterval(TimeInterval(minutes * 60))
+            harness.evaluate(try outcome(at: reading), at: reading)
+        }
+        XCTAssertEqual(harness.requests.count, 2)
+        XCTAssertTrue(try XCTUnwrap(harness.requests.last).content.body.contains("Mulig korrektion."))
+    }
+
+    func testNewCalculationWithSufficientInsulinWithdrawsAdviceAndEndsEpisode() async throws {
+        let harness = Harness()
+        defer { harness.finish() }
+        harness.evaluate(try outcome(at: now), at: now)
+        harness.completions[0](nil)
+        await drainCallbacks()
+
+        let next = now.addingTimeInterval(300)
+        let covered = try outcome(at: next, withRecentBolus: true)
+        XCTAssertEqual(covered.activeInsulinUnits, 3)
+        harness.evaluate(covered, at: next)
+        harness.evaluate(covered, at: next)
+        XCTAssertEqual(harness.clearCount, 1)
+        for seconds in [600, 900, 1200, 1500] {
+            let date = now.addingTimeInterval(TimeInterval(seconds))
+            harness.evaluate(try outcome(at: date), at: date)
+        }
+        XCTAssertEqual(harness.requests.count, 1)
+        XCTAssertEqual(harness.defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date, now)
+        let due = now.addingTimeInterval(1800)
+        harness.evaluate(try outcome(at: due), at: due)
+        XCTAssertEqual(harness.requests.count, 2)
+        XCTAssertTrue(try XCTUnwrap(harness.requests.last).content.body.contains("Mulig korrektion."))
+    }
+
+    func testGapInObservationsMakesNextPermittedNoticeANewAssessment() async throws {
+        let harness = Harness()
+        defer { harness.finish() }
+        harness.evaluate(try outcome(at: now), at: now)
+        harness.completions[0](nil)
+        await drainCallbacks()
+        let afterGap = now.addingTimeInterval(3600)
+        harness.evaluate(try outcome(at: afterGap), at: afterGap)
+        XCTAssertEqual(harness.requests.count, 2)
+        XCTAssertTrue(try XCTUnwrap(harness.requests.last).content.body.contains("Mulig korrektion."))
+    }
+
+    func testWithdrawalRetainsThrottleAndRemovesLateSystemAcceptance() async throws {
+        let harness = Harness()
+        defer { harness.finish() }
+        harness.evaluate(try outcome(at: now), at: now)
+        let staleContent = try XCTUnwrap(harness.requests.first).content
+        harness.manager.withdrawHighSoonAdvice(afterBolusAtRevision: 2, defaults: harness.defaults,
+            clearNotifications: { harness.clearCount += 1 })
+        XCTAssertEqual(harness.clearCount, 1)
+        XCTAssertFalse(AlertManager.isCurrentHighSoonNotification(staleContent, defaults: harness.defaults, at: now))
+        harness.completions[0](nil)
+        await drainCallbacks()
+        XCTAssertEqual(harness.clearCount, 2, "iOS may accept a request after its initial removal")
+        XCTAssertEqual(harness.defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date, now)
+        let beforeRepeat = now.addingTimeInterval(1799)
+        harness.evaluate(try outcome(at: beforeRepeat), at: beforeRepeat)
+        XCTAssertEqual(harness.requests.count, 1)
+    }
+
+    func testFirstBolusAfterRestartWithdrawsOldAdviceEvenIfRevisionNumbersRestart() async throws {
+        let harness = Harness()
+        defer { harness.finish() }
+        harness.evaluate(try outcome(at: now, revision: 7), at: now)
+        harness.completions[0](nil)
+        await drainCallbacks()
+        let content = try XCTUnwrap(harness.requests.first).content
+        let reopenedDefaults = try XCTUnwrap(UserDefaults(suiteName: harness.suiteName))
+        let restarted = AlertManager(coreDataManager: harness.core, soundPlayer: nil, silenceDefaults: reopenedDefaults)
+        restarted.withdrawHighSoonAdvice(afterBolusAtRevision: 1, defaults: reopenedDefaults,
+            clearNotifications: { harness.clearCount += 1 })
+        XCTAssertEqual(harness.clearCount, 1)
+        XCTAssertFalse(AlertManager.isCurrentHighSoonNotification(content, defaults: reopenedDefaults, at: now))
+        XCTAssertEqual(reopenedDefaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date, now)
+    }
+
+    func testWithdrawnRequestReplyCannotRemoveNewerCorrection() async throws {
+        let harness = Harness()
+        defer { harness.finish() }
+        harness.evaluate(try outcome(at: now), at: now)
+        harness.manager.withdrawHighSoonAdvice(afterBolusAtRevision: 2, defaults: harness.defaults,
+            clearNotifications: { harness.clearCount += 1 })
+        let next = now.addingTimeInterval(1800)
+        harness.evaluate(try outcome(at: next, revision: 3), at: next)
+        XCTAssertEqual(harness.requests.count, 2)
+        harness.completions[1](nil)
+        await drainCallbacks()
+        harness.completions[0](nil)
+        await drainCallbacks()
+        harness.manager.withdrawHighSoonAdvice(afterBolusAtRevision: 2, defaults: harness.defaults,
+            clearNotifications: { harness.clearCount += 1 })
+        harness.manager.withdrawHighSoonAdvice(afterBolusAtRevision: 3, defaults: harness.defaults,
+            clearNotifications: { harness.clearCount += 1 })
+        XCTAssertEqual(harness.clearCount, 1, "A late commit already included in the new calculation keeps its notice")
+        XCTAssertTrue(AlertManager.isCurrentHighSoonNotification(try XCTUnwrap(harness.requests.last).content,
+            defaults: harness.defaults, at: next))
+        XCTAssertEqual(harness.defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date, next)
     }
 
     func testRealNotificationUsesIndependentSoundPreferenceWithSafeDefaultFallback() throws {
@@ -396,10 +564,12 @@ final class HighSoonNotificationTests: XCTestCase {
     }
 
     func testDisableClearsOnlyOwnedPendingAndDeliveredNotifications() {
+        let harness = Harness()
+        defer { harness.finish() }
         var pending: [[String]] = []
         var delivered: [[String]] = []
         let clear = {
-            AlertManager.clearHighSoonNotifications(removePending: { pending.append($0) },
+            AlertManager.clearHighSoonNotifications(defaults: harness.defaults, removePending: { pending.append($0) },
                 removeDelivered: { delivered.append($0) })
         }
         AlertManager.highSoonSettingDidChange(isEnabled: true, clearNotifications: clear)

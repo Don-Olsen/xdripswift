@@ -112,6 +112,7 @@ struct ForecastInputCommitState {
 final class TherapyMetricsManager {
     static let shared = TherapyMetricsManager()
     static let changed = Notification.Name("TherapyMetricsChanged")
+    static let committedBolusRevisionKey = "committedBolusRevision"
     // Configured during app setup. Snapshot/status providers are read by main-thread consumers.
     // Worker queues use only Core Data queue operations and immutable calculation inputs.
     private var coreDataManager: CoreDataManager?
@@ -194,8 +195,10 @@ final class TherapyMetricsManager {
                         self.forecastCommitState.writerDidSaveTreatments()
                         self.lock.unlock()
                     }
+                    let inserted = notification.userInfo?[NSInsertedObjectsKey] as? Set<NSManagedObject>
+                    let newBolus = treatmentsChanged && Self.containsActiveBolus(in: inserted ?? [])
                     self?.invalidate(treatmentsChanged: treatmentsChanged,
-                        committedTreatmentSave: treatmentsChanged)
+                        committedTreatmentSave: treatmentsChanged, newBolus: newBolus)
                     return
                 }
                 self?.invalidate(treatmentsChanged: treatmentsChanged, forecastInputsInvalidated: true)
@@ -253,7 +256,7 @@ final class TherapyMetricsManager {
         DispatchQueue.main.async { NotificationCenter.default.post(name: Self.changed, object: self) }
     }
 
-    func invalidate(treatmentsChanged: Bool = true, committedTreatmentSave: Bool = false,
+    func invalidate(treatmentsChanged: Bool = true, committedTreatmentSave: Bool = false, newBolus: Bool = false,
                     forecastInputsInvalidated: Bool = false) {
         lock.lock()
         revision &+= 1
@@ -271,8 +274,12 @@ final class TherapyMetricsManager {
             failedReads.removeAll()
         }
         chartCache.removeAll()
+        let bolusRevision = committedTreatmentSave && newBolus ? treatmentPresentationRevision : nil
         lock.unlock()
-        DispatchQueue.main.async { NotificationCenter.default.post(name: Self.changed, object: self) }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Self.changed, object: self,
+                userInfo: bolusRevision.map { [Self.committedBolusRevisionKey: $0] })
+        }
     }
 
     /// A Health import phase changed without a treatment write. Rebuild Home's strict status,
@@ -702,14 +709,7 @@ final class TherapyMetricsManager {
             request.predicate = NSPredicate(format: "date >= %@ AND date <= %@ AND (treatmentdeleted == NO OR treatmentdeleted == nil) AND treatmentType IN %@", from as NSDate, to as NSDate, [TreatmentType.Insulin.rawValue, TreatmentType.Carbs.rawValue])
             do {
                 let fetched = try context.fetch(request)
-                let selectedInsulin = HealthKitTherapyImportManager.shared.selectedSource(.insulin)?.bundleIdentifier
-                let selectedCarbs = HealthKitTherapyImportManager.shared.selectedSource(.carbohydrates)?.bundleIdentifier
-                let healthInsulinOn = HealthKitTherapyImportManager.shared.isEnabled(.insulin)
-                let healthCarbsOn = HealthKitTherapyImportManager.shared.isEnabled(.carbohydrates)
-                result = Self.eligibleTreatments(fetched, policy: policy,
-                    insulinSource: selectedInsulin, carbsSource: selectedCarbs,
-                    insulinEnabled: healthInsulinOn, carbsEnabled: healthCarbsOn,
-                    cutover: cutover)
+                result = Self.eligibleTreatments(fetched, policy: policy, cutover: cutover)
                     .map {
                         TherapyTreatment(date: $0.date, amount: $0.value,
                             isIOB: $0.treatmentType == .Insulin,
@@ -740,6 +740,30 @@ final class TherapyMetricsManager {
         if let value = entry.careLinkSourceIdentifier, !value.isEmpty { return "carelink:\(value)" }
         if !entry.id.isEmpty { return "nightscout:\(entry.id)" }
         return nil
+    }
+
+    // Called on the persistent writer's queue, after a successful save.
+    private static func containsActiveBolus(in inserted: Set<NSManagedObject>) -> Bool {
+        let boluses = inserted.compactMap { $0 as? TreatmentEntry }.filter {
+            $0.treatmentType == .Insulin && $0.value.isFinite && $0.value > 0 && !$0.treatmentdeleted
+        }
+        guard !boluses.isEmpty else { return false }
+        let now = Date()
+        let start = now.addingTimeInterval(-TherapyModelSettings(defaults: .standard).insulinDuration * 60)
+        let current = boluses.filter { $0.date > start && $0.date <= now }
+        guard !current.isEmpty else { return false }
+        return !eligibleTreatments(current, policy: UserDefaults.standard.dataFlowPolicy,
+                                   cutover: TreatmentSourceCutover.current()).isEmpty
+    }
+
+    private static func eligibleTreatments(_ rows: [TreatmentEntry], policy: DataFlowPolicy,
+                                           cutover: TreatmentSourceCutover?) -> [TreatmentEntry] {
+        let importer = HealthKitTherapyImportManager.shared
+        return eligibleTreatments(rows, policy: policy,
+            insulinSource: importer.selectedSource(.insulin)?.bundleIdentifier,
+            carbsSource: importer.selectedSource(.carbohydrates)?.bundleIdentifier,
+            insulinEnabled: importer.isEnabled(.insulin), carbsEnabled: importer.isEnabled(.carbohydrates),
+            cutover: cutover)
     }
 
     /// Source selection and cross-import precedence are pure so synthetic Core Data tests can

@@ -1070,7 +1070,7 @@ final class RootHomeInteractionTests: XCTestCase {
         XCTAssertEqual(harness.notificationAcknowledgements, 0)
         var events: [String] = []
         XCTAssertTrue(RootApplicationCoordinator.routeHighSoonCalculatorAction(
-            notificationIdentifier: high, actionIdentifier: action,
+            notificationIdentifier: high, actionIdentifier: action, ownsNotification: true,
             acknowledgeAdvisory: { events.append("clear advisory") },
             openCalculator: { events.append("source rejects calculator"); return false }))
         XCTAssertEqual(events, ["clear advisory", "source rejects calculator"])
@@ -2801,7 +2801,7 @@ private final class HostedHomeCalculatorHarness {
     func routeHighNotification(identifier: String = HighSoonAdvisoryPolicy.notificationIdentifier,
                                actionIdentifier: String = UNNotificationDefaultActionIdentifier) -> Bool {
         RootApplicationCoordinator.routeHighSoonCalculatorAction(
-            notificationIdentifier: identifier, actionIdentifier: actionIdentifier,
+            notificationIdentifier: identifier, actionIdentifier: actionIdentifier, ownsNotification: true,
             acknowledgeAdvisory: { self.notificationAcknowledgements += 1 },
             openCalculator: { self.quickActions.handleQuickAction(.penCalculator) })
     }

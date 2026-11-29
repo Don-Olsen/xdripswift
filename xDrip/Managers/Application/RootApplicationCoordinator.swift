@@ -787,8 +787,10 @@ struct InitialCalibrationRequestGate {
             return policy.importsStatusFromNightscout ? self?.nightscoutSyncManager?.deviceStatus.aidStatus : nil
         }
         if therapyMetricsObserver == nil {
-            therapyMetricsObserver = NotificationCenter.default.addObserver(forName: TherapyMetricsManager.changed, object: nil, queue: .main) { [weak self] _ in
+            therapyMetricsObserver = NotificationCenter.default.addObserver(forName: TherapyMetricsManager.changed, object: nil, queue: .main) { [weak self] notification in
+                let bolusRevision = notification.userInfo?[TherapyMetricsManager.committedBolusRevisionKey] as? Int
                 Task { @MainActor [weak self] in
+                    if let bolusRevision { self?.alertManager?.withdrawHighSoonAdvice(afterBolusAtRevision: bolusRevision) }
                     if UIApplication.shared.applicationState == .active { self?.publishRootHomeState() }
                     self?.publishTherapyMetricsIfNeeded()
                     self?.requestLowSoonRetry()
@@ -2542,6 +2544,8 @@ struct InitialCalibrationRequestGate {
                     self.alertManager?.checkHighSoon(outcome,
                         expectedReferenceDate: pending.measuredAt, expectedSensorID: pending.sensorID,
                         expectedGlucoseMgdl: pending.finalValueMgdl)
+                } else {
+                    self.alertManager?.withdrawHighSoonAdvice()
                 }
                 let matchesRequestedReading = outcome.result.referenceDate == pending.measuredAt &&
                     outcome.result.referenceSensorID == pending.sensorID
@@ -3572,6 +3576,10 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
     // called when notification created while app is in foreground
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         if notification.request.identifier == HighSoonAdvisoryPolicy.notificationIdentifier {
+            guard AlertManager.isCurrentHighSoonNotification(notification.request.content) else {
+                completionHandler([])
+                return
+            }
             MealQuietManager.shared.refreshMeasuredBasis()
             if SelectiveAlarmSilence.isActive() || MealQuietManager.shared.shouldSuppressHighSoon() {
                 center.removePendingNotificationRequests(withIdentifiers: [HighSoonAdvisoryPolicy.notificationIdentifier])
@@ -3652,11 +3660,13 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
     @discardableResult
     static func routeHighSoonCalculatorAction(notificationIdentifier: String,
                                                actionIdentifier: String,
+                                               ownsNotification: @autoclosure () -> Bool,
                                                acknowledgeAdvisory: () -> Void,
                                                openCalculator: () -> Bool) -> Bool {
         guard AlertManager.opensHighSoonCalculator(notificationIdentifier: notificationIdentifier,
                                                    actionIdentifier: actionIdentifier) else { return false }
-        acknowledgeAdvisory()
+        // A delayed tap can refer to a notice that already has a replacement under the same system ID.
+        if ownsNotification() { acknowledgeAdvisory() }
         _ = openCalculator()
         return true
     }
@@ -3707,6 +3717,7 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
         if Self.routeHighSoonCalculatorAction(
             notificationIdentifier: response.notification.request.identifier,
             actionIdentifier: response.actionIdentifier,
+            ownsNotification: AlertManager.ownsHighSoonNotification(response.notification.request.content),
             acknowledgeAdvisory: {
                 center.removeDeliveredNotifications(withIdentifiers: [HighSoonAdvisoryPolicy.notificationIdentifier])
                 center.removePendingNotificationRequests(withIdentifiers: [HighSoonAdvisoryPolicy.notificationIdentifier])

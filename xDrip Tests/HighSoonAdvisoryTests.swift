@@ -4,17 +4,21 @@ import XCTest
 final class HighSoonAdvisoryTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func outcome(insulin: Double = 0, current: Double = 175,
-                         slope: Double = 2, sensitivity: Double? = 10,
-                         confirmed: Bool = true) throws -> GlucoseForecastSafetyOutcome {
+    private func snapshot(insulin: Double = 0, current: Double = 175, slope: Double = 2) throws -> PenDoseInputSnapshot {
         let samples = stride(from: -30, through: 0, by: 5).map { minute in
             GlucoseForecastSample(date: now.addingTimeInterval(Double(minute) * 60),
                 glucoseMgdl: current + Double(minute) * slope, sensorID: "synthetic-sensor")
         }
-        let snapshot = try PenDoseInputSnapshot.make(capturedAt: now, glucose: samples,
+        return try PenDoseInputSnapshot.make(capturedAt: now, glucose: samples,
             treatments: insulin > 0 ? [TherapyTreatment(date: now, amount: insulin, isIOB: true)] : [],
             therapySettings: TherapyModelSettings(), treatmentRevision: 7,
             sourceSignature: "synthetic-local-source").get()
+    }
+
+    private func outcome(insulin: Double = 0, current: Double = 175,
+                         slope: Double = 2, sensitivity: Double? = 10,
+                         confirmed: Bool = true) throws -> GlucoseForecastSafetyOutcome {
+        let snapshot = try snapshot(insulin: insulin, current: current, slope: slope)
         let settings = PenDoseProfile.Settings(carbohydrateRatios: [.init(startMinute: 0, value: 10)],
             targetsMmol: [.init(startMinute: 0, value: 6)], correctionMmolPerUnit: 2,
             penStepUnits: 0.5, maximumSuggestionUnits: 25)
@@ -154,12 +158,14 @@ final class HighSoonAdvisoryTests: XCTestCase {
     /// Synthetic curves isolate peak-window boundaries while retaining a coherent pair
     /// of 60/120-minute grids and the separately tested, real calculator context.
     private func coherentCurve(_ value: GlucoseForecastSafetyOutcome, values: [Double],
-                               capturedAt: Date? = nil) throws -> GlucoseForecastSafetyOutcome {
+                               capturedAt: Date? = nil,
+                               modifyGrid: (inout [GlucoseForecastPoint]) -> Void = { _ in }) throws -> GlucoseForecastSafetyOutcome {
         let old = try XCTUnwrap(value.highAdvisory)
-        let points = stride(from: 0, through: 120, by: 5).map { minute in
+        var points = stride(from: 0, through: 120, by: 5).map { minute in
             GlucoseForecastPoint(date: now.addingTimeInterval(Double(minute) * 60),
                 glucoseMgdl: values[min(minute / 5, values.count - 1)])
         }
+        modifyGrid(&points)
         let context = HighSoonAdvisoryContext(capturedAt: capturedAt ?? old.capturedAt,
             treatmentRevision: old.treatmentRevision,
             forecastInputChangeRevision: old.forecastInputChangeRevision,
@@ -167,6 +173,40 @@ final class HighSoonAdvisoryTests: XCTestCase {
             safetyForecast: .init(points: points, referenceDate: now, reason: nil,
                 referenceSensorID: "synthetic-sensor"), calculation: old.calculation)
         return replacing(value, points: Array(points.prefix(13)), context: context)
+    }
+
+    func testEarlyHighPromptVetoesLaterLowEvenWhenManualCalculatorIsChecked() throws {
+        let base = try outcome()
+        let input = try snapshot()
+        let low = LowSoonAlertPolicy.currentMinimumMgdl
+        for minute in [35, 85, 120] {
+            func curve(with laterValue: Double) throws -> GlucoseForecastSafetyOutcome {
+                try coherentCurve(base, values: [175, 185]) { points in
+                    let index = minute / 5
+                    points[index] = .init(date: points[index].date, glucoseMgdl: laterValue)
+                }
+            }
+            let falling = try curve(with: low.nextDown)
+            let context = try XCTUnwrap(falling.highAdvisory)
+            let manual = PenBolusCalculator.calculate(snapshot: input, profile: context.profile,
+                glucose: .currentCGM, newCarbs: .unrecorded(grams: 0),
+                safetyForecast: context.safetyForecast, at: now)
+            if case .checked? = manual.safety {} else { XCTFail("The manual calculator has its own safety policy") }
+            XCTAssertGreaterThan(try XCTUnwrap(manual.suggestedUnits), 0)
+            XCTAssertNil(prediction(falling))
+            XCTAssertNotNil(prediction(try curve(with: low)), "Exactly at the lower bound")
+        }
+    }
+
+    func testIncompleteOrInvalidLaterSafetyGridCannotPrompt() throws {
+        let base = try outcome()
+        XCTAssertNil(prediction(try coherentCurve(base, values: [175, 185]) { $0.remove(at: 18) }))
+        XCTAssertNil(prediction(try coherentCurve(base, values: [175, 185]) { $0.removeLast() }))
+        for invalid in [Double.nan, .infinity, 601] {
+            XCTAssertNil(prediction(try coherentCurve(base, values: [175, 185]) { points in
+                points[18] = .init(date: points[18].date, glucoseMgdl: invalid)
+            }))
+        }
     }
 
     func testAlreadyPassedHighPeakIsNotAnUpcomingHigh() throws {

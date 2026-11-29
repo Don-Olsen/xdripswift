@@ -623,15 +623,21 @@ A forecast crossing is insufficient: the same frozen, complete therapy/glucose
 snapshot must produce a positive, rounded result from the existing confirmed
 pen profile, with zero new carbohydrates, current CGM/trend, existing IOB/COB
 and the calculator's existing CGM-COB estimate/fallback. Its normal 120-minute
-forecast safety check must pass. The separate original 60-minute result is
-retained for Low soon even when a later 120-minute point is invalid. Pure safety
+forecast safety check must pass. Early-high advice also requires a complete
+two-hour curve for the already recorded insulin and food, with no point below
+3.9 mmol/L. The separate original 60-minute result is retained for Low soon
+even when a later 120-minute point is invalid. Pure safety
 computation does not queue behind optional Home/ML preparation. Before high
 advice is consumed, captured source/settings, treatment/forecast revisions,
 committed input, confirmed profile and snapshot age (at most 30 seconds) must
 still match. A stale high context skips only high advice and never suppresses
 existing Low soon completion. The next saved CGM reading evaluates again.
 
-The notification includes predicted high value and approximate time, **no dose**.
+The notification flags a possible correction and includes the predicted high
+and approximate time, **no dose**. A continuous run of qualifying readings on
+the same sensor can produce a follow-up after 30 minutes. A fresh assessment
+that no longer qualifies or a newly committed active bolus withdraws the old
+notice and preserves the repeat limit. A gap or sensor change ends continuity.
 Both default tap and “Åbn beregner” use the existing pending Home calculator
 request; they retain open drafts, recheck source ownership and register nothing.
 A fresh calculation is made when opened. Its own persisted 30-minute limit is

@@ -240,6 +240,52 @@ final class HighSoonSnapshotTests: XCTestCase {
         }
     }
 
+    @MainActor func testOnlyDurablyInsertedActiveBolusMarksOldAdviceForWithdrawal() async throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let manager = TherapyMetricsManager()
+        manager.configure(coreDataManager: core, externalStatus: { nil })
+        @MainActor final class Observations { var revisions: [Int] = [] }
+        let observations = Observations()
+        let observer = NotificationCenter.default.addObserver(forName: TherapyMetricsManager.changed,
+            object: nil, queue: .main) { note in
+            guard note.object as? TherapyMetricsManager === manager,
+                  let revision = note.userInfo?[TherapyMetricsManager.committedBolusRevisionKey] as? Int else { return }
+            MainActor.assumeIsolated { observations.revisions.append(revision) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        func drainMainQueue() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+        let timestamp = Date()
+        func insert(_ type: TreatmentType, _ units: Double, at date: Date) -> TreatmentEntry {
+            let row = TreatmentEntry(date: date, value: units, treatmentType: type,
+                nightscoutEventType: nil, enteredBy: nil, nsManagedObjectContext: core.mainManagedObjectContext)
+            row.localTreatmentUUID = UUID().uuidString
+            return row
+        }
+
+        let bolus = insert(.Insulin, 1, at: timestamp)
+        try core.mainManagedObjectContext.save()
+        await drainMainQueue()
+        XCTAssertTrue(observations.revisions.isEmpty)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        await drainMainQueue()
+        XCTAssertEqual(observations.revisions, [manager.treatmentChangeRevision])
+
+        bolus.healthKitSyncStateRaw = "synced"
+        _ = insert(.BasalInjection, 1, at: timestamp)
+        _ = insert(.Carbs, 8, at: timestamp)
+        _ = insert(.Insulin, 0, at: timestamp)
+        _ = insert(.Insulin, 1, at: timestamp.addingTimeInterval(-2 * 86400))
+        _ = insert(.Insulin, 1, at: timestamp.addingTimeInterval(3600))
+        insert(.Insulin, 1, at: timestamp).treatmentdeleted = true
+        XCTAssertTrue(core.saveChangesSynchronously())
+        await drainMainQueue()
+        XCTAssertEqual(observations.revisions.count, 1)
+    }
+
     private final class Fixture {
         let suite = "HighSoonSnapshotTests." + UUID().uuidString
         let defaults: UserDefaults

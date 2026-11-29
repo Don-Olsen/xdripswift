@@ -39,6 +39,9 @@ enum HighSoonAdvisoryPolicy {
                            expectedReferenceDate: Date, expectedSensorID: String?,
                            expectedGlucoseMgdl: Double, highLimitMgdl: Double,
                            at now: Date) -> Prediction? {
+        let gridStep = GlucoseForecastEngine.configuration.integrationStepMinutes * 60
+        let maximumMgdl = GlucoseForecastEngine.configuration.maximumGlucoseMgdl
+        let safeRange = LowSoonAlertPolicy.currentMinimumMgdl...maximumMgdl
         // Reuse the established complete-grid/freshness/reference validation. Low-soon's
         // separate 60-minute result remains unchanged even if the 120-minute check fails.
         guard let window = LowSoonAlertPolicy.validatedPrediction(from: outcome,
@@ -46,7 +49,7 @@ enum HighSoonAdvisoryPolicy {
                 expectedGlucoseMgdl: expectedGlucoseMgdl, at: now),
               highLimitMgdl.isFinite,
               highLimitMgdl > LowSoonAlertPolicy.predictedLimitMgdl,
-              highLimitMgdl <= GlucoseForecastEngine.configuration.maximumGlucoseMgdl,
+              highLimitMgdl <= maximumMgdl,
               window.currentMgdl < highLimitMgdl,
               window.minimumMgdl >= LowSoonAlertPolicy.predictedLimitMgdl,
               let slope = outcome.slope15MgdlPerMinute, slope.isFinite, slope > 0,
@@ -56,7 +59,14 @@ enum HighSoonAdvisoryPolicy {
               context.safetyForecast.reason == nil,
               context.safetyForecast.referenceDate == expectedReferenceDate,
               context.safetyForecast.referenceSensorID == expectedSensorID,
-              context.safetyForecast.value(atMinutes: 120) != nil,
+              let lastPoint = context.safetyForecast.points.last,
+              abs(lastPoint.date.timeIntervalSince(expectedReferenceDate) - 120 * 60) < 0.001,
+              // A proactive prompt is inappropriate when a later low is already projected.
+              // Check the entire anchored engine grid, including the last two-hour point.
+              context.safetyForecast.points.enumerated().allSatisfy({ index, point in
+                  abs(point.date.timeIntervalSince(expectedReferenceDate) - Double(index) * gridStep) < 0.001
+                      && safeRange.contains(point.glucoseMgdl)
+              }),
               context.safetyForecast.points.prefix(outcome.result.points.count)
                 .elementsEqual(outcome.result.points),
               context.calculation.isAvailable,
