@@ -994,6 +994,11 @@ final class GlucoseForecastMLManager: @unchecked Sendable {
     private let store: GlucoseForecastMLModelStore
     private let transitionEvidence: GlucoseForecastMLTransitionEvidence
     private var loaded: GlucoseForecastMLLoadedBundle?
+    // Invalidates a presentation even when the same model loses transition eligibility.
+    private var presentationGeneration = 0
+    var currentPresentationGeneration: Int { lock.withLock { presentationGeneration } }
+    @MainActor static var lastHomeScenarioReference: GlucoseForecastMLScenarioReference?
+
     private var loading = true
     private var loadWaiters: [CheckedContinuation<Void, Never>] = []
     private var isTraining = false
@@ -1155,7 +1160,11 @@ final class GlucoseForecastMLManager: @unchecked Sendable {
             referenceDate: reference, computedAt: input.now, sensorID: sensorID,
             engine60Mgdl: engine60, model60Mgdl: model60)
         transitionEvidence.capture(prediction, modelID: bundle.metadata.modelID,
-            cutoff: cutover.cutoff) { [weak self] in self?.notifyStatus() }
+            cutoff: cutover.cutoff) { [weak self] in
+                guard let self else { return }
+                self.lock.withLock { self.presentationGeneration &+= 1 }
+                self.notifyStatus()
+            }
     }
 
     func observeTransition(readings: [GlucoseForecastSample], at now: Date,
@@ -1407,6 +1416,7 @@ final class GlucoseForecastMLManager: @unchecked Sendable {
     }
 
     private func notifyModel() {
+        lock.withLock { presentationGeneration &+= 1 }
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.modelDidChange, object: nil)
         }

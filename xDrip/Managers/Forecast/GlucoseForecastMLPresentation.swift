@@ -73,3 +73,62 @@ enum GlucoseForecastMLPresentation {
         return points(in: result).first { abs($0.date.timeIntervalSince(date)) < 0.5 }?.glucoseMgdl
     }
 }
+
+/// Detached inputs of the exact forecast that passed Home’s final ML cap.
+struct GlucoseForecastMLReferenceInputs: Sendable {
+    let glucose: [GlucoseForecastSample]
+    let sourceSignature: String
+    let lowSoonActive: Bool
+    let modelGeneration: Int
+
+    func matchesHistory(_ other: [GlucoseForecastSample], at reference: Date) -> Bool {
+        let config = GlucoseForecastEngine.configuration
+        let start = reference.addingTimeInterval(-config.historyWindowMinutes * 60 - config.cadenceToleranceSeconds)
+        return glucose.drop(while: { $0.date < start }).elementsEqual(other.drop(while: { $0.date < start }))
+    }
+}
+
+/// One Home result after its existing presentation cap. Only a calculator baseline
+/// with the same actual data can reuse it, including a shorter Home horizon.
+struct GlucoseForecastMLScenarioReference {
+    let result: GlucoseForecastResult
+    let inputs: GlucoseForecastMLReferenceInputs
+    let context: RootHomeForecastContext
+
+    func matching(baseline: GlucoseForecastResult, glucose: [GlucoseForecastSample],
+                  source: String, forecastRevision: Int, activeModelID: String?,
+                  generation: Int, lowSoon: Bool, at now: Date) -> GlucoseForecastMLForecast? {
+        guard let ml = result.mlForecast, ml.modelID == activeModelID,
+              generation == inputs.modelGeneration, context.therapyRevision == forecastRevision,
+              lowSoon == inputs.lowSoonActive, !source.isEmpty, source == inputs.sourceSignature,
+              result.reason == nil, baseline.reason == nil, let latest = glucose.last,
+              let sensorID = latest.sensorID, !sensorID.isEmpty,
+              baseline.referenceSensorID == sensorID, result.referenceSensorID == sensorID,
+              latest.date == baseline.referenceDate, latest.date == result.referenceDate,
+              RootHomeForecastFreshness.isCurrent(referenceDate: latest.date, at: now),
+              inputs.matchesHistory(glucose, at: latest.date),
+              result.points.first == GlucoseForecastPoint(date: latest.date, glucoseMgdl: latest.glucoseMgdl),
+              baseline.points.prefix(result.points.count).elementsEqual(result.points) else { return nil }
+        return ml
+    }
+}
+
+extension GlucoseForecastMLManager {
+    /// Reads only the accepted, capped display result. The caller supplies its
+    /// already validated source and snapshot. Draft edits never invoke inference.
+    @MainActor static func scenarioReference(baseline: GlucoseForecastResult, snapshot: PenDoseInputSnapshot,
+                                      sensitivity: Double?, ratio: Double?, at now: Date,
+                                      defaults: UserDefaults = .standard) -> GlucoseForecastMLForecast? {
+        guard let cached = lastHomeScenarioReference,
+              cached.context.horizonMinutes == defaults.glucoseForecastHorizonMinutes,
+              cached.context.manualSensitivityMgdlPerUnit == sensitivity,
+              cached.context.manualCarbRatioGramsPerUnit == ratio,
+              cached.context.adjustmentEnabled == defaults.enableAdjustment,
+              cached.context.smoothingEnabled == defaults.enableSmoothing,
+              snapshot.treatmentRevision == TherapyMetricsManager.shared.treatmentChangeRevision else { return nil }
+        return cached.matching(baseline: baseline, glucose: snapshot.glucose,
+            source: snapshot.sourceSignature, forecastRevision: TherapyMetricsManager.shared.forecastInputChangeRevision,
+            activeModelID: shared.activeModelMetadata?.modelID, generation: shared.currentPresentationGeneration,
+            lowSoon: LowSoonAlertState.isActive(at: now, defaults: defaults), at: now)
+    }
+}

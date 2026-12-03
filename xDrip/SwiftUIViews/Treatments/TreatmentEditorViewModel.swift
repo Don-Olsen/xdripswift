@@ -997,6 +997,14 @@ struct YesterdayMealShortcut: Equatable {
     }
 }
 
+/// Read-only chart presentation. Only the baseline may carry an independently matched ML reference.
+struct PenDoseScenarioForecast {
+    let baseline: GlucoseForecastResult
+    let scenarioPoints: [GlucoseForecastPoint]?
+    let scenarioUnavailable: Bool
+    let mlReference: GlucoseForecastMLForecast?
+}
+
 /// UI state for a read-only pen suggestion and an independent local treatment log.
 @MainActor final class PenDoseCalculatorViewModel: ObservableObject {
     @Published var carbohydratesText = "" { didSet { scheduleCalculation() } }
@@ -1008,13 +1016,20 @@ struct YesterdayMealShortcut: Equatable {
     @Published var manualGlucoseDate = Date() { didSet { scheduleCalculation() } }
     @Published var insulinToLogText = "" {
         didSet {
-            if !isUpdatingAutomaticInsulin { hasManualInsulinEntry = true }
+            if !isUpdatingAutomaticInsulin {
+                hasManualInsulinEntry = true
+                updateScenarioDraft(at: .now)
+            }
         }
     }
     @Published private(set) var yesterdayMeal: YesterdayMealShortcut?
     @Published private(set) var calculation: PenDoseCalculation?
     @Published private(set) var carbohydrateAdvice: CarbohydrateAdviceResult?
     private var carbohydrateAdviceContext: CarbohydrateAdviceContext?
+    private var scenarioForecastRevision: Int?
+    @Published private var scenarioReadingRevision = 0
+    private var scenarioPoints: [GlucoseForecastPoint]?
+    private var scenarioUnavailable = false
     private var carbohydrateAdviceEvidence: CarbohydrateAdviceEvidence?
     @Published private(set) var calculationDetails: PenDoseCalculationDetails?
     @Published private(set) var latestGlucoseDate: Date?
@@ -1369,6 +1384,8 @@ struct YesterdayMealShortcut: Equatable {
 
     func stop() {
         isOpen = false
+        scenarioForecastRevision = nil
+        scenarioPoints = nil
         calculationGeneration &+= 1
         debounceTask?.cancel()
         debounceTask = nil
@@ -1388,6 +1405,7 @@ struct YesterdayMealShortcut: Equatable {
             currentTime.timeIntervalSince($0) <= PenBolusCalculator.freshCGMSeconds
         } ?? false
         currentTime = now
+        updateScenarioDraft(at: now)
         refreshYesterdayMeal(now: now)
         if isPlannedMeal && plannedDate <= now { expiredPlan = true }
         let isFresh = latestGlucoseDate.map {
@@ -1407,6 +1425,7 @@ struct YesterdayMealShortcut: Equatable {
         calculatedDraftSignature = nil
         invalidateAutomaticInsulin()
         isCalculating = true
+        updateScenarioDraft(at: .now)
         debounceTask?.cancel()
         debounceTask = Task { [weak self] in
             if debounce {
@@ -1423,12 +1442,15 @@ struct YesterdayMealShortcut: Equatable {
         calculatedDraftSignature = nil
         invalidateAutomaticInsulin()
         isCalculating = true
+        updateScenarioDraft(at: .now)
         await calculateForGeneration(calculationGeneration)
     }
 
     private func calculateForGeneration(_ generation: Int) async {
         guard generation == calculationGeneration else { return }
         let signature = draftSignature
+        let readingRevision = scenarioReadingRevision
+        let forecastRevision = isOpen ? TherapyMetricsManager.shared.forecastInputChangeRevision : nil
         let now = Date()
         storageGateState = logJournal.recoveryState(coreDataManager: coreDataManager)
         guard profile.isConfirmed else {
@@ -1523,6 +1545,7 @@ struct YesterdayMealShortcut: Equatable {
                 carbohydrateRatioGramsPerUnit: forecastRatio, computedAt: now)
             let advice = CarbohydrateAdvice.evaluate(context, at: now)
             carbohydrateAdviceContext = context
+            scenarioForecastRevision = readingRevision == scenarioReadingRevision ? forecastRevision : nil
             carbohydrateAdvice = advice
             let rawID = "\(CarbohydrateAdvice.version)|\(now.timeIntervalSince1970)|\(snapshot.capturedAt.timeIntervalSince1970)|\(signature)|\(snapshot.sourceSignature)|\(snapshot.glucose.last?.date.timeIntervalSince1970 ?? 0)|\(snapshot.treatmentRevision)|\(advice.status.rawValue)"
             let identity = SHA256.hash(data: Data(rawID.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -1546,6 +1569,71 @@ struct YesterdayMealShortcut: Equatable {
         statusMessage = result.unavailableReason.map(Self.unavailableText)
         isCalculating = false
         refreshAutomaticInsulin()
+        updateScenarioDraft(at: .now)
+    }
+
+    /// Glucose commits have no treatment revision. A calculation already in flight
+    /// must not republish a chart based on the reading that was just replaced.
+    func scenarioReadingsDidChange() {
+        guard isOpen else { return }
+        scenarioForecastRevision = nil
+        scenarioReadingRevision &+= 1
+    }
+
+    /// The screen reuses the already computed two-hour safety curve as its unmodified baseline.
+    var scenarioForecast: PenDoseScenarioForecast? {
+        let now = max(Date(), currentTime)
+        let therapy = TherapyMetricsManager.shared
+        guard isOpen, !isSaving, storageGateState == .ready, confirmationDraft == nil,
+              glucoseChoice == .currentCGM,
+              let context = carbohydrateAdviceContext, context.forecast.reason == nil,
+              let sensor = context.snapshot.glucose.last?.sensorID, !sensor.isEmpty,
+              context.forecast.referenceSensorID == sensor,
+              let reference = context.forecast.referenceDate,
+              (0...GlucoseForecastEngine.maximumGlucoseAge).contains(now.timeIntervalSince(reference)),
+              scenarioForecastRevision == therapy.forecastInputChangeRevision,
+              context.snapshot.treatmentRevision == therapy.treatmentChangeRevision,
+              !therapy.hasUncommittedForecastInputChanges, localLoggingIsActive,
+              !HealthKitTherapyImportManager.shared.localInputIsIncomplete(.insulin),
+              !HealthKitTherapyImportManager.shared.localInputIsIncomplete(.carbohydrates),
+              context.snapshot.sourceSignature == GlucoseForecastDataAdapter.presentationInputSignature(
+                horizonMinutes: 120, defaults: forecastDefaults)
+        else { return nil }
+
+        let ml = GlucoseForecastMLManager.scenarioReference(baseline: context.forecast,
+            snapshot: context.snapshot, sensitivity: context.sensitivityMgdlPerUnit,
+            ratio: context.carbohydrateRatioGramsPerUnit, at: now, defaults: forecastDefaults)
+        return PenDoseScenarioForecast(baseline: context.forecast, scenarioPoints: scenarioPoints,
+                                       scenarioUnavailable: scenarioUnavailable, mlReference: ml)
+    }
+
+    /// Only detached, unsaved quantities from the visible fields enter this overlay.
+    private func updateScenarioDraft(at date: Date) {
+        scenarioPoints = nil
+        scenarioUnavailable = false
+        guard isOpen, glucoseChoice == .currentCGM, let context = carbohydrateAdviceContext,
+              context.forecast.reason == nil, let sensitivity = context.sensitivityMgdlPerUnit,
+              let ratio = context.carbohydrateRatioGramsPerUnit else { return }
+        guard let grams = parsedCarbs, let units = parsedUnits, units >= 0,
+              units <= profile.settings.maximumSuggestionUnits, unitsAreOnPenStep(units),
+              !isPlannedMeal || (grams > 0 && plannedDate > date && plannedDate.timeIntervalSince(date) <= 3600)
+        else { scenarioUnavailable = true; return }
+        // During meal-dose autofill the temporary blank is not an intentional zero.
+        guard !(isCalculating && usesAutomaticMealDose && insulinToLogText.isEmpty) else { return }
+        var proposed: [TherapyTreatment] = []
+        if units > 0 {
+            proposed.append(TherapyTreatment(date: date, amount: units, isIOB: true))
+        }
+        // parsedCarbs already excludes food registered before a pizza reminder.
+        if grams > 0 {
+            proposed.append(TherapyTreatment(date: isPlannedMeal ? plannedDate : date, amount: grams,
+                isIOB: false, carbohydrateDurationMinutes: mealKind.durationMinutes))
+        }
+        guard !proposed.isEmpty else { return }
+        scenarioPoints = GlucoseForecastEngine.scenarioPoints(base: context.forecast, proposed: proposed,
+            sensitivityMgdlPerUnit: sensitivity, carbohydrateRatioGramsPerUnit: ratio,
+            settings: context.snapshot.therapySettings)
+        scenarioUnavailable = scenarioPoints == nil
     }
 
     var currentCarbohydrateAdvice: CarbohydrateAdviceResult? {
@@ -1587,6 +1675,7 @@ struct YesterdayMealShortcut: Equatable {
         if automaticallyFillMealDose, cartridgeAllocation == nil, reminderMealUUID == nil, (parsedCarbs ?? 0) > 0 {
             hasManualInsulinEntry = false
             setAutomaticInsulin(PenDoseDisplayFormatter.insulinInput(units))
+            updateScenarioDraft(at: .now)
         } else {
             insulinToLogText = PenDoseDisplayFormatter.insulinInput(units)
         }

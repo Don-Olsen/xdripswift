@@ -26,6 +26,100 @@ final class GlucoseForecastEngineTests: XCTestCase {
         XCTAssertEqual(base.value(atMinutes: 45), 120,
             "the authoritative engine result is not changed by a planned meal")
     }
+    private func scenario(_ base: GlucoseForecastResult, _ draft: [TherapyTreatment],
+                          sensitivity: Double = 40) -> [GlucoseForecastPoint]? {
+        GlucoseForecastEngine.scenarioPoints(base: base, proposed: draft,
+            sensitivityMgdlPerUnit: sensitivity, carbohydrateRatioGramsPerUnit: 10,
+            settings: TherapyModelSettings())
+    }
+
+    func testScenarioAt1203Keeps1200AnchorAndMatchesRecordedInsulinByElapsedTime() throws {
+        let noon = Date(timeIntervalSince1970: 12 * 3600)
+        let at1203 = noon.addingTimeInterval(3 * 60)
+        let history = (-30...0).map { minute in
+            GlucoseForecastSample(date: noon.addingTimeInterval(Double(minute * 60)), glucoseMgdl: 120)
+        }
+        let base = GlucoseForecastEngine.predict(input(history, horizon: 120, at: at1203))
+        let dose = TherapyTreatment(date: at1203, amount: 1, isIOB: true)
+        let baseline = base.points
+        XCTAssertEqual(GlucoseForecastEngine.predict(input(history, treatments: [dose],
+            horizon: 120, at: at1203)).points, baseline, "A draft added to history would be silently omitted")
+
+        let points = try XCTUnwrap(scenario(base, [dose]))
+        XCTAssertEqual(points.first?.date, noon)
+        XCTAssertEqual(points.last?.date, noon.addingTimeInterval(120 * 60))
+        XCTAssertEqual(points.first?.glucoseMgdl, 120)
+        XCTAssertEqual(points[1], GlucoseForecastPoint(date: at1203, glucoseMgdl: 120))
+        XCTAssertLessThan(points[2].glucoseMgdl, 120)
+        // The independent recorded engine control has five minutes of insulin action
+        // at each +5 grid point; the scenario has only two at 12:05.
+        let recorded = GlucoseForecastEngine.predict(input(history, treatments: [
+            TherapyTreatment(date: noon, amount: dose.amount, isIOB: true)],
+            horizon: 120, at: at1203))
+        for point in points.dropFirst(2) {
+            let elapsed = point.date.timeIntervalSince(at1203) / 60
+            let settings = TherapyModelSettings()
+            let absorbed = dose.amount - TherapyCalculations.insulinRemaining(units: dose.amount,
+                minutes: elapsed, duration: settings.insulinDuration, peak: settings.insulinPeak)
+            XCTAssertEqual(point.glucoseMgdl, 120 - absorbed * 40, accuracy: 1e-10)
+            XCTAssertGreaterThan(point.glucoseMgdl, try XCTUnwrap(recorded.points.first {
+                $0.date == point.date
+            }).glucoseMgdl)
+        }
+        XCTAssertEqual(base.points, baseline)
+    }
+
+    func testEmptyAndDraftTreatmentsMatchTheRegisteredEngineForIdenticalTiming() throws {
+        let registered = treatment(0.3, minutesAgo: 12, insulin: true)
+        let base = GlucoseForecastEngine.predict(input(treatments: [registered], horizon: 120))
+        XCTAssertEqual(scenario(base, []), base.points)
+        let dose = treatment(1, insulin: true)
+        let meal = TherapyTreatment(date: now, amount: 15, isIOB: false, carbohydrateDurationMinutes: 30)
+        for draft in [[dose], [meal], [dose, meal]] {
+            let projected = try XCTUnwrap(scenario(base, draft))
+            let real = GlucoseForecastEngine.predict(input(treatments: [registered] + draft, horizon: 120))
+            for point in real.points {
+                let displayed = try XCTUnwrap(projected.first { $0.date == point.date })
+                XCTAssertEqual(displayed.glucoseMgdl, point.glucoseMgdl, accuracy: 1e-8)
+            }
+        }
+        XCTAssertNil(GlucoseForecastEngine.conditionalPlannedCarbohydratePoints(base: base,
+            planned: [dose], sensitivityMgdlPerUnit: 40, carbohydrateRatioGramsPerUnit: 10,
+            settings: TherapyModelSettings()), "The Home planned-food curve remains carbohydrate-only")
+    }
+
+    func testScenarioRespectsFutureMealTimeAndSelectedAbsorptionDuration() throws {
+        let base = GlucoseForecastEngine.predict(input(horizon: 120))
+        let mealTime = now.addingTimeInterval(23 * 60)
+        func meal(at date: Date, duration: Double) -> TherapyTreatment {
+            TherapyTreatment(date: date, amount: 15, isIOB: false, carbohydrateDurationMinutes: duration)
+        }
+        let fast = try XCTUnwrap(scenario(base, [meal(at: mealTime, duration: 30)]))
+        let slow = try XCTUnwrap(scenario(base, [meal(at: mealTime, duration: 300)]))
+        let onset = mealTime.addingTimeInterval(TherapyModelSettings.carbDelay * 60)
+        XCTAssertTrue(fast.contains(GlucoseForecastPoint(date: onset, glucoseMgdl: 120)))
+        XCTAssertTrue(fast.filter { $0.date <= onset }.allSatisfy { $0.glucoseMgdl == 120 })
+        let at60 = now.addingTimeInterval(60 * 60)
+        XCTAssertGreaterThan(try XCTUnwrap(fast.first { $0.date == at60 }).glucoseMgdl,
+                             try XCTUnwrap(slow.first { $0.date == at60 }).glucoseMgdl)
+        XCTAssertEqual(scenario(base, [meal(at: now.addingTimeInterval(121 * 60), duration: 30)]),
+                       base.points)
+    }
+
+    func testScenarioRejectsUnusableBasisInvalidDraftAndOutOfRangeOutput() throws {
+        let base = GlucoseForecastEngine.predict(input(horizon: 120))
+        let dose = treatment(1, insulin: true)
+        XCTAssertNil(scenario(GlucoseForecastResult(points: base.points, referenceDate: now,
+            reason: .awaitingNextReading), [dose]))
+        XCTAssertNil(scenario(GlucoseForecastEngine.predict(input(horizon: 60)), [dose]))
+        XCTAssertNil(scenario(base, [treatment(1, minutesAgo: 1, insulin: true)]))
+        XCTAssertNil(scenario(base, [treatment(.infinity, insulin: true)]))
+        XCTAssertNil(scenario(base, [treatment(1000, insulin: true)]))
+        XCTAssertNil(scenario(base, [dose], sensitivity: .nan))
+        XCTAssertNil(scenario(base, [TherapyTreatment(date: now, amount: 10, isIOB: false,
+                                                      carbohydrateDurationMinutes: -1)]))
+    }
+
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func glucose(_ value: Double = 120, spacingMinutes: Int = 1,

@@ -6,6 +6,8 @@
 //  Copyright © 2026 Johan Degraeve. All rights reserved.
 //
 
+import Charts
+import CoreData
 import Foundation
 import SwiftUI
 
@@ -474,13 +476,14 @@ struct PenDoseCalculatorScreen: View {
 
     init(coreDataManager: CoreDataManager, reminderMealUUID: String? = nil,
          refreshRequestRevision: Int = 0, startsCartridgeChange: Bool = false,
+         viewModel: PenDoseCalculatorViewModel? = nil,
          onSave: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.coreDataManager = coreDataManager
         self.refreshRequestRevision = refreshRequestRevision
         self.startsCartridgeChange = startsCartridgeChange
         self.onSave = onSave
         self.onCancel = onCancel
-        _viewModel = StateObject(wrappedValue: PenDoseCalculatorViewModel(
+        _viewModel = StateObject(wrappedValue: viewModel ?? PenDoseCalculatorViewModel(
             coreDataManager: coreDataManager, reminderMealUUID: reminderMealUUID,
             automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true))
     }
@@ -505,6 +508,10 @@ struct PenDoseCalculatorScreen: View {
                         mealCard
                     }
                     if dynamicTypeSize.isAccessibilitySize { logBar }
+                    if let forecast = viewModel.scenarioForecast, let anchor = forecast.baseline.referenceDate {
+                        PenDoseScenarioChart(forecast: forecast, anchor: anchor,
+                                             usesMgdl: viewModel.glucoseUnitIsMgdl)
+                    }
                 }
                 .padding()
                 .disabled(viewModel.isSaving)
@@ -600,8 +607,22 @@ struct PenDoseCalculatorScreen: View {
             .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange).receive(on: RunLoop.main)) { _ in
                 viewModel.refreshYesterdayMeal(force: true)
             }
+            .onReceive(NotificationCenter.default.publisher(for: NSManagedObjectContext.didSaveObjectIDsNotification,
+                object: coreDataManager.privateManagedObjectContext).filter { notification in
+                    [NSInsertedObjectIDsKey, NSUpdatedObjectIDsKey, NSDeletedObjectIDsKey].contains { key in
+                        (notification.userInfo?[key] as? Set<NSManagedObjectID>)?.contains {
+                            $0.entity.name == "BgReading" || $0.entity.name == "Sensor"
+                        } == true
+                    }
+                }.receive(on: RunLoop.main)) { _ in
+                viewModel.scenarioReadingsDidChange()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: GlucoseForecastMLManager.modelDidChange)) { _ in
+                viewModel.objectWillChange.send()
+            }
             .onReceive(NotificationCenter.default.publisher(for: Notification.Name(
                 ConstantsNotifications.NotificationIdentifierForBgPostProcessing.bgPostProcessingDidUpdate))) { _ in
+                viewModel.scenarioReadingsDidChange()
                 viewModel.scheduleCalculation()
             }
             .task {
@@ -615,7 +636,6 @@ struct PenDoseCalculatorScreen: View {
                 }
             }
         }
-        .colorScheme(.dark)
     }
 
     @ViewBuilder private var storageStatus: some View {
@@ -1086,6 +1106,123 @@ struct PenDoseCalculatorScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+/// A read-only view of the same two-hour interval. Neither curve represents an observation.
+private struct PenDoseScenarioChart: View {
+    let forecast: PenDoseScenarioForecast
+    let anchor: Date
+    let usesMgdl: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption) private var chartHeight = 88.0
+
+    private let baselineColor = Color.secondary
+    private let scenarioColor = ConstantsAppColors.accent
+    private let baselineStroke = StrokeStyle(lineWidth: 2, lineCap: .round)
+    private let scenarioStroke = StrokeStyle(lineWidth: 2.5, lineCap: .round, dash: [5, 4])
+    private var end: Date { anchor.addingTimeInterval(120 * 60) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Prognose").font(.headline)
+                Spacer()
+                Text(usesMgdl ? "mg/dL" : "mmol/L").font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Usikkert modelestimat · 2 timer fra målingen kl. \(anchor.formatted(date: .omitted, time: .shortened))")
+                .font(.caption).foregroundStyle(.secondary)
+            Chart {
+                line(forecast.baseline.points, label: "Allerede registreret", color: baselineColor, stroke: baselineStroke)
+                if let points = forecast.scenarioPoints {
+                    line(points, label: "Med din indtastning", color: scenarioColor, stroke: scenarioStroke)
+                }
+            }
+            .chartXScale(domain: anchor...end)
+            .chartYScale(domain: valueRange)
+            .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) {
+                    AxisGridLine()
+                    AxisValueLabel()
+                }
+            }
+            .chartXAxis {
+                let ticks = typeSize.isAccessibilitySize ? [anchor, end] : [anchor, anchor.addingTimeInterval(3600), end]
+                AxisMarks(values: ticks) { value in
+                    AxisValueLabel(anchor: value.index == 0 ? .topLeading : value.index == ticks.count - 1 ? .topTrailing : .top) {
+                        if let date = value.as(Date.self) {
+                            Text(date, format: .dateTime.hour().minute())
+                        }
+                    }
+                }
+            }
+            .frame(height: min(chartHeight, 150))
+            .accessibilityLabel("Scenarieprognose")
+            legend("Allerede registreret", color: baselineColor, stroke: baselineStroke,
+                   endpoint: forecast.baseline.points.last)
+            if let points = forecast.scenarioPoints {
+                legend("Med din indtastning", color: scenarioColor, stroke: scenarioStroke, endpoint: points.last)
+            } else if forecast.scenarioUnavailable {
+                Text("Scenariet kan ikke beregnes for din indtastning.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let value = forecast.mlReference?.points.last, value.date > anchor {
+                let minutes = Int((value.date.timeIntervalSince(anchor) / 60).rounded())
+                Text("Personlig prognose uden din indtastning · +\(minutes) min · \(PenDoseDisplayFormatter.glucose(value.glucoseMgdl, mgdl: usesMgdl))")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("calculator.scenarioForecast")
+    }
+
+    private func unitValue(_ mgdl: Double) -> Double {
+        usesMgdl ? mgdl : mgdl / PenBolusCalculator.mgdlPerMmol
+    }
+
+    private var valueRange: ClosedRange<Double> {
+        let values = (forecast.baseline.points + (forecast.scenarioPoints ?? [])).map(\.glucoseMgdl)
+        let low = values.min() ?? 80, high = values.max() ?? 180
+        // Keep a nearly flat prediction from appearing as a large swing.
+        let margin = max(8, (36 - (high - low)) / 2)
+        return unitValue(max(0, low - margin))...unitValue(high + margin)
+    }
+
+    @ChartContentBuilder
+    private func line(_ points: [GlucoseForecastPoint], label: String, color: Color, stroke: StrokeStyle) -> some ChartContent {
+        ForEach(points, id: \.date) { point in
+            LineMark(x: .value("Tid", point.date), y: .value("Glukose", unitValue(point.glucoseMgdl)),
+                     series: .value("Prognose", label))
+                .interpolationMethod(.linear)
+                .lineStyle(stroke)
+                .foregroundStyle(color)
+                .accessibilityLabel(label)
+        }
+    }
+
+    private func legend(_ label: String, color: Color, stroke: StrokeStyle, endpoint: GlucoseForecastPoint?) -> some View {
+        let marker = Path { path in
+            path.move(to: CGPoint(x: 0, y: 1.5))
+            path.addLine(to: CGPoint(x: 22, y: 1.5))
+        }
+        .stroke(color, style: stroke)
+        .frame(width: 22, height: 3)
+        .alignmentGuide(.firstTextBaseline) { $0.height + 3 }
+        .accessibilityHidden(true)
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 4))
+        return layout {
+            HStack(alignment: .firstTextBaseline, spacing: 7) { marker; Text(label) }
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
+            if let endpoint {
+                Text("+120 min · \(PenDoseDisplayFormatter.glucose(endpoint.glucoseMgdl, mgdl: usesMgdl))")
+                    .monospacedDigit().foregroundStyle(.secondary)
+                    .padding(.leading, typeSize.isAccessibilitySize ? 29 : 0)
+            }
+        }
+        .font(.footnote)
+        .accessibilityElement(children: .combine)
     }
 }
 

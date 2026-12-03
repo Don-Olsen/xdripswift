@@ -8,6 +8,21 @@
 - Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
 <!-- testflight-7.1.1-4374:end -->
 
+## Lokalt efter 4374 · Scenarieprognose i iPhones bolusberegner
+
+Beregneren viser den registrerede prognose og effekten af de synlige, endnu
+ugemte felter på samme to-timersakse. En pizzapåmindelse medregner alene
+den nye dosis. Et tidligere godkendt personligt Home-estimat kan vises som en
+særskilt reference ved samme gyldige data. Ved en ny måling kan grafen være
+skjult, indtil beregnerens næste almindelige opdatering er færdig.
+
+- `GlucoseForecastEngine.swift` genbruger den betingede måltidskurve og de eksisterende optagelseskurver.
+- `TreatmentEditorViewModel.swift` og `TreatmentEditorView.swift` læser kladden, afviser forældede resultater og tegner grafen.
+- `GlucoseForecastDataAdapter.swift`, `GlucoseForecastMLModelStore.swift`, `GlucoseForecastMLPresentation.swift` og `RootHomeView.swift` knytter Homes accepterede ML-resultat til det oprindelige datagrundlag.
+- De 11 nye tests ligger i `GlucoseForecastEngineTests.swift`, `TherapyMetricsTests.swift`, `RootHomeInteractionTests.swift` og `CarbohydrateAdviceIntegrationTests.swift`. Hele det lokale arbejdstræ bestod 2.076 af 2.076 XCTest med nul oversprungne. De 236 Python-tests, de to Watch-selvkontroller samt iPhone- og Watch-simulatorbuilds bestod. Det usignerede Release-build til iPhoneOS bestod, og det færdige program blev verificeret som arm64.
+- Simulatorbilleder med syntetiske data blev gennemgået i mørk visning med mmol/L og i lys visning med stor tekst og mg/dL. Scenariets træfsikkerhed i praksis samt batteriforbruget på en fysisk iPhone er ikke målt.
+
+
 De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
 
 <!-- testflight-7.1.1-4373:start -->

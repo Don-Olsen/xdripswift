@@ -15,13 +15,15 @@ struct GlucoseForecastPresentationOutcome: Sendable {
     let conditionalPlannedPoints: [GlucoseForecastPoint]?
     /// Frozen on the forecast worker. Only Home may confirm and enqueue its display.
     let logSnapshot: GlucoseForecastLogSnapshot?
+    let mlReferenceInputs: GlucoseForecastMLReferenceInputs?
 
     init(result: GlucoseForecastResult,
          conditionalPlannedPoints: [GlucoseForecastPoint]? = nil,
-         logSnapshot: GlucoseForecastLogSnapshot? = nil) {
+         logSnapshot: GlucoseForecastLogSnapshot? = nil, mlReferenceInputs: GlucoseForecastMLReferenceInputs? = nil) {
         self.result = result
         self.conditionalPlannedPoints = conditionalPlannedPoints
         self.logSnapshot = logSnapshot
+        self.mlReferenceInputs = mlReferenceInputs
     }
 }
 
@@ -365,7 +367,8 @@ final class GlucoseForecastDataAdapter {
                 } catch { GlucoseForecastLog.shared.captureFailure() }
             }
             guard !isCancelled() else { return Self.cancelledPresentation }
-            return .init(result: decorated.result, conditionalPlannedPoints: conditional, logSnapshot: evidence)
+            return .init(result: decorated.result, conditionalPlannedPoints: conditional, logSnapshot: evidence,
+                         mlReferenceInputs: decorated.inputs)
         }
         let key = CacheKey(glucose: input.glucose.map { Stamp(date: $0.date, value: $0.glucoseMgdl,
                                                             sensorID: $0.sensorID) },
@@ -465,22 +468,24 @@ final class GlucoseForecastDataAdapter {
                                input: GlucoseForecastInput,
                                sourceSignature: String,
                                isCancelled: () -> Bool)
-        -> (result: GlucoseForecastResult, mlBeforeCap: GlucoseForecastMLForecast?) {
+        -> (result: GlucoseForecastResult, mlBeforeCap: GlucoseForecastMLForecast?, inputs: GlucoseForecastMLReferenceInputs?) {
         // A treatment source can change while the serial data read is in flight.
         // Never decorate a result from the old source with a model for the new one.
         guard !isCancelled(), engineResult.reason == nil,
               sourceSignature == Self.presentationInputSignature(horizonMinutes: 120,
-                  defaults: defaults, importer: healthImporter),
-              let mlForecast = mlInference(input, engineResult, sourceSignature) else {
-            return (engineResult, nil)
+                  defaults: defaults, importer: healthImporter) else { return (engineResult, nil, nil) }
+        let modelGeneration = GlucoseForecastMLManager.shared.currentPresentationGeneration
+        guard let mlForecast = mlInference(input, engineResult, sourceSignature) else {
+            return (engineResult, nil, nil)
         }
-        guard !isCancelled() else { return (engineResult, nil) }
+        guard !isCancelled() else { return (engineResult, nil, nil) }
+        let lowSoon = LowSoonAlertState.isActive(at: input.now, defaults: defaults)
         let selectedML = GlucoseForecastMLPresentation.cappedBelowEngine(mlForecast,
             engine: engineResult,
             currentGlucoseMgdl: input.glucose.last?.glucoseMgdl,
             slope15MgdlPerMinute: Self.rawSlope15(input.glucose),
-            lowSoonActive: LowSoonAlertState.isActive(at: input.now, defaults: defaults))
-        guard let selectedML, !isCancelled() else { return (engineResult, nil) }
+            lowSoonActive: lowSoon)
+        guard let selectedML, !isCancelled() else { return (engineResult, nil, nil) }
         // Record only a model that passed the final presentation guard. Compare the
         // raw old-model curve with the engine, so a display-only low-glucose cap
         // cannot contaminate the model's measured MAE.
@@ -492,7 +497,9 @@ final class GlucoseForecastDataAdapter {
                                      reason: engineResult.reason,
                                      parameterSource: engineResult.parameterSource,
                                      referenceSensorID: engineResult.referenceSensorID,
-                                     mlForecast: selectedML), mlForecast)
+                                     mlForecast: selectedML), mlForecast,
+                .init(glucose: input.glucose, sourceSignature: sourceSignature, lowSoonActive: lowSoon,
+                      modelGeneration: modelGeneration))
     }
 
     private func record(_ result: GlucoseForecastResult, horizonMinutes: Int,

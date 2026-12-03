@@ -3589,3 +3589,51 @@ extension RootHomeInteractionTests {
         }
     }
 }
+
+extension RootHomeInteractionTests {
+    func testCalculatorMLReferenceReusesAcceptedHomeValuesOnlyOnMatchingBaseline() throws {
+        let date = Date()
+        let (context, outcome, _) = try displayEvidenceFixture(at: date, modelID: "existing")
+        let home = outcome.result
+        let first = try XCTUnwrap(home.points.first)
+        let sample = GlucoseForecastSample(date: date, glucoseMgdl: first.glucoseMgdl, sensorID: "sensor-a")
+        let earlier = GlucoseForecastSample(date: date.addingTimeInterval(-600), glucoseMgdl: 120, sensorID: "sensor-a")
+        let inputs = GlucoseForecastMLReferenceInputs(glucose: [earlier, sample], sourceSignature: "source",
+            lowSoonActive: false, modelGeneration: 3)
+        let reference = GlucoseForecastMLScenarioReference(result: home, inputs: inputs, context: context)
+        let additional = GlucoseForecastPoint(date: date.addingTimeInterval(120 * 60), glucoseMgdl: 135)
+        let baseline = GlucoseForecastResult(points: home.points + [additional], referenceDate: date,
+            reason: nil, referenceSensorID: "sensor-a")
+        func selected(_ result: GlucoseForecastResult = baseline, earlierSample: GlucoseForecastSample = earlier,
+                      latest: GlucoseForecastSample = sample,
+                      source: String = "source", model: String? = "existing", generation: Int = 3,
+                      revision: Int = context.therapyRevision, lowSoon: Bool = false,
+                      now: Date = date) -> GlucoseForecastMLForecast? {
+            reference.matching(baseline: result, glucose: [earlierSample, latest], source: source, forecastRevision: revision,
+                activeModelID: model, generation: generation, lowSoon: lowSoon, at: now)
+        }
+
+        let match = try XCTUnwrap(selected())
+        XCTAssertEqual(match.points, home.mlForecast?.points)
+        XCTAssertEqual(match.band, home.mlForecast?.band)
+        XCTAssertEqual(match.points.last?.date, date.addingTimeInterval(60 * 60))
+        XCTAssertNil(selected(latest: .init(date: date, glucoseMgdl: first.glucoseMgdl, sensorID: "replaced")))
+        XCTAssertNil(selected(latest: .init(date: date, glucoseMgdl: first.glucoseMgdl + 1, sensorID: "sensor-a")))
+        XCTAssertNil(selected(earlierSample: .init(date: earlier.date, glucoseMgdl: 130, sensorID: "sensor-a")))
+        XCTAssertNil(selected(source: "different"))
+        XCTAssertNil(selected(model: nil))
+        XCTAssertNil(selected(model: "replacement"))
+        XCTAssertNil(selected(generation: 4))
+        XCTAssertNil(selected(revision: context.therapyRevision + 1))
+        XCTAssertNil(selected(lowSoon: true))
+        XCTAssertNil(selected(now: date.addingTimeInterval(GlucoseForecastEngine.maximumGlucoseAge + 1)))
+        var different = baseline.points
+        different[1] = .init(date: different[1].date, glucoseMgdl: different[1].glucoseMgdl + 1)
+        XCTAssertNil(selected(.init(points: different, referenceDate: date, reason: nil,
+                                    referenceSensorID: "sensor-a")))
+        let withoutML = GlucoseForecastMLScenarioReference(result: baseline, inputs: inputs, context: context)
+        XCTAssertNil(withoutML.matching(baseline: baseline, glucose: [earlier, sample], source: "source",
+            forecastRevision: context.therapyRevision, activeModelID: "existing", generation: 3,
+            lowSoon: false, at: date))
+    }
+}

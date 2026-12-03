@@ -439,6 +439,7 @@ struct RootHomeView: View {
         .task(id: forecastRequestKey) {
             let context = forecastContext
             guard context.horizonMinutes != 0 else {
+                GlucoseForecastMLManager.lastHomeScenarioReference = nil
                 forecastPresentation = RootHomeForecastPresentationState()
                 return
             }
@@ -459,11 +460,16 @@ struct RootHomeView: View {
                 return
             }
             forecastPresentation.accept(outcome, context: context, requestedAt: requestedAt)
+            GlucoseForecastMLManager.lastHomeScenarioReference = nil
             if context == forecastContext,
                !TherapyMetricsManager.shared.hasUncommittedForecastInputChanges,
                !HealthKitTherapyImportManager.shared.localInputIsIncomplete(.insulin),
                !HealthKitTherapyImportManager.shared.localInputIsIncomplete(.carbohydrates) {
                 forecastReadyTherapyRevision = context.therapyRevision
+                if let inputs = outcome.mlReferenceInputs {
+                    GlucoseForecastMLManager.lastHomeScenarioReference = GlucoseForecastMLScenarioReference(result: outcome.result,
+                        inputs: inputs, context: context)
+                }
             }
             if outcome.result.reason == nil {
                 confirmedForecastNonHealthRevision = TherapyMetricsManager.shared.nonHealthTreatmentChangeRevision

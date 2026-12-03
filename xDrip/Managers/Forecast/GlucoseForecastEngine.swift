@@ -282,28 +282,77 @@ enum GlucoseForecastEngine {
         sensitivityMgdlPerUnit: Double, carbohydrateRatioGramsPerUnit: Double,
         settings: TherapyModelSettings
     ) -> [GlucoseForecastPoint]? {
-        guard base.reason == nil, let referenceDate = base.referenceDate,
-              !base.points.isEmpty, sensitivityMgdlPerUnit.isFinite,
-              carbohydrateRatioGramsPerUnit.isFinite,
-              sensitivityMgdlPerUnit > 0, carbohydrateRatioGramsPerUnit > 0,
-              planned.allSatisfy({
-                  let duration = $0.carbohydrateDuration(or: settings.carbDuration)
-                  return !$0.isIOB && $0.amount.isFinite && $0.amount > 0 &&
-                      $0.date >= referenceDate && duration.isFinite &&
-                      (30...480).contains(duration)
+        guard planned.allSatisfy({ !$0.isIOB }) else { return nil }
+        return conditionalPoints(base: base, points: base.points, proposed: planned,
+            sensitivityMgdlPerUnit: sensitivityMgdlPerUnit,
+            carbohydrateRatioGramsPerUnit: carbohydrateRatioGramsPerUnit, settings: settings)
+    }
+
+    /// The calculator supplies only unlogged draft entries and its frozen engine parameters.
+    /// The normal engine and safety paths never accept the returned display points.
+    static func scenarioPoints(
+        base: GlucoseForecastResult, proposed: [TherapyTreatment],
+        sensitivityMgdlPerUnit: Double, carbohydrateRatioGramsPerUnit: Double,
+        settings: TherapyModelSettings
+    ) -> [GlucoseForecastPoint]? {
+        let gridStep = configuration.integrationStepMinutes * 60
+        let validGlucose = configuration.minimumGlucoseMgdl...configuration.maximumGlucoseMgdl
+        guard let reference = base.referenceDate, base.reason == nil,
+              settings.validInsulin, settings.validCarbs,
+              proposed.allSatisfy({ $0.date.timeIntervalSinceReferenceDate.isFinite }),
+              base.points.count == Int(120 * 60 / gridStep) + 1,
+              base.points.enumerated().allSatisfy({ index, point in
+                  point.date == reference.addingTimeInterval(Double(index) * gridStep) &&
+                      validGlucose.contains(point.glucoseMgdl)
               }) else { return nil }
-        let scale = sensitivityMgdlPerUnit / carbohydrateRatioGramsPerUnit
+
+        // Include each off-grid onset. A straight line from 12:00 to 12:05 would
+        // otherwise imply some insulin effect before a 12:03 injection.
+        var points = base.points
+        for treatment in proposed {
+            let onset = treatment.isIOB ? treatment.date
+                : treatment.date.addingTimeInterval(TherapyModelSettings.carbDelay * 60)
+            guard !points.contains(where: { $0.date == onset }),
+                  let point = LowSoonAlertPolicy.interpolated(base.points, at: onset),
+                  let index = points.firstIndex(where: { $0.date > onset }) else { continue }
+            points.insert(point, at: index)
+        }
+        return conditionalPoints(base: base, points: points, proposed: proposed,
+            sensitivityMgdlPerUnit: sensitivityMgdlPerUnit,
+            carbohydrateRatioGramsPerUnit: carbohydrateRatioGramsPerUnit, settings: settings)
+    }
+
+    private static func conditionalPoints(
+        base: GlucoseForecastResult, points: [GlucoseForecastPoint], proposed: [TherapyTreatment],
+        sensitivityMgdlPerUnit: Double, carbohydrateRatioGramsPerUnit: Double,
+        settings: TherapyModelSettings
+    ) -> [GlucoseForecastPoint]? {
+        guard base.reason == nil, let reference = base.referenceDate, !points.isEmpty,
+              sensitivityMgdlPerUnit.isFinite, sensitivityMgdlPerUnit > 0,
+              carbohydrateRatioGramsPerUnit.isFinite, carbohydrateRatioGramsPerUnit > 0,
+              proposed.allSatisfy({ treatment in
+                  let duration = treatment.carbohydrateDuration(or: settings.carbDuration)
+                  return treatment.amount.isFinite && treatment.amount > 0 &&
+                      treatment.date >= reference &&
+                      (treatment.isIOB || (duration.isFinite && (30...480).contains(duration)))
+              }) else { return nil }
+        let carbScale = sensitivityMgdlPerUnit / carbohydrateRatioGramsPerUnit
         let validGlucose = configuration.minimumGlucoseMgdl...configuration.maximumGlucoseMgdl
         var conditional = [GlucoseForecastPoint]()
-        conditional.reserveCapacity(base.points.count)
-        for point in base.points {
-            let additional = planned.reduce(0.0) { total, treatment in
+        conditional.reserveCapacity(points.count)
+        for point in points {
+            let additional = proposed.reduce(0.0) { total, treatment in
                 guard point.date >= treatment.date else { return total }
                 let elapsed = point.date.timeIntervalSince(treatment.date) / 60
+                if treatment.isIOB {
+                    let remaining = TherapyCalculations.insulinRemaining(units: treatment.amount,
+                        minutes: elapsed, duration: settings.insulinDuration, peak: settings.insulinPeak)
+                    return total - (treatment.amount - remaining) * sensitivityMgdlPerUnit
+                }
                 let remaining = TherapyCalculations.carbsRemaining(
                     grams: treatment.amount, minutes: elapsed,
                     duration: treatment.carbohydrateDuration(or: settings.carbDuration))
-                return total + (treatment.amount - remaining) * scale
+                return total + (treatment.amount - remaining) * carbScale
             }
             let value = point.glucoseMgdl + additional
             guard value.isFinite, validGlucose.contains(value) else { return nil }

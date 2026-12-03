@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import xdrip
 
 /// Synthetic calculator/editor flows. No HealthKit access or physical-device claims.
@@ -90,6 +91,82 @@ import XCTest
             try await evidence.records(from: Date().addingTimeInterval(-86400),
                                        to: Date().addingTimeInterval(86400))
         }
+    }
+
+    /// Renders the real sheet using synthetic readings and the regular calculator input bindings.
+    func testRenderCalculatorScenariosWithEditedInputs() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        let anchor = Date().addingTimeInterval(-180)
+        let samples = stride(from: -35, through: 0, by: 5).map { minute in
+            GlucoseForecastSample(date: anchor.addingTimeInterval(Double(minute) * 60),
+                                  glucoseMgdl: 145 + Double(minute) / 8, sensorID: "preview-sensor")
+        }
+        let configurations: [(String, CGSize, ColorScheme, DynamicTypeSize, Bool)] = [
+            ("dark-mmol", CGSize(width: 390, height: 844), .dark, .large, false),
+            ("light-large-text-mgdl", CGSize(width: 320, height: 680), .light, .accessibility2, true)
+        ]
+        for (name, size, scheme, typeSize, mgdl) in configurations {
+            UserDefaults.standard.bloodGlucoseUnitIsMgDl = mgdl
+            let vm = fixture.calculator { now, _ in
+                PenDoseInputSnapshot.make(capturedAt: now, glucose: samples, treatments: [],
+                    therapySettings: TherapyModelSettings(defaults: fixture.forecastDefaults),
+                    treatmentRevision: TherapyMetricsManager.shared.treatmentChangeRevision,
+                    sourceSignature: GlucoseForecastDataAdapter.presentationInputSignature(
+                        horizonMinutes: 120, defaults: fixture.forecastDefaults))
+            }
+            window.frame = CGRect(origin: .zero, size: size)
+            let appeared = expectation(description: "Mounted scenario calculator")
+            let screen = PenDoseCalculatorScreen(coreDataManager: fixture.core, viewModel: vm,
+                onSave: { XCTFail("Viewing a scenario must not save a treatment") }, onCancel: {})
+                .environment(\.dynamicTypeSize, typeSize)
+                .environment(\.locale, Locale(identifier: "da_DK"))
+                .environment(\.colorScheme, scheme)
+                .onAppear { appeared.fulfill() }
+            let host = UIHostingController(rootView: screen)
+            host.overrideUserInterfaceStyle = scheme == .light ? .light : .dark
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            await fulfillment(of: [appeared], timeout: 3)
+            await vm.calculate()
+            let baseline = try XCTUnwrap(vm.scenarioForecast?.baseline)
+            XCTAssertNil(vm.scenarioForecast?.scenarioPoints)
+            vm.carbohydratesText = "35"
+            vm.insulinToLogText = "1"
+            await vm.calculate()
+            let originalEnd = try XCTUnwrap(vm.scenarioForecast?.scenarioPoints?.last?.glucoseMgdl)
+            vm.insulinToLogText = "2"
+            let editedEnd = try XCTUnwrap(vm.scenarioForecast?.scenarioPoints?.last?.glucoseMgdl)
+            XCTAssertLessThan(editedEnd, originalEnd)
+            XCTAssertEqual(vm.scenarioForecast?.baseline.points, baseline.points)
+
+            try await Task.sleep(nanoseconds: 120_000_000)
+            host.view.layoutIfNeeded()
+            func findScrollView(in view: UIView) -> UIScrollView? {
+                if let scroll = view as? UIScrollView { return scroll }
+                return view.subviews.lazy.compactMap { findScrollView(in: $0) }.first
+            }
+            let scroll = try XCTUnwrap(findScrollView(in: host.view))
+            let bottom = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
+            scroll.setContentOffset(CGPoint(x: 0, y: max(0, bottom)), animated: false)
+            try await Task.sleep(nanoseconds: 180_000_000)
+            let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+                XCTAssertTrue(host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true))
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "Calculator scenario \(name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            window.rootViewController = nil
+            vm.stop()
+        }
+        XCTAssertTrue(fixture.treatments.isEmpty)
     }
 
     func testCalculatorRequestKeepsManualFieldsAndCreatesNoTreatment() async throws {

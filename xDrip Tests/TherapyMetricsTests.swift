@@ -2104,6 +2104,204 @@ private actor DelayedPenDoseSnapshotFeed {
             glucoseMgdl: value, sensorID: sensorID)
     }
 
+    @MainActor private final class ScenarioFixture {
+        let suite = UUID().uuidString
+        let defaults: UserDefaults
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let journal: CarbohydrateAdviceJournal
+        let now = Date()
+        var samples: [GlucoseForecastSample] = []
+        var treatments: [TherapyTreatment] = []
+        var revisionOffset = 0
+        var reads = 0
+
+        init() {
+            defaults = UserDefaults(suiteName: suite)!
+            journal = CarbohydrateAdviceJournal(directory: directory.appendingPathComponent("evidence"))
+            defaults.glucoseForecastManualSensitivityMgdlPerUnit = 40
+            defaults.glucoseForecastManualCarbRatioGramsPerUnit = 10
+            samples = [31.0, 26, 21, 16, 11, 6, 1].map {
+                GlucoseForecastSample(date: now.addingTimeInterval(-$0 * 60),
+                                      glucoseMgdl: 140, sensorID: "scenario-fixture")
+            }
+        }
+
+        func model(profile: PenDoseProfile, reminder: String? = nil,
+                   beforeReturn: (() async -> Void)? = nil) -> PenDoseCalculatorViewModel {
+            PenDoseCalculatorViewModel(coreDataManager: core, reminderMealUUID: reminder,
+                logJournal: PenDoseLogJournal(directory: directory.appendingPathComponent("log")),
+                profileProvider: { profile }, sourceReadyOverride: { true },
+                snapshotProvider: { [self] date, _ in
+                    reads += 1
+                    let result = PenDoseInputSnapshot.make(capturedAt: date, glucose: samples,
+                        treatments: treatments, therapySettings: TherapyModelSettings(defaults: defaults),
+                        treatmentRevision: TherapyMetricsManager.shared.treatmentChangeRevision + revisionOffset,
+                        sourceSignature: GlucoseForecastDataAdapter.presentationInputSignature(
+                            horizonMinutes: 120, defaults: defaults))
+                    await beforeReturn?()
+                    return result
+                }, automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true,
+                carbohydrateAdviceJournal: journal, forecastDefaults: defaults, mealShortcutDefaults: defaults)
+        }
+
+        func cleanup() {
+            journal.waitUntilIdle()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    func testScenarioManualInsulinEditsOnlyChangeTheOverlayAndClosingDiscardsIt() async throws {
+        let fixture = ScenarioFixture()
+        let model = fixture.model(profile: confirmedProfile())
+        defer { model.stop(); fixture.cleanup() }
+        model.start()
+        await waitForCalculation(model)
+        let initial = try XCTUnwrap(model.scenarioForecast)
+        XCTAssertNil(initial.scenarioPoints)
+        let suggestion = model.calculation?.suggestedUnits
+        let observer = NotificationCenter.default.addObserver(forName: .NSManagedObjectContextDidSave,
+            object: fixture.core.mainManagedObjectContext, queue: nil) { _ in
+            XCTFail("Editing an unsaved scenario issued a treatment-store save")
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let evidence = try await fixture.journal.records(from: fixture.now.addingTimeInterval(-1), to: .now)
+        XCTAssertEqual(evidence.count, 1)
+        XCTAssertEqual(fixture.reads, 1)
+        model.insulinToLogText = "1"
+        let one = try XCTUnwrap(model.scenarioForecast?.scenarioPoints?.last)
+        model.insulinToLogText = "2"
+        let edited = try XCTUnwrap(model.scenarioForecast)
+        XCTAssertLessThan(try XCTUnwrap(edited.scenarioPoints?.last).glucoseMgdl, one.glucoseMgdl)
+        XCTAssertEqual(edited.baseline.points, initial.baseline.points)
+        XCTAssertNil(edited.mlReference)
+        XCTAssertEqual(model.calculation?.suggestedUnits, suggestion)
+        model.insulinToLogText = "0.1"
+        XCTAssertTrue(model.scenarioForecast?.scenarioUnavailable == true)
+        XCTAssertNil(model.scenarioForecast?.scenarioPoints)
+        model.insulinToLogText = "0"
+        XCTAssertFalse(try XCTUnwrap(model.scenarioForecast).scenarioUnavailable)
+        XCTAssertNil(model.scenarioForecast?.scenarioPoints)
+        model.stop()
+        XCTAssertNil(model.scenarioForecast)
+        XCTAssertEqual(fixture.reads, 1)
+        let after = try await fixture.journal.records(from: fixture.now.addingTimeInterval(-1), to: .now)
+        XCTAssertEqual(after, evidence)
+        XCTAssertTrue(TreatmentEntryAccessor(coreDataManager: fixture.core).getLatestTreatments(howOld: nil).isEmpty)
+    }
+
+    func testScenarioPlannedPizzaUsesOnlyVisibleSplitNowAndFoodAtItsPlannedTime() async throws {
+        let keys = [PizzaSplitSettings.enabledKey, PizzaSplitSettings.percentageKey, PizzaSplitSettings.reminderKey]
+        let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, previous) {
+                if let value { UserDefaults.standard.set(value, forKey: key) }
+                else { UserDefaults.standard.removeObject(forKey: key) }
+            }
+        }
+        XCTAssertTrue(PizzaSplitSettings(isEnabled: true, percentageNow: 50, reminderMinutes: 90).persist())
+        let fixture = ScenarioFixture()
+        let model = fixture.model(profile: confirmedProfile())
+        defer { model.stop(); fixture.cleanup() }
+        model.carbohydratesText = "45"
+        model.mealKind = .slow
+        model.isPlannedMeal = true
+        model.plannedDate = fixture.now.addingTimeInterval(23 * 60)
+        model.start()
+        await waitForCalculation(model)
+        let displayed = try XCTUnwrap(model.scenarioForecast)
+        let points = try XCTUnwrap(displayed.scenarioPoints)
+        let units = try XCTUnwrap(model.calculationDetails?.suggestedNowUnits)
+        XCTAssertGreaterThan(units, 0)
+        XCTAssertLessThan(units, try XCTUnwrap(model.calculation?.suggestedUnits))
+        XCTAssertEqual(model.insulinToLogText, PenDoseDisplayFormatter.insulinInput(units))
+        let baseTimes = Set(displayed.baseline.points.map(\.date))
+        let injection = try XCTUnwrap(points.first { !baseTimes.contains($0.date) }?.date)
+        XCTAssertLessThan(injection, model.plannedDate)
+        let expected = GlucoseForecastEngine.scenarioPoints(base: displayed.baseline, proposed: [
+            .init(date: injection, amount: units, isIOB: true),
+            .init(date: model.plannedDate, amount: 45, isIOB: false,
+                  carbohydrateDurationMinutes: TreatmentMealKind.slow.durationMinutes)
+        ], sensitivityMgdlPerUnit: 40, carbohydrateRatioGramsPerUnit: 10,
+            settings: TherapyModelSettings(defaults: fixture.defaults))
+        XCTAssertEqual(points, expected)
+    }
+
+    func testPizzaReminderScenarioLeavesAlreadyRegisteredFoodInBaselineOnly() async throws {
+        let fixture = ScenarioFixture()
+        fixture.treatments = [.init(date: fixture.now.addingTimeInterval(-35 * 60), amount: 15,
+                                    isIOB: false, carbohydrateDurationMinutes: TreatmentMealKind.slow.durationMinutes)]
+        let model = fixture.model(profile: confirmedProfile(), reminder: "registered-pizza")
+        defer { model.stop(); fixture.cleanup() }
+        model.carbohydratesText = "15"
+        model.start()
+        await waitForCalculation(model)
+        XCTAssertNil(try XCTUnwrap(model.scenarioForecast).scenarioPoints)
+        model.insulinToLogText = "1"
+        let displayed = try XCTUnwrap(model.scenarioForecast)
+        let points = try XCTUnwrap(displayed.scenarioPoints)
+        let grid = Set(displayed.baseline.points.map(\.date))
+        let injection = try XCTUnwrap(points.first { !grid.contains($0.date) }?.date)
+        XCTAssertEqual(points, GlucoseForecastEngine.scenarioPoints(base: displayed.baseline,
+            proposed: [.init(date: injection, amount: 1, isIOB: true)], sensitivityMgdlPerUnit: 40,
+            carbohydrateRatioGramsPerUnit: 10, settings: TherapyModelSettings(defaults: fixture.defaults)))
+    }
+
+    func testScenarioRequiresMatchingSettingsRevisionFreshReadingAndNoLaterSavedDose() async throws {
+        let fixture = ScenarioFixture()
+        let model = fixture.model(profile: confirmedProfile())
+        defer { model.stop(); fixture.cleanup() }
+        model.start()
+        await waitForCalculation(model)
+        XCTAssertNotNil(model.scenarioForecast)
+        let readCount = fixture.reads
+        model.scenarioReadingsDidChange()
+        XCTAssertNil(model.scenarioForecast)
+        XCTAssertEqual(fixture.reads, readCount)
+        await model.calculate()
+        XCTAssertNotNil(model.scenarioForecast)
+        fixture.defaults.glucoseForecastManualSensitivityMgdlPerUnit = 45
+        XCTAssertNil(model.scenarioForecast)
+        fixture.revisionOffset = -1
+        await model.calculate()
+        XCTAssertNil(model.scenarioForecast)
+        fixture.revisionOffset = 0
+        fixture.treatments = [.init(date: fixture.now.addingTimeInterval(-30), amount: 1, isIOB: true)]
+        await model.calculate()
+        XCTAssertNil(model.scenarioForecast)
+        fixture.samples.append(.init(date: fixture.now, glucoseMgdl: 141, sensorID: "scenario-fixture"))
+        await model.calculate()
+        XCTAssertEqual(model.scenarioForecast?.baseline.referenceDate, fixture.now)
+        model.refreshClock(now: fixture.now.addingTimeInterval(GlucoseForecastEngine.maximumGlucoseAge + 1))
+        XCTAssertNil(model.scenarioForecast)
+        model.refreshClock(now: fixture.now)
+        fixture.samples = fixture.samples.map {
+            GlucoseForecastSample(date: $0.date, glucoseMgdl: $0.glucoseMgdl, sensorID: nil)
+        }
+        await model.calculate()
+        XCTAssertNil(model.scenarioForecast)
+    }
+
+    func testDelayedSnapshotCannotRestoreScenarioAfterNewInputOrClosing() async throws {
+        let fixture = ScenarioFixture()
+        let returned = expectation(description: "Old snapshot returns")
+        let feed = DelayedPenDoseSnapshotFeed(samples: [], firstRequestReturned: returned)
+        let model = fixture.model(profile: confirmedProfile(), beforeReturn: { _ = await feed.snapshot(at: Date()) })
+        defer { model.stop(); fixture.cleanup() }
+        model.start()
+        await feed.waitForFirstRequest()
+        fixture.samples.append(.init(date: fixture.now, glucoseMgdl: 141, sensorID: "scenario-fixture"))
+        model.insulinToLogText = "1"
+        await model.calculate()
+        XCTAssertEqual(try XCTUnwrap(model.scenarioForecast).baseline.referenceDate, fixture.now)
+        XCTAssertNotNil(model.scenarioForecast?.scenarioPoints)
+        model.stop()
+        await feed.releaseFirstRequest()
+        await fulfillment(of: [returned], timeout: 2)
+        XCTAssertNil(model.scenarioForecast)
+    }
+
     func testExplicitCGMPinSurvivesNewReadingWithoutTrendAndResetsAfterValidTrend() async throws {
         let now = Date()
         let initial = sample(5, value: 120, at: now)

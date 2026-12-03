@@ -554,6 +554,26 @@ Health entries still use event time where knowledge time is unprovable.
 The changed treatment formation invalidates incompatible stored ML models and
 checkpoints; the engine remains available while ML retrains.
 
+### iPhone calculator scenario
+
+The chart starts at the calculator’s latest valid sensor reading and covers
+120 minutes. **Allerede registreret** uses the engine result already computed
+for that snapshot. **Med din indtastning** adds the visible unlogged insulin
+amount and carbohydrates using the same forecast sensitivity, carbohydrate
+ratio, insulin curve and the selected food absorption time. An injection at
+12:03 following a 12:00 reading has no effect on the earlier part of the curve.
+A planned meal starts at its selected time. A split dose includes only the
+amount shown for now, and the reminder excludes food already registered.
+
+Changing the insulin field updates the temporary display without saving a
+treatment. A matching personal prediction previously accepted for Home can
+supply a separate reference at its own horizon using its existing presentation limits.
+Scenario inputs never enter training, forecast evaluation, alarms or dose
+calculation. A stale or mismatched snapshot cannot supply a scenario. The
+two-hour window shows a model estimate and can end before the treatment effect
+is complete. Software tests establish timing and isolation; predictive accuracy
+requires separate validation against later observations.
+
 ## After 4294: pen calculator and “Low soon” (step C)
 
 The separate pen calculator uses `(COB + new unrecorded carbohydrates) / CR +
