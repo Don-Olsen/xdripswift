@@ -574,6 +574,68 @@ two-hour window shows a model estimate and can end before the treatment effect
 is complete. Software tests establish timing and isolation; predictive accuracy
 requires separate validation against later observations.
 
+### Slow meals and pizza reassessment on iPhone (December 2026)
+
+The pizza notification opens the existing calculator for a fresh assessment. Its
+meal is already recorded. When the calculator has a current, validated sensor
+snapshot and can match the reminder's meal, it shows the observed CGM change
+over the existing 15–20 minute window. This change can reflect insulin, activity
+and other meals as well as the slow meal.
+
+The two-hour chart can end before the slow meal curve does. A caption gives the
+approximate percentage of that meal's modeled carbohydrate absorption beyond the
+last plotted time. The draft uses the selected eating time. Reassessment uses
+only the uniquely identified saved meal in the snapshot. The percentage comes
+from the same carbohydrate curve used to draw the graph. It describes neither
+fat/protein grams nor a remaining insulin dose. No additional queries, timers,
+logged treatments or ML predictions are needed.
+
+The comparison used [Trio 1.0.2](https://github.com/nightscout/Trio/releases/tag/v1.0.2)
+and the Loop and LoopKit revisions pinned by [LoopWorkspace 3.14.14](https://github.com/LoopKit/LoopWorkspace/releases/tag/v3.14.14).
+Trio spreads equivalents from explicitly entered fat and protein across later
+times. xDrip's existing slow meal records supply carbohydrate grams, timing and
+absorption duration. They do not measure either macronutrient. Adding equivalents
+on top of the slow curve or interpreting CGM residuals as extra food could count
+the same rise twice. A controlled crossover study found a later glucose effect
+with higher-fat or higher-protein meals, but it does not supply an individual
+six-hour trajectory from carbohydrate grams alone. [Meal study](https://pubmed.ncbi.nlm.nih.gov/24170749/) · [Trio source](https://github.com/nightscout/Trio/blob/0b29cd53415e7f0e668677749cad8daf81c68c2f/Trio/Sources/APS/Storage/CarbsStorage.swift) · [Trio meal settings](https://triodocs.org/configuration/settings/features/meal-settings/)
+
+Loop previews an unlogged entry. LoopKit apportions observed insulin counteraction
+to active carbohydrate entries and models remaining absorption. xDrip already
+compares registered and draft inputs, selects a 300-minute slow curve, and can
+use a bounded CGM-based COB estimate inside the pen calculator. The safety engine
+uses its own registered-treatment baseline and the personal ML forecast is a
+separate display reference. [Loop preview](https://github.com/LoopKit/Loop/blob/813f07cb18bf0d31c2dbd720b68703e454d9691e/Loop/View%20Models/BolusEntryViewModel.swift) · [LoopKit CarbMath](https://github.com/LoopKit/LoopKit/blob/a7b43f4d8e3cfcafe287c96303be13aff23492cd/LoopKit/CarbKit/CarbMath.swift) · [Loop meal review](https://loopkit.github.io/loopdocs/operation/features/ice/)
+
+| Development priority after this change | Current support and decision for MDI | Safety, complexity and runtime cost |
+| --- | --- | --- |
+| 1. Evaluate dynamic absorption specifically for confirmed slow meals | Compare the existing curve and a single offline candidate on the same frozen inputs and future CGM readings. This also establishes a baseline for meal-specific learning. | Highest evidence value, moderate offline work, no phone runtime cost. |
+| 2. Evaluate prevention of high glucose after those meals | The existing High Soon advisory already considers a rising trend, predicted high, a positive checked correction, IOB/COB and later low risk. Measure missed highs, unneeded prompts and lead time per meal before changing thresholds. | Useful for MDI. Offline review is inexpensive. Changing alarm decisions would need separate validation. |
+| 3. Favorite meals | The existing yesterday shortcut copies grams and meal type. A named favorite could reuse those two fields for recurring meals. | Low risk and cost if user-selected. A prior dose should never be part of a preset. |
+| 4. Personal meal learning | General ML already predicts glucose. Learning an individual meal response needs repeated comparable meals, a chronological holdout and reliable treatment provenance. | Higher data requirements and uncertain benefit. Start with retrospective meal review. |
+| 5. UAM | An unexplained rise can have several causes. Trio uses UAM within a pump controller. A pen cannot retract an injection. | High ambiguity and risk of repeated corrections. No inferred meals, new alarms or pump-style microboluses. [Trio UAM](https://triodocs.org/configuration/settings/algorithm/smb-settings/) |
+
+**Historical check.** The offline experiment replayed the production Swift
+prediction and treatment curves on archived prospective inputs. One candidate
+extended the slow absorption duration from 300 to 360 minutes while keeping
+the carbohydrate amount, boluses, parameters and prediction horizon fixed.
+Existing input timestamps were cut at the anchor. Later same-source, same-sensor
+CGM served only as outcome labels under the existing evaluator's 150-second
+match and strict post-computation rules. The recorded baseline was reproduced.
+The retained slow-meal sample had insufficient independent meals and no matched
+follow-up at the available horizons. There is no paired error estimate or
+evidence of improved accuracy. Six hours of modeled *absorption* would not
+validate six hours of *glucose prediction*.
+
+Future comparison should freeze each candidate before scoring, separate days
+and meals chronologically, use the same targets for both models, and report
+independent meal count, coverage, bias, MAE and large errors per horizon.
+Report intervening food and insulin separately and never feed those later events
+back into an earlier prediction. The ordinary forecast CSV contains treatment
+totals and a default duration. Per-meal classification requires frozen individual
+treatments with their effective durations. Test locked-device notification
+delivery, the cold-start tap and readability on a physical iPhone separately.
+
 ## After 4294: pen calculator and “Low soon” (step C)
 
 The separate pen calculator uses `(COB + new unrecorded carbohydrates) / CR +

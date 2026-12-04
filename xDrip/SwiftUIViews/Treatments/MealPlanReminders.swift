@@ -671,8 +671,8 @@ enum PizzaSplitReminder {
         let interval = date.timeIntervalSince(now)
         guard UUID(uuidString: uuid) != nil, interval > 0 else { return nil }
         let content = UNMutableNotificationContent()
-        content.title = "Tid til ny vurdering"
-        content.body = "Åbn xDrip og beregn igen med aktuelle målinger. Tidligere forslag gælder ikke."
+        content.title = "Opfølgning på langsomt måltid"
+        content.body = "Tryk for at se glukoseudviklingen og få en ny vurdering i beregneren."
         content.sound = .default
         content.userInfo = [uuidUserInfoKey: uuid]
         return UNNotificationRequest(identifier: identifier(for: uuid), content: content,

@@ -1003,6 +1003,8 @@ struct PenDoseScenarioForecast {
     let scenarioPoints: [GlucoseForecastPoint]?
     let scenarioUnavailable: Bool
     let mlReference: GlucoseForecastMLForecast?
+    let slowMealPercentBeyondChart: Int?
+    let reminderGlucoseChangeMgdl: Double?
 }
 
 /// UI state for a read-only pen suggestion and an independent local treatment log.
@@ -1030,6 +1032,7 @@ struct PenDoseScenarioForecast {
     @Published private var scenarioReadingRevision = 0
     private var scenarioPoints: [GlucoseForecastPoint]?
     private var scenarioUnavailable = false
+    private var scenarioSlowMeal: TherapyTreatment?
     private var carbohydrateAdviceEvidence: CarbohydrateAdviceEvidence?
     @Published private(set) var calculationDetails: PenDoseCalculationDetails?
     @Published private(set) var latestGlucoseDate: Date?
@@ -1386,6 +1389,7 @@ struct PenDoseScenarioForecast {
         isOpen = false
         scenarioForecastRevision = nil
         scenarioPoints = nil
+        scenarioSlowMeal = nil
         calculationGeneration &+= 1
         debounceTask?.cancel()
         debounceTask = nil
@@ -1603,14 +1607,26 @@ struct PenDoseScenarioForecast {
         let ml = GlucoseForecastMLManager.scenarioReference(baseline: context.forecast,
             snapshot: context.snapshot, sensitivity: context.sensitivityMgdlPerUnit,
             ratio: context.carbohydrateRatioGramsPerUnit, at: now, defaults: forecastDefaults)
+        let remainingPercent: Int? = scenarioSlowMeal.flatMap { meal in
+            guard let end = context.forecast.points.last?.date, end >= meal.date,
+                  let duration = meal.carbohydrateDurationMinutes else { return nil }
+            let remaining = TherapyCalculations.carbsRemaining(grams: 100,
+                minutes: end.timeIntervalSince(meal.date) / 60, duration: duration)
+            let percent = Int(remaining.rounded())
+            return percent > 0 ? percent : nil
+        }
+        let measuredChange = reminderMealUUID != nil && scenarioSlowMeal != nil
+            ? PenBolusCalculator.twentyMinuteChange(context.snapshot.glucose, at: reference) : nil
         return PenDoseScenarioForecast(baseline: context.forecast, scenarioPoints: scenarioPoints,
-                                       scenarioUnavailable: scenarioUnavailable, mlReference: ml)
+            scenarioUnavailable: scenarioUnavailable, mlReference: ml,
+            slowMealPercentBeyondChart: remainingPercent, reminderGlucoseChangeMgdl: measuredChange)
     }
 
     /// Only detached, unsaved quantities from the visible fields enter this overlay.
     private func updateScenarioDraft(at date: Date) {
         scenarioPoints = nil
         scenarioUnavailable = false
+        scenarioSlowMeal = nil
         guard isOpen, glucoseChoice == .currentCGM, let context = carbohydrateAdviceContext,
               context.forecast.reason == nil, let sensitivity = context.sensitivityMgdlPerUnit,
               let ratio = context.carbohydrateRatioGramsPerUnit else { return }
@@ -1625,15 +1641,28 @@ struct PenDoseScenarioForecast {
             proposed.append(TherapyTreatment(date: date, amount: units, isIOB: true))
         }
         // parsedCarbs already excludes food registered before a pizza reminder.
-        if grams > 0 {
-            proposed.append(TherapyTreatment(date: isPlannedMeal ? plannedDate : date, amount: grams,
-                isIOB: false, carbohydrateDurationMinutes: mealKind.durationMinutes))
+        if let reminderMealUUID {
+            // The reminder meal is already part of the baseline. Match its persisted identity
+            // only for display. Other meals in the same window cannot stand in for it.
+            let matches = context.snapshot.treatments.filter { $0.stableIdentity == "local:\(reminderMealUUID)" }
+            if matches.count == 1, let meal = matches.first, !meal.isIOB,
+               !meal.isDeletedCurrentRevision, let reference = context.forecast.referenceDate,
+               meal.date <= reference, (meal.knownAt ?? meal.date) <= reference,
+               meal.carbohydrateDurationMinutes != nil {
+                scenarioSlowMeal = meal
+            }
+        } else if grams > 0 {
+            let meal = TherapyTreatment(date: isPlannedMeal ? plannedDate : date, amount: grams,
+                isIOB: false, carbohydrateDurationMinutes: mealKind.durationMinutes)
+            proposed.append(meal)
+            if mealKind == .slow { scenarioSlowMeal = meal }
         }
         guard !proposed.isEmpty else { return }
         scenarioPoints = GlucoseForecastEngine.scenarioPoints(base: context.forecast, proposed: proposed,
             sensitivityMgdlPerUnit: sensitivity, carbohydrateRatioGramsPerUnit: ratio,
             settings: context.snapshot.therapySettings)
         scenarioUnavailable = scenarioPoints == nil
+        if scenarioUnavailable && reminderMealUUID == nil { scenarioSlowMeal = nil }
     }
 
     var currentCarbohydrateAdvice: CarbohydrateAdviceResult? {

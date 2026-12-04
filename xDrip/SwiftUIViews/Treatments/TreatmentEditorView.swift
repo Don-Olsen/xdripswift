@@ -492,6 +492,7 @@ struct PenDoseCalculatorScreen: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    let forecast = viewModel.scenarioForecast
                     storageStatus
                     glucoseCard
                     carbohydrateAdviceCard
@@ -499,7 +500,12 @@ struct PenDoseCalculatorScreen: View {
                         card {
                             Label("Ny beregning efter måltidet", systemImage: "arrow.clockwise")
                                 .font(.headline)
-                            Text("Maden er allerede logget og indgår via aktuelt COB. Påmindelsen lover ingen restdosis.")
+                            if let change = forecast?.reminderGlucoseChangeMgdl {
+                                let delta = PenDoseDisplayFormatter.glucose(change, mgdl: viewModel.glucoseUnitIsMgdl)
+                                Text("Målt CGM-ændring over 15–20 min · \(change > 0 ? "+" : "")\(delta)")
+                                    .font(.subheadline)
+                            }
+                            Text("Måltidet er allerede registreret og indgår via COB. Et eventuelt insulinforslag beregnes på ny.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
@@ -508,7 +514,7 @@ struct PenDoseCalculatorScreen: View {
                         mealCard
                     }
                     if dynamicTypeSize.isAccessibilitySize { logBar }
-                    if let forecast = viewModel.scenarioForecast, let anchor = forecast.baseline.referenceDate {
+                    if let forecast, let anchor = forecast.baseline.referenceDate {
                         PenDoseScenarioChart(forecast: forecast, anchor: anchor,
                                              usesMgdl: viewModel.glucoseUnitIsMgdl)
                     }
@@ -1164,6 +1170,10 @@ private struct PenDoseScenarioChart: View {
                 legend("Med din indtastning", color: scenarioColor, stroke: scenarioStroke, endpoint: points.last)
             } else if forecast.scenarioUnavailable {
                 Text("Scenariet kan ikke beregnes for din indtastning.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let percent = forecast.slowMealPercentBeyondChart {
+                Text("Modellen anslår, at ca. \(percent) % af måltidets kulhydrater optages efter grafens slutning.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if let value = forecast.mlReference?.points.last, value.date > anchor {

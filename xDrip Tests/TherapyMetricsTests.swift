@@ -2226,12 +2226,24 @@ private actor DelayedPenDoseSnapshotFeed {
         ], sensitivityMgdlPerUnit: 40, carbohydrateRatioGramsPerUnit: 10,
             settings: TherapyModelSettings(defaults: fixture.defaults))
         XCTAssertEqual(points, expected)
+        let end = try XCTUnwrap(displayed.baseline.points.last?.date)
+        let remaining = TherapyCalculations.carbsRemaining(grams: 45,
+            minutes: end.timeIntervalSince(model.plannedDate) / 60, duration: TreatmentMealKind.slow.durationMinutes)
+        XCTAssertEqual(displayed.slowMealPercentBeyondChart, Int((100 * remaining / 45).rounded()))
+        XCTAssertNil(displayed.reminderGlucoseChangeMgdl)
+        model.insulinToLogText = "0.1"
+        XCTAssertNil(model.scenarioForecast?.slowMealPercentBeyondChart)
+        model.insulinToLogText = "1"
+        model.mealKind = .normal
+        await model.calculate()
+        XCTAssertNil(model.scenarioForecast?.slowMealPercentBeyondChart)
     }
 
     func testPizzaReminderScenarioLeavesAlreadyRegisteredFoodInBaselineOnly() async throws {
         let fixture = ScenarioFixture()
         fixture.treatments = [.init(date: fixture.now.addingTimeInterval(-35 * 60), amount: 15,
-                                    isIOB: false, carbohydrateDurationMinutes: TreatmentMealKind.slow.durationMinutes)]
+                                    isIOB: false, carbohydrateDurationMinutes: TreatmentMealKind.slow.durationMinutes,
+                                    stableIdentity: "local:registered-pizza")]
         let model = fixture.model(profile: confirmedProfile(), reminder: "registered-pizza")
         defer { model.stop(); fixture.cleanup() }
         model.carbohydratesText = "15"
@@ -2246,6 +2258,55 @@ private actor DelayedPenDoseSnapshotFeed {
         XCTAssertEqual(points, GlucoseForecastEngine.scenarioPoints(base: displayed.baseline,
             proposed: [.init(date: injection, amount: 1, isIOB: true)], sensitivityMgdlPerUnit: 40,
             carbohydrateRatioGramsPerUnit: 10, settings: TherapyModelSettings(defaults: fixture.defaults)))
+    }
+
+    func testPizzaReassessmentUsesOnlyItsMealAndObservedCGMFromCurrentSnapshot() async throws {
+        let fixture = ScenarioFixture()
+        let meal = TherapyTreatment(date: fixture.now.addingTimeInterval(-90 * 60), amount: 20,
+            isIOB: false, carbohydrateDurationMinutes: 360, stableIdentity: "local:meal")
+        let otherMeal = TherapyTreatment(date: fixture.now.addingTimeInterval(-30 * 60), amount: 25,
+            isIOB: false, carbohydrateDurationMinutes: 300, stableIdentity: "local:other")
+        fixture.treatments = [otherMeal, meal]
+        fixture.samples = fixture.samples.enumerated().map { index, sample in
+            .init(date: sample.date, glucoseMgdl: 140 + Double(index), sensorID: sample.sensorID)
+        }
+        let model = fixture.model(profile: confirmedProfile(), reminder: "meal")
+        defer { model.stop(); fixture.cleanup() }
+        model.start()
+        await waitForCalculation(model)
+        let forecast = try XCTUnwrap(model.scenarioForecast)
+        let end = try XCTUnwrap(forecast.baseline.points.last?.date)
+        let remaining = TherapyCalculations.carbsRemaining(grams: 20,
+            minutes: end.timeIntervalSince(meal.date) / 60, duration: 360)
+        XCTAssertEqual(forecast.slowMealPercentBeyondChart, Int((100 * remaining / meal.amount).rounded()))
+        XCTAssertEqual(forecast.reminderGlucoseChangeMgdl, 4)
+        XCTAssertNil(forecast.scenarioPoints)
+        let reads = fixture.reads
+        model.insulinToLogText = "1"
+        XCTAssertEqual(model.scenarioForecast?.slowMealPercentBeyondChart, forecast.slowMealPercentBeyondChart)
+        XCTAssertEqual(fixture.reads, reads)
+        model.scenarioReadingsDidChange()
+        XCTAssertNil(model.scenarioForecast)
+        fixture.treatments = [otherMeal]
+        await model.calculate()
+        XCTAssertNil(try XCTUnwrap(model.scenarioForecast).slowMealPercentBeyondChart)
+        XCTAssertNil(model.scenarioForecast?.reminderGlucoseChangeMgdl)
+        // A clock-skewed edit can be excluded by the baseline even when the meal date is in the past.
+        fixture.treatments = [.init(date: meal.date, amount: meal.amount, isIOB: false,
+            carbohydrateDurationMinutes: 360, knownAt: fixture.now.addingTimeInterval(3600),
+            stableIdentity: "local:meal")]
+        await model.calculate()
+        XCTAssertNil(try XCTUnwrap(model.scenarioForecast).slowMealPercentBeyondChart)
+        fixture.treatments = [meal, meal]
+        await model.calculate()
+        XCTAssertNil(try XCTUnwrap(model.scenarioForecast).slowMealPercentBeyondChart)
+        fixture.treatments = [.init(date: fixture.now.addingTimeInterval(-240 * 60), amount: 20,
+            isIOB: false, carbohydrateDurationMinutes: 300, stableIdentity: "local:meal")]
+        await model.calculate()
+        XCTAssertNil(try XCTUnwrap(model.scenarioForecast).slowMealPercentBeyondChart)
+        XCTAssertEqual(model.scenarioForecast?.reminderGlucoseChangeMgdl, 4)
+        model.refreshClock(now: fixture.now.addingTimeInterval(GlucoseForecastEngine.maximumGlucoseAge + 1))
+        XCTAssertNil(model.scenarioForecast)
     }
 
     func testScenarioRequiresMatchingSettingsRevisionFreshReadingAndNoLaterSavedDose() async throws {

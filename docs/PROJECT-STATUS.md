@@ -8,6 +8,13 @@
 - Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
 <!-- testflight-7.1.1-4375:end -->
 
+## Lokalt efter 4375 · Opfølgning på langsomme måltider
+
+På iPhone viser scenariegrafen den modellerede andel af måltidets kulhydrater, som ligger efter grafens slutning. Pizzapåmindelsen åbner den eksisterende beregner med en ny vurdering. Hvis måltidet og sensordata kan verificeres, vises den målte glukoseændring over de seneste 15–20 minutter. Ændringen ligger i de tre eksisterende filer til måltidspåmindelse, beregnervisning og visningsmodel. [Kildesammenligning, replay og prioritering](GLUCOSE-FORECAST.md#slow-meals-and-pizza-reassessment-on-iphone-december-2026).
+
+Hele arbejdstræet bestod 2.077 af 2.077 XCTest med nul oversprungne. Projektets 236 Python-tests, begge Watch-selvkontroller og simulatorbuilds til iPhone og Watch bestod. Det usignerede iPhoneOS Release-build bestod, og appens eksekverbare fil blev verificeret som arm64. Simulatorens scenariegraf blev gennemgået med syntetiske data i mørk visning med mmol/L og lys visning med stor tekst og mg/dL. Fysisk levering af påmindelsen på låst iPhone og prognosens træfsikkerhed i hverdagen kræver særskilt afprøvning. Kandidaten afventer review.
+
+
 De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
 
 <!-- testflight-7.1.1-4374:start -->

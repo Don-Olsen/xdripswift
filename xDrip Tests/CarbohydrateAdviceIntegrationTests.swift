@@ -137,6 +137,7 @@ import SwiftUI
             await vm.calculate()
             let baseline = try XCTUnwrap(vm.scenarioForecast?.baseline)
             XCTAssertNil(vm.scenarioForecast?.scenarioPoints)
+            vm.mealKind = .slow
             vm.carbohydratesText = "35"
             vm.insulinToLogText = "1"
             await vm.calculate()
