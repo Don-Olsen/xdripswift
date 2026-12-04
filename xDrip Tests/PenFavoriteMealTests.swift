@@ -61,4 +61,89 @@ import XCTest
         XCTAssertEqual(try store.meals(), [valid])
         XCTAssertEqual(model.carbohydratesText, "15")
     }
+
+    func testFavoriteSelectionIsOnlyRecordedAtLogWithTheReviewedPortion() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let store = MealPlanMetadataStore(directory: directory)
+        let journal = PenDoseLogJournal(directory: directory)
+        let favorite = PenFavoriteMeal(name: "Pizza", grams: 60, kind: .slow)
+        let other = PenFavoriteMeal(name: "Brød", grams: 45, kind: .normal)
+        let model = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: journal,
+            metadataStore: store, profileProvider: { .prefilledUnconfirmed }, sourceReadyOverride: { true })
+        defer { model.stop() }
+        func latest(_ id: UUID) throws -> String? {
+            try MealPlanReminderCoordinator.latestFavoriteMeal(favoriteID: id, coreDataManager: core, store: store)
+        }
+
+        XCTAssertTrue(model.useFavoriteMeal(other))
+        XCTAssertTrue(model.useFavoriteMeal(favorite))
+        model.carbohydratesText = "45"
+        model.insulinToLogText = "0"
+        XCTAssertFalse(model.requestLog())
+        XCTAssertEqual(model.confirmationDraft?.favoriteID, favorite.id)
+        model.cancelLogConfirmation()
+        XCTAssertTrue(try store.allMetadata().isEmpty)
+        XCTAssertNil(try latest(favorite.id))
+        XCTAssertFalse(model.requestLog())
+        let mealID = try XCTUnwrap(model.confirmationDraft?.operation.mealUUID)
+        let saved = await model.confirmLog()
+        XCTAssertTrue(saved)
+        XCTAssertNil(model.selectedFavoriteID)
+        XCTAssertEqual(try latest(favorite.id), mealID)
+        XCTAssertNil(try latest(other.id))
+        XCTAssertEqual(try store.metadata(for: mealID)?.lastStoredMealGrams, 45)
+        let rows = try MealPlanReminderCoordinator.storedTreatments(coreDataManager: core, uuids: [mealID])
+        XCTAssertEqual(rows.map(\.value), [45])
+        let reopened = MealPlanMetadataStore(directory: directory)
+        XCTAssertEqual(try MealPlanReminderCoordinator.latestFavoriteMeal(favoriteID: favorite.id,
+            coreDataManager: core, store: reopened), mealID)
+    }
+
+    func testFavoriteHistoryExcludesOrphansPlansDeletedMealsAndOtherMealsWithIdenticalGrams() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let store = MealPlanMetadataStore(directory: directory)
+        let journal = PenDoseLogJournal(directory: directory)
+        let id = UUID()
+        let older = PenDoseLogOperation()
+        let plan = PenDoseLogOperation()
+        let now = Date()
+        func latest() throws -> String? {
+            try MealPlanReminderCoordinator.latestFavoriteMeal(favoriteID: id, coreDataManager: core, store: store)
+        }
+        func log(_ operation: PenDoseLogOperation, at date: Date, eatingAt: Date? = nil, favorite: UUID?) throws {
+            _ = try PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 0,
+                carbohydrateGrams: 20, mealKind: .normal, plannedDate: eatingAt, operation: operation,
+                now: date, journal: journal, favoriteID: favorite, metadataStore: store).get()
+        }
+        let firstDate = now.addingTimeInterval(-3600)
+        try log(older, at: firstDate, favorite: id)
+        try log(older, at: firstDate, favorite: id)
+        try log(.init(), at: now.addingTimeInterval(-90), favorite: UUID())
+        try log(.init(), at: now.addingTimeInterval(-60), favorite: nil)
+        try store.stage(MealPlanMetadata(mealUUID: UUID().uuidString, bolusUUID: nil,
+            loggedAt: now, plannedAt: nil, grams: 20, pizzaSettings: nil, mealKind: .normal, favoriteID: id))
+        try log(plan, at: now, eatingAt: now.addingTimeInterval(300), favorite: id)
+        XCTAssertEqual(try latest(), older.mealUUID)
+        XCTAssertEqual(try store.allMetadata().filter { $0.mealUUID == older.mealUUID }.count, 1)
+
+        let row = try XCTUnwrap(TreatmentEntryAccessor(coreDataManager: core)
+            .getTreatments(localUUIDs: [plan.mealUUID]).first)
+        let editor = TreatmentEditorViewModel(coreDataManager: core, treatmentToEdit: row,
+            localSaveJournal: journal, mealMetadataStore: store)
+        XCTAssertTrue(editor.confirmPlannedMealNow())
+        XCTAssertEqual(try latest(), plan.mealUUID)
+        let editing = TreatmentEditorViewModel(coreDataManager: core, treatmentToEdit: row,
+            localSaveJournal: journal, mealMetadataStore: store)
+        editing.enteredValue = "22"
+        XCTAssertTrue(editing.saveTreatment())
+        XCTAssertEqual(try store.metadata(for: plan.mealUUID)?.favoriteID, id)
+        XCTAssertEqual(try store.metadata(for: plan.mealUUID)?.lastStoredMealGrams, 22)
+        row.treatmentdeleted = true
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertEqual(try latest(), older.mealUUID)
+    }
 }

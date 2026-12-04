@@ -511,8 +511,17 @@ struct PenDoseCalculatorScreen: View {
                         }
                     }
                     insulinCard
-                    if viewModel.reminderMealUUID == nil {
+                    if let uuid = viewModel.reminderMealUUID {
+                        MealCourseHistoryView(source: .reminder(uuid), coreDataManager: coreDataManager,
+                                              usesMgdl: viewModel.glucoseUnitIsMgdl)
+                            .id(uuid)
+                    } else {
                         mealCard
+                        if let favoriteID = viewModel.selectedFavoriteID {
+                            MealCourseHistoryView(source: .favorite(favoriteID), coreDataManager: coreDataManager,
+                                                  usesMgdl: viewModel.glucoseUnitIsMgdl)
+                                .id(favoriteID)
+                        }
                     }
                     if dynamicTypeSize.isAccessibilitySize { logBar }
                     if let forecast, let anchor = forecast.baseline.referenceDate {

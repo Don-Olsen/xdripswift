@@ -6,6 +6,7 @@ import UIKit
 /// Local coordination data only. Core Data remains the sole source of treatments and IOB/COB.
 struct MealPlanMetadata: Codable, Equatable {
     let mealUUID: String
+    let favoriteID: UUID?
     var bolusUUID: String?
     let loggedAt: Date
     var plannedAt: Date?
@@ -18,7 +19,8 @@ struct MealPlanMetadata: Codable, Equatable {
     var pizzaReminderAt: Date?
 
     init(mealUUID: String, bolusUUID: String?, loggedAt: Date, plannedAt: Date?, grams: Double,
-         pizzaSettings: PizzaSplitSettings?, mealKind: TreatmentMealKind) {
+         pizzaSettings: PizzaSplitSettings?, mealKind: TreatmentMealKind, favoriteID: UUID? = nil) {
+        self.favoriteID = favoriteID
         self.mealUUID = mealUUID
         self.bolusUUID = bolusUUID
         self.loggedAt = loggedAt
@@ -35,7 +37,8 @@ struct MealPlanMetadata: Codable, Equatable {
     }
 
     func matchesLogAttempt(_ other: Self) -> Bool {
-        mealUUID == other.mealUUID && bolusUUID == other.bolusUUID && loggedAt == other.loggedAt &&
+        mealUUID == other.mealUUID && favoriteID == other.favoriteID &&
+            bolusUUID == other.bolusUUID && loggedAt == other.loggedAt &&
             plannedAt == other.plannedAt && lastStoredMealGrams == other.lastStoredMealGrams &&
             pizzaPercentageNow == other.pizzaPercentageNow &&
             pizzaReminderMinutes == other.pizzaReminderMinutes
@@ -59,6 +62,7 @@ struct MealPlanMetadata: Codable, Equatable {
     private(set) var revision: UInt = 0
     // This transient index only locates candidate files; always re-read their saved contents.
     private var pizzaIndex: (since: Date, uuids: Set<String>)?
+    private var favoriteIDsByMeal: [String: UUID]?
 
     fileprivate struct SavedMeal {
         let metadata: MealPlanMetadata
@@ -119,6 +123,7 @@ struct MealPlanMetadata: Codable, Equatable {
             let handle = try FileHandle(forWritingTo: url)
             handle.synchronizeFile()
             try handle.close()
+            favoriteIDsByMeal?[metadata.mealUUID] = metadata.favoriteID
             if let since = pizzaIndex?.since {
                 if let due = metadata.pizzaReminderAt, due > since {
                     pizzaIndex?.uuids.insert(metadata.mealUUID)
@@ -128,6 +133,7 @@ struct MealPlanMetadata: Codable, Equatable {
             }
         } catch {
             pizzaIndex = nil
+            favoriteIDsByMeal = nil
             throw StoreError.writeFailed
         }
     }
@@ -144,10 +150,16 @@ struct MealPlanMetadata: Codable, Equatable {
         revision &+= 1
         try fileManager.removeItem(at: url)
         pizzaIndex?.uuids.remove(uuid)
+        favoriteIDsByMeal?[uuid] = nil
     }
 
     func allMetadata() throws -> [MealPlanMetadata] {
         try readMeals(checkingProtection: false).map(\.metadata)
+    }
+
+    fileprivate func mealUUIDs(forFavorite id: UUID) throws -> [String] {
+        if favoriteIDsByMeal == nil { _ = try readMeals(checkingProtection: false) }
+        return favoriteIDsByMeal?.compactMap { $0.value == id ? $0.key : nil } ?? []
     }
 
     fileprivate func pizzaPlans(dueAfter now: Date) throws -> [MealPlanMetadata] {
@@ -166,6 +178,7 @@ struct MealPlanMetadata: Codable, Equatable {
 
     fileprivate func readMeals(checkingProtection: Bool, now: Date = .now) throws -> [SavedMeal] {
         pizzaIndex = nil
+        favoriteIDsByMeal = nil
         let keys: [URLResourceKey]? = checkingProtection ? [.fileProtectionKey] : nil
         let urls: [URL]
         do {
@@ -173,6 +186,7 @@ struct MealPlanMetadata: Codable, Equatable {
                 .filter { $0.pathExtension == "json" }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             pizzaIndex = (now, [])
+            favoriteIDsByMeal = [:]
             return []
         }
         // Capture fresh protection once per directory and use each listed URL's prefetched value.
@@ -191,6 +205,7 @@ struct MealPlanMetadata: Codable, Equatable {
             guard let due = meal.metadata.pizzaReminderAt, due > now else { return nil }
             return meal.metadata.mealUUID
         }))
+        favoriteIDsByMeal = meals.reduce(into: [:]) { $0[$1.metadata.mealUUID] = $1.metadata.favoriteID }
         return meals
     }
 
@@ -356,6 +371,24 @@ struct MealPlanMetadata: Codable, Equatable {
         if meal.isPlannedMeal { return .planned }
         if meal.isConfirmedMeal { return .confirmed }
         return .cancelled
+    }
+
+    /// Staged metadata can outlive a failed save. Only confirmed food in the persistent
+    /// treatment store constitutes a previous meal, including the portion as actually logged.
+    static func latestFavoriteMeal(favoriteID: UUID, coreDataManager: CoreDataManager,
+                                   store: MealPlanMetadataStore? = nil, now: Date = .now) throws -> String? {
+        let uuids = try (store ?? .shared).mealUUIDs(forFavorite: favoriteID)
+        guard !uuids.isEmpty else { return nil }
+        let rows = try storedTreatmentValues(coreDataManager: coreDataManager, uuids: uuids) {
+            (meal: StoredTreatment($0), valid: $0.hasValidMealMetadata)
+        }
+        let meals = try Dictionary(grouping: rows, by: { $0.meal.uuid }).values.compactMap { matches -> StoredTreatment? in
+            guard matches.count == 1, let row = matches.first else { throw MealPlanMetadataStore.StoreError.unreadable }
+            guard row.valid, row.meal.isConfirmedMeal, row.meal.date <= now,
+                  row.meal.value.isFinite, row.meal.value > 0 else { return nil }
+            return row.meal
+        }
+        return meals.max { ($0.date, $0.uuid) < ($1.date, $1.uuid) }?.uuid
     }
 
     /// Only persisted reminder dates and confirmed, committed slow meals are eligible.

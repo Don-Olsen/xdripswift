@@ -925,6 +925,7 @@ struct PenDoseLogDraft {
     let plannedDate: Date?
     let operation: PenDoseLogOperation
     let pizzaSettings: PizzaSplitSettings
+    let favoriteID: UUID?
 }
 
 /// Values captured with the calculation; an open explanation never mixes newer inputs in.
@@ -1024,6 +1025,7 @@ struct PenDoseScenarioForecast {
             }
         }
     }
+    @Published private(set) var selectedFavoriteID: UUID?
     @Published private(set) var yesterdayMeal: YesterdayMealShortcut?
     @Published private(set) var calculation: PenDoseCalculation?
     @Published private(set) var carbohydrateAdvice: CarbohydrateAdviceResult?
@@ -1406,6 +1408,14 @@ struct PenDoseScenarioForecast {
         yesterdayMeal = candidate
     }
 
+    @discardableResult func useFavoriteMeal(_ meal: PenFavoriteMeal) -> Bool {
+        guard reminderMealUUID == nil, !isSaving, confirmationDraft == nil, meal.isValid else { return false }
+        selectedFavoriteID = meal.id
+        carbohydratesText = meal.gramsInput
+        mealKind = meal.kind
+        return true
+    }
+
     /// Re-read before applying exactly what the user saw. A changed/deleted candidate updates
     /// the button but never substitutes a different meal during that same tap.
     @discardableResult func useYesterdayMeal(now: Date = .now) -> Bool {
@@ -1413,6 +1423,7 @@ struct PenDoseScenarioForecast {
               let displayed = yesterdayMeal else { return false }
         refreshYesterdayMeal(now: now, force: true)
         guard yesterdayMeal == displayed else { return false }
+        selectedFavoriteID = nil
         carbohydratesText = PenDoseDisplayFormatter.profileInput(displayed.grams)
         mealKind = displayed.kind
         return true
@@ -1782,7 +1793,8 @@ struct PenDoseScenarioForecast {
         confirmationDraft = PenDoseLogDraft(loggedAt: Date(), insulinUnits: units,
             carbohydrateGrams: reminderMealUUID == nil ? carbs : 0,
             mealKind: mealKind, plannedDate: isPlannedMeal ? plannedDate : nil,
-            operation: operation, pizzaSettings: PizzaSplitSettings.load())
+            operation: operation, pizzaSettings: PizzaSplitSettings.load(),
+            favoriteID: reminderMealUUID == nil && carbs > 0 ? selectedFavoriteID : nil)
         let safe: Bool
         if isReviewCurrent, case .checked = calculation?.safety { safe = true }
         else { safe = false }
@@ -1836,7 +1848,7 @@ struct PenDoseScenarioForecast {
             mealKind: draft.mealKind, plannedDate: draft.plannedDate,
             operation: draft.operation, now: draft.loggedAt, journal: logJournal,
             penSettings: profile.settings,
-            pizzaSettings: draft.pizzaSettings,
+            pizzaSettings: draft.pizzaSettings, favoriteID: draft.favoriteID,
             metadataStore: metadataStore,
             onReminderIssue: { [weak self] message in
                 Task { @MainActor in
@@ -1854,6 +1866,7 @@ struct PenDoseScenarioForecast {
             cartridgeBaselineID = nil
             hasManualInsulinEntry = false
             setAutomaticInsulin("")
+            selectedFavoriteID = nil
             carbohydratesText = ""
             postSaveReminderWarning = [receipt.reminderWarning, cartridgeSaveWarning].compactMap { $0 }.joined(separator: "\n")
             if postSaveReminderWarning?.isEmpty == true { postSaveReminderWarning = nil }
@@ -2432,7 +2445,7 @@ struct PenDoseLogIntent: Codable, Equatable {
                     frozenMaximumUnits: Double? = nil,
                     enteredBy: String = ConstantsHomeView.applicationName,
                     manualWithoutCurrentSuggestion: Bool = false,
-                    pizzaSettings: PizzaSplitSettings = .load(),
+                    pizzaSettings: PizzaSplitSettings = .load(), favoriteID: UUID? = nil,
                     metadataStore: MealPlanMetadataStore? = nil,
                     onReminderIssue: ((String) -> Void)? = nil,
                     saveOverride: (() -> Bool)? = nil,
@@ -2480,7 +2493,7 @@ struct PenDoseLogIntent: Codable, Equatable {
                 bolusUUID: insulinUnits > 0 ? operation.bolusUUID : nil,
                 loggedAt: now, plannedAt: plannedDate,
                 grams: carbohydrateGrams,
-                pizzaSettings: pizzaSettings, mealKind: mealKind)
+                pizzaSettings: pizzaSettings, mealKind: mealKind, favoriteID: favoriteID)
             do { try metadataStore.stage(metadata) }
             catch MealPlanMetadataStore.StoreError.conflictingOperation { return .failure(.invalidInput) }
             catch { return .failure(.metadataFailed) }

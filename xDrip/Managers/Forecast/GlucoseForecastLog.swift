@@ -90,6 +90,9 @@ struct GlucoseForecastLogSnapshot: Codable, Sendable {
     let inputs: Inputs?
     let inputFingerprint: String?
     private(set) var presentation: Presentation?
+    /// Optional provenance outside the existing engine fingerprint. Written only at
+    /// a fresh local meal anchor; indexes refer to the exact sorted inputs below.
+    private(set) var mealCourseInputIndices: [String: Int]?
 
     static func make(input: GlucoseForecastInput?, result: GlucoseForecastResult,
                      context: GlucoseForecastLogContext,
@@ -158,6 +161,7 @@ struct GlucoseForecastLogSnapshot: Codable, Sendable {
             carbohydrateDurationMinutes: finite(input?.settings.carbDuration))
         // Mirror only the engine's explicit input selection. Preserve actual sample timing,
         // therapy amounts and duplicate doses, rather than reconstructing them during export.
+        var mealCourseInputIndices: [String: Int]?
         let inputs: Inputs? = input.map { value in
             let reference = referenceDate
             let cutoff = reference?.addingTimeInterval(-config.historyWindowMinutes * 60 - config.cadenceToleranceSeconds)
@@ -170,18 +174,31 @@ struct GlucoseForecastLogSnapshot: Codable, Sendable {
                 if samples.last?.date == sample.date { samples[samples.count - 1] = copy }
                 else { samples.append(copy) }
             }
-            let treatments = value.treatments.filter {
+            let ordered = value.treatments.filter {
                 $0.amount.isFinite && $0.amount > 0 && reference != nil && $0.date <= reference!
-            }.map { Treatment(date: $0.date, amount: $0.amount,
-                              kind: $0.isIOB ? "bolus" : "carbohydrate",
-                              unit: $0.isIOB ? "U" : "g",
-                              carbohydrateDurationMinutes: $0.isIOB ? nil :
-                                  $0.carbohydrateDuration(or: value.settings.carbDuration)) }
-                .sorted { a, b in
-                    if a.date != b.date { return a.date < b.date }
-                    if a.kind != b.kind { return a.kind < b.kind }
-                    return a.amount < b.amount
+            }.sorted { a, b in
+                if a.date != b.date { return a.date < b.date }
+                if a.isIOB != b.isIOB { return a.isIOB } // "bolus" precedes "carbohydrate" in the wire format.
+                return a.amount < b.amount
+            }
+            if valid, let reference, ordered.contains(where: {
+                !$0.isIOB && $0.stableIdentity?.hasPrefix("local:") == true &&
+                    reference.timeIntervalSince($0.date) <= config.maximumGlucoseAgeSeconds
+            }) {
+                var indices = [String: Int]()
+                var repeated = Set<String>()
+                for (index, row) in ordered.enumerated() {
+                    guard let identity = row.stableIdentity, identity.hasPrefix("local:") else { continue }
+                    let uuid = String(identity.dropFirst("local:".count))
+                    guard UUID(uuidString: uuid) != nil else { continue }
+                    if indices.updateValue(index, forKey: uuid) != nil { repeated.insert(uuid) }
                 }
+                for uuid in repeated { indices.removeValue(forKey: uuid) }
+                if !indices.isEmpty { mealCourseInputIndices = indices }
+            }
+            let treatments = ordered.map { Treatment(date: $0.date, amount: $0.amount,
+                kind: $0.isIOB ? "bolus" : "carbohydrate", unit: $0.isIOB ? "U" : "g",
+                carbohydrateDurationMinutes: $0.isIOB ? nil : $0.carbohydrateDuration(or: value.settings.carbDuration)) }
             return Inputs(calculationDate: value.now, glucose: samples, treatments: treatments)
         }
         let bolus = inputs?.treatments.filter { $0.kind == "bolus" }
@@ -206,7 +223,8 @@ struct GlucoseForecastLogSnapshot: Codable, Sendable {
                 Point(offsetMinutes: $0.offset * Int(config.integrationStepMinutes), glucoseMgdl: $0.element.glucoseMgdl)
             } : [], reason: valid ? nil : (result.reason?.rawValue ?? "dataUnavailable"),
             parameters: parameters, constants: config, treatmentSummary: summary,
-            inputs: inputs, inputFingerprint: fingerprint, presentation: presentation)
+            inputs: inputs, inputFingerprint: fingerprint, presentation: presentation,
+            mealCourseInputIndices: mealCourseInputIndices)
     }
 
     /// A cheap value-copy at the UI boundary. The caller supplies the SAME result
@@ -441,6 +459,54 @@ final class GlucoseForecastLog: @unchecked Sendable {
     }
 
     func captureFailure() { worker.async { [self] in report(.invalidSnapshot) } }
+
+    /// User-initiated read of at most two UTC partitions. The forecast writer keeps
+    /// its own queue. Decode only UUID matches or the exact historical CGM references.
+    /// A partial last line during a concurrent append provides no evidence.
+    func mealCourseSnapshot(uuid: String, from start: Date, through end: Date,
+                            legacyAnchors: [Date],
+                            accepting: (GlucoseForecastLogSnapshot) -> Bool) async -> GlucoseForecastLogSnapshot? {
+        guard UUID(uuidString: uuid) != nil, end >= start,
+              end.timeIntervalSince(start) <= GlucoseForecastEngine.maximumGlucoseAge else { return nil }
+        let needle = Data(uuid.utf8)
+        let referenceKey = Data(#""referenceDate":""#.utf8)
+        let legacyStamps = Set(legacyAnchors.map { Data(GlucoseForecastLogSnapshot.isoDate($0).utf8) })
+        func hasLegacyAnchor(_ line: Data) -> Bool {
+            guard !legacyStamps.isEmpty, let keyEnd = line.range(of: referenceKey)?.upperBound,
+                  let end = line[keyEnd...].firstIndex(of: 34) else { return false }
+            return legacyStamps.contains(line[keyEnd..<end])
+        }
+        let decoder = GlucoseForecastLogSnapshot.decoder()
+        var best: GlucoseForecastLogSnapshot?
+        var conflictingLegacyAnchor = false
+        for day in Set([Self.day(start), Self.day(end)]) {
+            let file = directory.appendingPathComponent(day + ".jsonl")
+            guard FileManager.default.fileExists(atPath: file.path) else { continue }
+            do {
+                try readLines(file, ignoreUnfinishedTail: true) { line in
+                    try Task.checkCancellation()
+                    guard line.range(of: needle) != nil || hasLegacyAnchor(line),
+                          let snapshot = try? decoder.decode(GlucoseForecastLogSnapshot.self, from: line),
+                          let reference = snapshot.referenceDate, accepting(snapshot) else { return }
+                    if let previous = best, let previousDate = previous.referenceDate {
+                        if previousDate < reference { return }
+                        if reference < previousDate { conflictingLegacyAnchor = false }
+                        if previousDate == reference, previous.mealCourseInputIndices == nil,
+                           snapshot.mealCourseInputIndices == nil,
+                           !zip(previous.points, snapshot.points).allSatisfy({ $0.offsetMinutes == $1.offsetMinutes &&
+                                                                             $0.glucoseMgdl == $1.glucoseMgdl }) {
+                            conflictingLegacyAnchor = true
+                        }
+                        if previousDate == reference, previous.horizonMinutes > snapshot.horizonMinutes { return }
+                        if previousDate == reference, previous.horizonMinutes == snapshot.horizonMinutes,
+                           previous.computedAt <= snapshot.computedAt { return }
+                    }
+                    best = snapshot
+                }
+            } catch { return nil }
+        }
+        return conflictingLegacyAnchor && best?.mealCourseInputIndices == nil ? nil : best
+    }
 
     /// A separate user-initiated CSV copy. Completion is on main, with no history
     /// accumulation in memory and no transmission by this component.
@@ -735,7 +801,8 @@ final class GlucoseForecastLog: @unchecked Sendable {
         } else { try handle.truncate(atOffset: 0); report(.corruptRecord) }
     }
 
-    private func readLines(_ url: URL, corruptRecord: (() -> Void)? = nil, body: (Data) throws -> Void) throws {
+    private func readLines(_ url: URL, corruptRecord: (() -> Void)? = nil, ignoreUnfinishedTail: Bool = false,
+                           body: (Data) throws -> Void) throws {
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
         var pending = Data()
         while let chunk = try handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
@@ -746,7 +813,7 @@ final class GlucoseForecastLog: @unchecked Sendable {
             }
             guard pending.count <= Self.maximumLineBytes else { throw GlucoseForecastLogFailure.oversizedRecord }
         }
-        if !pending.isEmpty {
+        if !pending.isEmpty && !ignoreUnfinishedTail {
             // Export can read a complete final JSON record even if its newline was not yet
             // written. Partial data is skipped diagnostically, never merged into prior data.
             if (try? JSONSerialization.jsonObject(with: pending)) != nil {

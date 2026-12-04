@@ -285,6 +285,8 @@
 		4B0C00252F3B000100000001 /* DexcomG6SensorLabelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B0C00242F3B000100000001 /* DexcomG6SensorLabelTests.swift */; };
 		4C1000012F64000100000001 /* TreatmentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1000022F64000100000001 /* TreatmentsView.swift */; };
 		4C1000032F64000100000001 /* TreatmentEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1000042F64000100000001 /* TreatmentEditorView.swift */; };
+		96809C91D1B74787AB34CB95 /* MealCourseHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51A52B9CF8744D3891E2B18A /* MealCourseHistory.swift */; };
+		D453F054C98A41B68020615D /* MealCourseHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA43995D13534D609E4D3A3C /* MealCourseHistoryView.swift */; };
 		105D628BB5E44CF78397C784 /* PenFavoriteMeals.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F38124FD79A4D49A28DA8CF /* PenFavoriteMeals.swift */; };
 		4C1000062F64000100000001 /* TreatmentsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1000072F64000100000001 /* TreatmentsViewModel.swift */; };
 		4C1000082F64000100000001 /* TreatmentEditorViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1000092F64000100000001 /* TreatmentEditorViewModel.swift */; };
@@ -419,6 +421,7 @@
 		BA0709260000000000000001 /* BasalInjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0709260000000000000002 /* BasalInjectionTests.swift */; };
 		D6CFE4F2C9BF8FCB68768B79 /* PenCartridgeInventoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 896CB164DA57713D0297C51C /* PenCartridgeInventoryTests.swift */; };
 		5390977C39D00832442A4DA4 /* PenCartridgeMonitorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 837F4BFB1AAEF64FA8912624 /* PenCartridgeMonitorTests.swift */; };
+		2E05FE76B1C14AFCBCD06870 /* MealCourseHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68A26424E6C340F288D54DDF /* MealCourseHistoryTests.swift */; };
 		2C5C59FBB94A4689AF1ABDAC /* PenFavoriteMealTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A664151DBAD4C08ACBFC887 /* PenFavoriteMealTests.swift */; };
 		C15D80D0E8DB47A6A9BE68DF /* xDrip/SwiftUIViews/Settings/TherapyMetricsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05272484BD024BDAAA341C1C /* xDrip/SwiftUIViews/Settings/TherapyMetricsSettingsView.swift */; };
 		A05060872D037A135C9DA4AC /* xDrip/SwiftUIViews/Settings/PenCartridgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F0F55DC1DB633C2CFF82BE7 /* xDrip/SwiftUIViews/Settings/PenCartridgeView.swift */; };
@@ -1265,6 +1268,8 @@
 		4B0C00242F3B000100000001 /* DexcomG6SensorLabelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DexcomG6SensorLabelTests.swift; sourceTree = "<group>"; };
 		4C1000022F64000100000001 /* TreatmentsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TreatmentsView.swift; sourceTree = "<group>"; };
 		4C1000042F64000100000001 /* TreatmentEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TreatmentEditorView.swift; sourceTree = "<group>"; };
+		51A52B9CF8744D3891E2B18A /* MealCourseHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealCourseHistory.swift; sourceTree = "<group>"; };
+		AA43995D13534D609E4D3A3C /* MealCourseHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealCourseHistoryView.swift; sourceTree = "<group>"; };
 		7F38124FD79A4D49A28DA8CF /* PenFavoriteMeals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PenFavoriteMeals.swift; sourceTree = "<group>"; };
 		4C1000072F64000100000001 /* TreatmentsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TreatmentsViewModel.swift; sourceTree = "<group>"; };
 		4C1000092F64000100000001 /* TreatmentEditorViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TreatmentEditorViewModel.swift; sourceTree = "<group>"; };
@@ -1426,6 +1431,7 @@
 		BA0709260000000000000002 /* BasalInjectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BasalInjectionTests.swift; sourceTree = "<group>"; };
 		896CB164DA57713D0297C51C /* PenCartridgeInventoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PenCartridgeInventoryTests.swift; sourceTree = "<group>"; };
 		837F4BFB1AAEF64FA8912624 /* PenCartridgeMonitorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PenCartridgeMonitorTests.swift; sourceTree = "<group>"; };
+		68A26424E6C340F288D54DDF /* MealCourseHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealCourseHistoryTests.swift; sourceTree = "<group>"; };
 		3A664151DBAD4C08ACBFC887 /* PenFavoriteMealTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PenFavoriteMealTests.swift; sourceTree = "<group>"; };
 		C606CA17273EF9F800BA199E /* DexcomG6InitialCalibrationPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DexcomG6InitialCalibrationPolicy.swift; sourceTree = "<group>"; };
 		CA1E00020000000000000001 /* CareLinkTherapyImporter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CareLinkTherapyImporter.swift; sourceTree = "<group>"; };
@@ -2674,6 +2680,8 @@
 			isa = PBXGroup;
 			children = (
 				4C1000042F64000100000001 /* TreatmentEditorView.swift */,
+				51A52B9CF8744D3891E2B18A /* MealCourseHistory.swift */,
+				AA43995D13534D609E4D3A3C /* MealCourseHistoryView.swift */,
 				7F38124FD79A4D49A28DA8CF /* PenFavoriteMeals.swift */,
 				4C1000092F64000100000001 /* TreatmentEditorViewModel.swift */,
 				4C10000A2F64000100000001 /* MealPlanReminders.swift */,
@@ -2834,6 +2842,7 @@
 				BA0709260000000000000002 /* BasalInjectionTests.swift */,
 				896CB164DA57713D0297C51C /* PenCartridgeInventoryTests.swift */,
 				837F4BFB1AAEF64FA8912624 /* PenCartridgeMonitorTests.swift */,
+				68A26424E6C340F288D54DDF /* MealCourseHistoryTests.swift */,
 				3A664151DBAD4C08ACBFC887 /* PenFavoriteMealTests.swift */,
 				4F3100153007000100000001 /* BatteryHistoryTests.swift */,
 				4F3200023008000100000001 /* BgReadingTrendTests.swift */,
@@ -4714,6 +4723,7 @@
 				BA0709260000000000000001 /* BasalInjectionTests.swift in Sources */,
 				D6CFE4F2C9BF8FCB68768B79 /* PenCartridgeInventoryTests.swift in Sources */,
 				5390977C39D00832442A4DA4 /* PenCartridgeMonitorTests.swift in Sources */,
+				2E05FE76B1C14AFCBCD06870 /* MealCourseHistoryTests.swift in Sources */,
 				2C5C59FBB94A4689AF1ABDAC /* PenFavoriteMealTests.swift in Sources */,
 				4F2600023002000200000001 /* SensorHealthIssueManagerTests.swift in Sources */,
 				4F2800023004000100000001 /* GlucoseChartYAxisRetentionTests.swift in Sources */,
@@ -5044,6 +5054,8 @@
 				00FCAB005F4453257823C174 /* PenCartridgeMonitor.swift in Sources */,
 				A256668CCB209CBD05E8CA30 /* PenCartridgeInventory.swift in Sources */,
 				4C1000032F64000100000001 /* TreatmentEditorView.swift in Sources */,
+				96809C91D1B74787AB34CB95 /* MealCourseHistory.swift in Sources */,
+				D453F054C98A41B68020615D /* MealCourseHistoryView.swift in Sources */,
 				105D628BB5E44CF78397C784 /* PenFavoriteMeals.swift in Sources */,
 				4C1000062F64000100000001 /* TreatmentsViewModel.swift in Sources */,
 				4C1000012F64000100000001 /* TreatmentsView.swift in Sources */,

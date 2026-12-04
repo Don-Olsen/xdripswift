@@ -48,15 +48,6 @@ struct PenFavoriteMeal: Identifiable, Codable, Hashable {
     }
 }
 
-extension PenDoseCalculatorViewModel {
-    @discardableResult func useFavoriteMeal(_ meal: PenFavoriteMeal) -> Bool {
-        guard reminderMealUUID == nil, !isSaving, confirmationDraft == nil, meal.isValid else { return false }
-        carbohydratesText = meal.gramsInput
-        mealKind = meal.kind
-        return true
-    }
-}
-
 private extension TreatmentMealKind {
     var favoriteLabel: String {
         switch self {

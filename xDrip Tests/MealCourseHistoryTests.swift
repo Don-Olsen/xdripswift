@@ -1,0 +1,277 @@
+import SwiftUI
+import CoreData
+import XCTest
+@testable import xdrip
+
+@MainActor final class MealCourseHistoryTests: XCTestCase {
+    @MainActor private final class Fixture {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let defaults: UserDefaults
+        let suite = UUID().uuidString
+        let mealID = UUID().uuidString
+        let bolusID = UUID().uuidString
+        let mealDate = Date(timeIntervalSince1970: 1_800_036_000)
+        let store: MealPlanMetadataStore
+        let log: GlucoseForecastLog
+        let sensor: Sensor
+
+        init() {
+            defaults = UserDefaults(suiteName: suite)!
+            defaults.therapyDataSourceType = .none
+            store = MealPlanMetadataStore(directory: root)
+            let clock = mealDate.addingTimeInterval(86400)
+            log = GlucoseForecastLog(directory: root.appendingPathComponent("forecast"), clock: { clock })
+            sensor = Sensor(startDate: mealDate.addingTimeInterval(-3600), nsManagedObjectContext: core.mainManagedObjectContext)
+        }
+
+        func cleanup() {
+            log.waitUntilIdle()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        func minute(_ n: Int) -> Date { mealDate.addingTimeInterval(Double(n) * 60) }
+
+        @discardableResult
+        func row(_ type: TreatmentType, _ amount: Double, at date: Date, id: String = UUID().uuidString) -> TreatmentEntry {
+            let result = TreatmentEntry(date: date, value: amount, treatmentType: type,
+                nightscoutEventType: nil, enteredBy: nil, nsManagedObjectContext: core.mainManagedObjectContext)
+            result.localTreatmentUUID = id
+            result.createdAt = date
+            result.modifiedAt = date
+            return result
+        }
+        @discardableResult
+        func reading(_ value: Double, minute n: Int, sensor: Sensor? = nil) -> BgReading {
+            let row = BgReading(timeStamp: minute(n), sensor: sensor ?? self.sensor, calibration: nil,
+                rawData: 1, deviceName: nil, nsManagedObjectContext: core.mainManagedObjectContext)
+            row.calculatedValue = value
+            return row
+        }
+        func pizza(prebolus: Int = 0) throws {
+            let meal = row(.Carbs, 60, at: mealDate, id: mealID)
+            meal.mealKindRaw = TreatmentMealKind.slow.rawValue
+            meal.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+            row(.Insulin, 4, at: minute(prebolus), id: bolusID)
+            try store.stage(.init(mealUUID: mealID, bolusUUID: bolusID, loggedAt: minute(prebolus),
+                plannedAt: nil, grams: 60, pizzaSettings: .init(isEnabled: true, percentageNow: 70, reminderMinutes: 90),
+                mealKind: .slow))
+        }
+        func load(_ minute: Int = 90) async throws -> MealCourseHistory? {
+            try await MealCourseHistory.load(mealUUID: mealID, coreDataManager: core, store: store,
+                                             now: self.minute(minute), log: log, defaults: defaults)
+        }
+
+        func snapshot(mealUUID: String?, sensorID: String, referenceMinute: Int = 1,
+                      computedMinute: Int = 1, additionalSnack: Bool = false,
+                      duplicateMeal: Bool = false, build: String = "synthetic") throws -> GlucoseForecastLogSnapshot {
+            let reference = minute(referenceMinute)
+            let samples = stride(from: -30, through: 0, by: 1).map {
+                GlucoseForecastSample(date: reference.addingTimeInterval(Double($0) * 60),
+                                      glucoseMgdl: 120, sensorID: sensorID)
+            }
+            var treatments = [
+                TherapyTreatment(date: mealDate, amount: 60, isIOB: false,
+                    carbohydrateDurationMinutes: 300, stableIdentity: mealUUID.map { "local:" + $0 }),
+                TherapyTreatment(date: mealDate, amount: 4, isIOB: true, stableIdentity: "local:" + bolusID)
+            ]
+            if duplicateMeal { treatments.append(treatments[0]) }
+            if additionalSnack {
+                treatments.append(TherapyTreatment(date: minute(1), amount: 5, isIOB: false))
+            }
+            let input = GlucoseForecastInput(glucose: samples, treatments: treatments,
+                settings: TherapyModelSettings(), sensitivityMgdlPerUnit: 30, carbohydrateRatioGramsPerUnit: 10,
+                horizonMinutes: 120, now: reference)
+            let result = GlucoseForecastEngine.predict(input)
+            XCTAssertNil(result.reason)
+            return try .make(input: input, result: result,
+                context: .init(appVersion: "7.1.1", appBuild: build, sourceIdentity: "sensor:" + sensorID,
+                    sensorIdentity: sensorID, knownReference: samples.last, computedAt: minute(computedMinute),
+                    horizonMinutes: 120))
+        }
+    }
+
+    func testReminderOnlyShowsActuallyCommittedTreatmentsAcrossBothSnackPathsAndReopening() async throws {
+        for snackHasBolus in [false, true] {
+            let f = Fixture()
+            defer { f.cleanup() }
+            try f.pizza()
+            f.row(.Carbs, 15, at: f.minute(45))
+            if snackHasBolus { f.row(.Insulin, 1.5, at: f.minute(45)) }
+            f.row(.Carbs, 19, at: f.minute(60)).plannedMealStateRaw = TreatmentMealState.planned.rawValue
+            f.row(.Carbs, 8, at: f.minute(50)).treatmentdeleted = true
+            f.row(.Insulin, 3, at: f.minute(91))
+            f.reading(100, minute: 0); f.reading(110, minute: 90); f.reading(140, minute: 91)
+            XCTAssertTrue(f.core.saveChangesSynchronously())
+            // An uncommitted dose proposal/draft cannot appear in the read-only view.
+            f.row(.Insulin, 3.5, at: f.minute(45))
+            for _ in 0..<2 {
+                let value = try await f.load()
+                let course = try XCTUnwrap(value)
+                XCTAssertEqual(course.mealDate, f.mealDate)
+                XCTAssertEqual(course.startDate, f.mealDate)
+                XCTAssertEqual(course.endDate, f.minute(90))
+                XCTAssertEqual(course.events.filter { $0.kind == .meal }.map(\.amount), [60])
+                XCTAssertEqual(course.events.filter { $0.kind == .carbohydrates }.map(\.amount), [15])
+                XCTAssertEqual(course.events.filter { $0.kind == .insulin }.map(\.amount), snackHasBolus ? [4, 1.5] : [4])
+                XCTAssertEqual(course.glucoseSegments.flatMap { $0 }.map(\.date), [f.mealDate, f.minute(90)])
+                XCTAssertTrue(course.hasGlucoseGaps)
+                XCTAssertTrue(course.forecast.isEmpty)
+            }
+            XCTAssertTrue(f.core.mainManagedObjectContext.hasChanges)
+        }
+    }
+
+    func testLinkedPrebolusKeepsItsActualTimeWithoutAddingEarlierUnrelatedInsulin() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        try f.pizza(prebolus: -10)
+        f.row(.Insulin, 5, at: f.minute(-5))
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let loaded = try await f.load()
+        let course = try XCTUnwrap(loaded)
+        XCTAssertEqual(course.startDate, f.minute(-10))
+        XCTAssertEqual(course.events.filter { $0.kind == .insulin }.map(\.date), [f.minute(-10)])
+        XCTAssertEqual(course.events.filter { $0.kind == .meal }.map(\.date), [f.mealDate])
+    }
+
+    func testMissingMealAndInvalidOrDeletedMealDoNotResolve() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        var result = try await f.load()
+        XCTAssertNil(result)
+        let meal = f.row(.Carbs, 30, at: f.mealDate, id: f.mealID)
+        for state in [TreatmentMealState.cancelled.rawValue, TreatmentMealState.planned.rawValue, "unknown"] {
+            meal.plannedMealStateRaw = state
+            XCTAssertTrue(f.core.saveChangesSynchronously())
+            result = try await f.load()
+            XCTAssertNil(result)
+        }
+        meal.plannedMealStateRaw = nil
+        meal.treatmentdeleted = true
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        result = try await f.load()
+        XCTAssertNil(result)
+    }
+
+    func testLinesBreakAtConflictsMissingReadingsAndSensorChanges() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        try f.pizza()
+        let other = Sensor(startDate: f.minute(18), nsManagedObjectContext: f.core.mainManagedObjectContext)
+        f.reading(100, minute: 0); f.reading(100, minute: 0)
+        f.reading(102, minute: 5); f.reading(110, minute: 5) // contradictory
+        f.reading(105, minute: 6); f.reading(107, minute: 17)
+        f.reading(109, minute: 18, sensor: other)
+        f.reading(110, minute: 23, sensor: other)
+        f.reading(130, minute: 24, sensor: other).isSuppressedByFiveMinuteCadence = true
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let value = try await f.load()
+        let course = try XCTUnwrap(value)
+        XCTAssertEqual(course.glucoseSegments.map { $0.map(\.glucoseMgdl) }, [[100], [105], [107], [109, 110]])
+        XCTAssertTrue(course.hasGlucoseGaps)
+    }
+
+    func testLegacyPairedMealRequiresUniqueActualAndLoggedEvidenceIncludingDeletedRows() async throws {
+        for failure in ["none", "tombstone", "twoLoggedMeals", "laterEdit", "missingKnowledge", "missingBolus",
+                        "laterComputation", "otherSensor", "modernLog"] {
+            let f = Fixture()
+            defer { f.cleanup() }
+            try f.pizza()
+            f.reading(120, minute: 1)
+            if failure == "tombstone" {
+                // Even a never-displayed competing dose with this precise old timestamp is ambiguous.
+                f.row(.Insulin, 4, at: f.mealDate).treatmentdeleted = true
+            }
+            if failure == "laterEdit" || failure == "missingKnowledge" || failure == "missingBolus" {
+                let accessor = TreatmentEntryAccessor(coreDataManager: f.core)
+                let bolus = try XCTUnwrap(accessor.getTreatments(localUUIDs: [f.bolusID]).first)
+                if failure == "laterEdit" { bolus.modifiedAt = f.minute(30) }
+                if failure == "missingKnowledge" { bolus.modifiedAt = nil }
+                if failure == "missingBolus" { bolus.treatmentdeleted = true }
+            }
+            XCTAssertTrue(f.core.saveChangesSynchronously())
+            let snapshot = try f.snapshot(mealUUID: nil, sensorID: failure == "otherSensor" ? "obsolete" : f.sensor.id,
+                computedMinute: failure == "laterComputation" ? 45 : 1, duplicateMeal: failure == "twoLoggedMeals",
+                build: failure == "modernLog" ? "4378" : "4377")
+            XCTAssertNil(snapshot.mealCourseInputIndices)
+            f.log.enqueue(snapshot); f.log.waitUntilIdle()
+            let result = try await f.load()
+            let course = try XCTUnwrap(result)
+            XCTAssertEqual(course.forecast.isEmpty, failure != "none", failure)
+            XCTAssertEqual(course.events.filter { $0.kind == .meal }.count, 1, failure)
+        }
+    }
+
+    func testOnlySavedContemporaneousRegisteredEngineCurveMatchesIdentitiesAndActualSensor() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        try f.pizza()
+        f.reading(120, minute: 1)
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        for wrong in [
+            try f.snapshot(mealUUID: nil, sensorID: f.sensor.id),
+            try f.snapshot(mealUUID: UUID().uuidString, sensorID: f.sensor.id),
+            try f.snapshot(mealUUID: f.mealID, sensorID: "different_sensor"),
+            try f.snapshot(mealUUID: f.mealID, sensorID: f.sensor.id, computedMinute: 45),
+            try f.snapshot(mealUUID: f.mealID, sensorID: f.sensor.id, additionalSnack: true)
+        ] {
+            // Different directories avoid the real logger's first-forecast-per-reference dedup.
+            let logger = GlucoseForecastLog(directory: f.root.appendingPathComponent(UUID().uuidString),
+                clock: { f.mealDate })
+            logger.enqueue(wrong); logger.waitUntilIdle()
+            let value = try await MealCourseHistory.load(mealUUID: f.mealID, coreDataManager: f.core,
+                store: f.store, now: f.minute(90), log: logger, defaults: f.defaults)
+            XCTAssertTrue(try XCTUnwrap(value).forecast.isEmpty)
+        }
+        let expected = try f.snapshot(mealUUID: f.mealID, sensorID: f.sensor.id)
+        f.log.enqueue(expected); f.log.waitUntilIdle()
+        var value = try await f.load()
+        let course = try XCTUnwrap(value)
+        XCTAssertEqual(course.forecast.first?.date, f.minute(1))
+        XCTAssertEqual(course.forecast.last?.date, f.minute(86))
+        XCTAssertEqual(course.forecast.map(\.glucoseMgdl), Array(expected.points.prefix(18)).map(\.glucoseMgdl))
+        let finished = try await f.load(180)
+        XCTAssertEqual(try XCTUnwrap(finished).forecast.last?.date, f.minute(121))
+        XCTAssertEqual(finished?.endDate, f.minute(121))
+        let meal = try XCTUnwrap(TreatmentEntryAccessor(coreDataManager: f.core).getTreatments(localUUIDs: [f.mealID]).first)
+        meal.value = 61
+        meal.modifiedAt = f.minute(30)
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        value = try await f.load()
+        XCTAssertTrue(try XCTUnwrap(value).forecast.isEmpty)
+    }
+}
+
+extension MealCourseHistoryTests {
+    @MainActor func testRenderRecordedMealCourseInBothGlucoseUnits() throws {
+        let start = Date(timeIntervalSince1970: 1_796_144_400)
+        func t(_ minutes: Int) -> Date { start.addingTimeInterval(Double(minutes) * 60) }
+        let history = MealCourseHistory(mealDate: start, startDate: start, endDate: t(90), events: [
+            .init(id: "meal", date: start, amount: 60, kind: .meal),
+            .init(id: "first", date: start, amount: 3, kind: .insulin),
+            .init(id: "snack", date: t(45), amount: 15, kind: .carbohydrates),
+            .init(id: "bolus", date: t(45), amount: 1, kind: .insulin)
+        ], glucoseSegments: [[0, 5, 10, 15, 20], Array(stride(from: 40, through: 90, by: 5))].map { minutes in
+            minutes.map { .init(date: t($0), glucoseMgdl: 110 + Double($0) * 0.6) }
+        }, forecast: Array(stride(from: 0, through: 60, by: 5)).map {
+            .init(date: t($0), glucoseMgdl: 110 + Double($0) * 0.4)
+        })
+        for (width, large) in [(360.0, false), (320.0, true)] {
+            let chart = MealCourseHistoryChart(title: large ? "Sidste gang du spiste dette" : "Siden måltidet",
+                                              history: history, usesMgdl: large)
+                .padding().frame(width: width).background(Color(.systemBackground))
+                .environment(\.colorScheme, .dark).environment(\.dynamicTypeSize, large ? .accessibility2 : .large)
+                .environment(\.locale, Locale(identifier: "da_DK"))
+                .environment(\.timeZone, TimeZone(identifier: "Europe/Copenhagen")!)
+            let renderer = ImageRenderer(content: chart)
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.uiImage)
+            XCTAssertGreaterThan(image.size.height, 180)
+            let attachment = XCTAttachment(image: image)
+            attachment.name = large ? "Favorit-stor-tekst" : "Pizzapaamindelse-syntetisk"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+}

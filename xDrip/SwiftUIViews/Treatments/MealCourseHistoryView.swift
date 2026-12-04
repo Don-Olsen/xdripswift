@@ -1,0 +1,190 @@
+import Charts
+import SwiftUI
+
+struct MealCourseHistoryView: View {
+    enum Source: Hashable {
+        case reminder(String)
+        case favorite(UUID)
+
+        var title: String {
+            switch self {
+            case .reminder: return "Siden måltidet"
+            case .favorite: return "Sidste gang du spiste dette"
+            }
+        }
+    }
+
+    let source: Source
+    let coreDataManager: CoreDataManager
+    let usesMgdl: Bool
+    @State private var history: MealCourseHistory?
+    @State private var failed = false
+    @State private var revision = TherapyMetricsManager.shared.treatmentChangeRevision
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let history {
+                MealCourseHistoryChart(title: source.title, history: history, usesMgdl: usesMgdl)
+            } else if failed {
+                Text("Måltidshistorikken kunne ikke læses.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .task(id: revision) { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: TherapyMetricsManager.changed)) { _ in
+            revision = TherapyMetricsManager.shared.treatmentChangeRevision
+        }
+    }
+
+    @MainActor private func load() async {
+        do {
+            let uuid: String?
+            switch source {
+            case .reminder(let id): uuid = id
+            case .favorite(let id):
+                uuid = try MealPlanReminderCoordinator.latestFavoriteMeal(favoriteID: id, coreDataManager: coreDataManager)
+            }
+            var result: MealCourseHistory?
+            if let uuid {
+                result = try await MealCourseHistory.load(mealUUID: uuid, coreDataManager: coreDataManager)
+            }
+            try Task.checkCancellation()
+            history = result
+            failed = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            history = nil
+            failed = true
+        }
+    }
+}
+
+struct MealCourseHistoryChart: View {
+    let title: String
+    let history: MealCourseHistory
+    let usesMgdl: Bool
+    @ScaledMetric(relativeTo: .caption) private var chartHeight = 120.0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(.headline)
+            Text(history.mealDate, format: .dateTime.day().month(.wide).year().hour().minute())
+                .font(.subheadline).foregroundStyle(.secondary)
+            if !history.glucoseSegments.isEmpty || !history.forecast.isEmpty {
+                chart
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { legend }
+                    VStack(alignment: .leading, spacing: 4) { legend }
+                }
+                .font(.caption)
+            }
+            if history.glucoseSegments.isEmpty {
+                Text("Ingen sensormålinger i perioden.").font(.footnote).foregroundStyle(.secondary)
+            } else if history.hasGlucoseGaps {
+                Text("Der mangler sensormålinger i dele af perioden.").font(.footnote).foregroundStyle(.secondary)
+            }
+            if history.forecast.isEmpty {
+                Text("Ingen gemt prognose fra måltidet.").font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(history.events, id: \.id) { event in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(event.date, format: .dateTime.hour().minute()).monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    eventIcon(event).accessibilityHidden(true)
+                    Text(eventLabel(event))
+                }
+                .font(.subheadline).accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.horizontal, 4)
+        .accessibilityIdentifier("calculator.mealCourseHistory")
+    }
+
+    private var chart: some View {
+        Chart {
+            ForEach(history.glucoseSegments.indices, id: \.self) { i in
+                let segment = history.glucoseSegments[i]
+                if segment.count == 1, let point = segment.first {
+                    PointMark(x: .value("Tid", point.date), y: .value(unit, value(point.glucoseMgdl)))
+                        .foregroundStyle(ConstantsAppColors.accent)
+                } else {
+                    ForEach(segment, id: \.date) { point in
+                        LineMark(x: .value("Tid", point.date), y: .value(unit, value(point.glucoseMgdl)),
+                                 series: .value("Kurve", "Sensor \(i)"))
+                            .foregroundStyle(ConstantsAppColors.accent)
+                    }
+                }
+            }
+            ForEach(history.forecast, id: \.date) { point in
+                LineMark(x: .value("Tid", point.date), y: .value(unit, value(point.glucoseMgdl)),
+                         series: .value("Kurve", "Gemt prognose"))
+                    .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 4])).foregroundStyle(Color(.secondaryLabel))
+            }
+            ForEach(history.events, id: \.id) { event in
+                RuleMark(x: .value("Registrering", event.date))
+                    .foregroundStyle(Color.secondary.opacity(0.35))
+                    .annotation(position: .overlay, alignment: event.kind == .insulin ? .bottom : .top) {
+                        eventIcon(event).font(.caption2)
+                    }
+                    .accessibilityLabel(eventLabel(event))
+            }
+        }
+        .chartXScale(domain: history.startDate...end)
+        .chartYScale(domain: valueRange)
+        .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) }
+        .chartXAxis {
+            AxisMarks(values: [history.startDate, end]) { mark in
+                AxisValueLabel(anchor: mark.index == 0 ? .topLeading : .topTrailing) {
+                    if let date = mark.as(Date.self) { Text(date, format: .dateTime.hour().minute()) }
+                }
+            }
+        }
+        .frame(height: min(chartHeight, 180))
+        .accessibilityLabel("Måltidets glukoseforløb, \(unit)")
+    }
+
+    @ViewBuilder private var legend: some View {
+        legendItem("Sensor · \(unit)", color: ConstantsAppColors.accent, dash: [])
+        if !history.forecast.isEmpty {
+            legendItem("Gemt prognose", color: Color(.secondaryLabel), dash: [5, 4])
+        }
+    }
+
+    private func legendItem(_ label: String, color: Color, dash: [CGFloat]) -> some View {
+        HStack(spacing: 5) {
+            Path { p in
+                p.move(to: CGPoint(x: 0, y: 1))
+                p.addLine(to: CGPoint(x: 19, y: 1))
+            }
+            .stroke(color, style: StrokeStyle(lineWidth: 2, dash: dash))
+            .frame(width: 19, height: 2).accessibilityHidden(true)
+            Text(label)
+        }
+    }
+
+    private var end: Date { max(history.endDate, history.startDate.addingTimeInterval(60)) }
+
+    private var valueRange: ClosedRange<Double> {
+        let values = history.glucoseSegments.flatMap { $0.map(\.glucoseMgdl) } + history.forecast.map(\.glucoseMgdl)
+        let low = values.min() ?? 80, high = values.max() ?? 180
+        let margin = max(8, (36 - (high - low)) / 2)
+        return value(max(0, low - margin))...value(high + margin)
+    }
+
+    private var unit: String { usesMgdl ? "mg/dL" : "mmol/L" }
+
+    private func value(_ mgdl: Double) -> Double { usesMgdl ? mgdl : mgdl / PenBolusCalculator.mgdlPerMmol }
+
+    private func eventIcon(_ event: MealCourseHistory.Event) -> some View {
+        Image(systemName: event.kind == .insulin ? "arrowtriangle.down.fill" : "arrowtriangle.up.fill")
+            .foregroundStyle(event.kind == .insulin ? Color.blue : Color.orange)
+    }
+
+    private func eventLabel(_ event: MealCourseHistory.Event) -> String {
+        switch event.kind {
+        case .meal: return "Måltid · \(PenDoseDisplayFormatter.carbs(event.amount)) g"
+        case .carbohydrates: return "Senere mad · \(PenDoseDisplayFormatter.carbs(event.amount)) g"
+        case .insulin: return "Registreret insulin · \(PenDoseDisplayFormatter.insulin(event.amount)) E"
+        }
+    }
+}
