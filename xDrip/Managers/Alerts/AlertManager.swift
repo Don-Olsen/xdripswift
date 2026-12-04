@@ -1,5 +1,6 @@
 import AudioToolbox
 import Foundation
+import CoreData
 import os
 import UserNotifications
 import SwiftUI
@@ -35,7 +36,39 @@ public class AlertManager: NSObject {
         let minutes = max(0, Int(ceil(prediction.minimumDate.timeIntervalSince(prediction.windowStart) / 60)))
         let timeText = minutes == 0 ? "nu" : "om \(minutes) min"
         let insulinText = String(format: "%.1f", locale: Locale.current, prediction.activeInsulinUnits)
-        return "Forventet lavpunkt: ca. \(glucoseText) \(unit) \(timeText) · aktiv insulin \(insulinText) E"
+        func thresholdText(_ mgdl: Double) -> String {
+            usesMgDl ? "\(mgdl.mgDlToMmolAndToString(mgDl: true)) mg/dL"
+                     : "\(mgdl.mgDlToMmolAndToString(mgDl: false).replacingOccurrences(of: ".", with: ",")) mmol/L"
+        }
+        let preventive = LowSoonAlertPolicy.predictedLimitMgdl
+        let low = LowSoonAlertPolicy.currentMinimumMgdl
+        let atNow = LowSoonAlertPolicy.interpolated(prediction.forecastPoints, at: prediction.windowStart)?.glucoseMgdl
+        func expectedBelow(_ limit: Double) -> String? {
+            let threshold = thresholdText(limit)
+            if let atNow, atNow < limit { return "Prognosen er under \(threshold) nu." }
+            guard let date = ForecastAlertCrossing.first(in: prediction.forecastPoints, from: prediction.windowStart,
+                    through: prediction.windowEnd, threshold: limit, direction: .low) else { return nil }
+            return "Forventes under \(threshold) \(approximateCrossingTime(date, from: prediction.windowStart))."
+        }
+        let lowText = expectedBelow(low)
+        let headline: String
+        if prediction.currentMgdl < low {
+            headline = "Seneste måling er under \(thresholdText(low))."
+        } else if prediction.currentMgdl < preventive {
+            let observed = "Seneste måling er under \(thresholdText(preventive))."
+            headline = lowText.map { "\($0) \(observed)" } ?? observed
+        } else {
+            headline = [expectedBelow(preventive), lowText].compactMap { $0 }.joined(separator: " ")
+        }
+        let details = "Forventet lavpunkt: ca. \(glucoseText) \(unit) \(timeText) · aktiv insulin \(insulinText) E"
+        return headline.isEmpty ? details : "\(headline) \(details)"
+    }
+
+    private static func approximateCrossingTime(_ crossing: Date, from decision: Date) -> String {
+        let seconds = crossing.timeIntervalSince(decision)
+        if seconds <= 0 { return "nu" }
+        if seconds < 60 { return "inden for et minut" }
+        return "om ca. \(Int((seconds / 60).rounded())) min"
     }
 
     /// The advisory has its own category and default-tap route, independent of alarm snoozing.
@@ -60,7 +93,20 @@ public class AlertManager: NSObject {
         let minutes = max(0, Int(ceil(prediction.peakDate.timeIntervalSince(prediction.windowStart) / 60)))
         let timeText = minutes == 0 ? "nu" : "om \(minutes) min"
         let advice = isFollowUp ? "Korrektion kan stadig være relevant." : "Mulig korrektion."
-        return "\(advice) Forventet ca. \(glucoseText) \(unit) \(timeText). Åbn beregner for en ny vurdering."
+        let headline: String
+        if let threshold = prediction.highLimitMgdl,
+           let crossing = ForecastAlertCrossing.first(in: prediction.windowPoints, from: prediction.windowStart,
+               through: prediction.windowStart.addingTimeInterval(Double(LowSoonAlertPolicy.horizonMinutes) * 60),
+               threshold: threshold, direction: .high) {
+            headline = "Forventes over din højgrænse \(approximateCrossingTime(crossing, from: prediction.windowStart)). "
+        } else if let threshold = prediction.highLimitMgdl,
+                  let start = LowSoonAlertPolicy.interpolated(prediction.windowPoints, at: prediction.windowStart),
+                  start.glucoseMgdl > threshold {
+            headline = "Prognosen er over din højgrænse nu. "
+        } else {
+            headline = ""
+        }
+        return "\(headline)\(advice) Forventet top ca. \(glucoseText) \(unit) \(timeText). Åbn beregner for en ny vurdering."
     }
 
     /// The optional advice owns only this request; disabling it cannot dismiss measured alarms.
@@ -319,7 +365,9 @@ public class AlertManager: NSObject {
         return immediateNotificationCreated
     }
 
-    /// Evaluates only the unchanged forecast engine's +30-minute point. This is intentionally
+    typealias ForecastStageObserver = @MainActor (ForecastAlertStage, String?, Date) -> Void
+
+    /// The low warning uses the validated minimum within the next 30 minutes. It is
     /// independent of Home's visibility, ML correction, planned meals and the chart horizon.
     /// The caller must first confirm that the reference reading was durably saved and is still
     /// the latest accepted reading. Existing measured-low alarms run on their original path.
@@ -327,7 +375,7 @@ public class AlertManager: NSObject {
     func checkLowSoon(_ outcome: GlucoseForecastSafetyOutcome,
                       expectedReferenceDate: Date, expectedSensorID: String?,
                       expectedGlucoseMgdl: Double,
-                      at now: Date = .now) {
+                      at now: Date = .now, observe: ForecastStageObserver? = nil) {
         let result = outcome.result
         func record(_ status: LowSoonEvaluationRecord.Status, detail: String? = nil,
                     prediction: LowSoonAlertPolicy.ValidatedPrediction? = nil) {
@@ -347,6 +395,7 @@ public class AlertManager: NSObject {
             expectedSensorID: expectedSensorID,
             expectedGlucoseMgdl: expectedGlucoseMgdl, at: now
         ) else {
+            observe?(.skipped, outcome.inputUnavailableReason ?? result.reason?.rawValue ?? "invalidSafetyInput", now)
             record(.unavailable, detail: result.reason?.rawValue ?? "invalidSafetyInput")
             return
         }
@@ -355,11 +404,13 @@ public class AlertManager: NSObject {
         let (entry, _) = alertEntriesAccessor.getCurrentAndNextAlertEntry(
             forAlertKind: kind, forWhen: now, alertTypesAccessor: alertTypesAccessor)
         guard !entry.isDisabled, entry.alertType.enabled else {
+            observe?(.skipped, "disabled", now)
             record(.suppressed, detail: "disabled", prediction: validated)
             return
         }
         guard !(UserDefaults.standard.snoozeAllAlertsUntilDate.map { $0 > now } ?? false),
               !getSnoozeParameters(alertKind: kind).getSnoozeValue().isSnoozed else {
+            observe?(.skipped, "snoozed", now)
             record(.suppressed, detail: "snoozed", prediction: validated)
             return
         }
@@ -368,13 +419,16 @@ public class AlertManager: NSObject {
         // prospective journal so the 30-day false-warning denominator is not diluted.
         guard LowSoonAlertPolicy.condition(currentMgdl: validated.currentMgdl,
                                            minimumMgdl: validated.minimumMgdl) else {
+            observe?(.skipped, validated.currentMgdl < LowSoonAlertPolicy.currentMinimumMgdl ? "alreadyLow" : "noCrossing", now)
             record(.noWarning, prediction: validated)
             return
         }
+        observe?(.eligible, nil, now)
         guard LowSoonAlertPolicy.maySchedule(
             lastScheduled: UserDefaults.standard.object(forKey: LowSoonAlertState.lastScheduledDefaultsKey) as? Date,
             at: now
         ) else {
+            observe?(.skipped, "repeatLimit", now)
             record(.suppressed, detail: "thirtyMinuteLimit", prediction: validated)
             return
         }
@@ -393,8 +447,10 @@ public class AlertManager: NSObject {
         // Reserve the time before the asynchronous system call. A rapid second CGM callback or
         // app restart cannot schedule a second alert while the first request is in flight.
         UserDefaults.standard.set(now, forKey: LowSoonAlertState.lastScheduledDefaultsKey)
+        observe?(.requested, nil, Date())
         uNUserNotificationCenter.add(request) { [weak self] error in
             DispatchQueue.main.async { [weak self] in
+                observe?(error == nil ? .accepted : .failed, error == nil ? nil : "notificationRequestFailed", Date())
                 guard let self else { return }
                 if let error {
                     if (UserDefaults.standard.object(forKey: LowSoonAlertState.lastScheduledDefaultsKey) as? Date) == now {
@@ -458,6 +514,17 @@ public class AlertManager: NSObject {
         withdrawHighSoonAdvice(defaults: defaults, clearNotifications: clearNotifications)
     }
 
+    /// If advice exited before consulting its scheduled rule, the study still needs the
+    /// threshold. Read the stored schedule without creating or migrating any alarm entries.
+    @MainActor func storedHighLimit(at date: Date) -> Double? {
+        let request = AlertEntry.fetchRequest()
+        request.predicate = NSPredicate(format: "alertkind = %i", Int32(AlertKind.high.rawValue))
+        request.sortDescriptors = [NSSortDescriptor(key: #keyPath(AlertEntry.start), ascending: true)]
+        guard let entries = try? coreDataManager.mainManagedObjectContext.fetch(request) else { return nil }
+        let minutes = Int16(date.minutesSinceMidNightLocalTime())
+        return (entries.last { $0.start <= minutes } ?? entries.first).map { Double($0.value) }
+    }
+
     /// Optional forecast advice uses the current ordinary high rule's threshold and schedule.
     /// It does not create an AlertKind, change measured alarms, or carry a calculated dose.
     /// The caller supplies the same durable, latest-reading-checked result used by Low Soon.
@@ -469,30 +536,38 @@ public class AlertManager: NSObject {
                        defaults: UserDefaults = .standard,
                        schedule: ((UNNotificationRequest, @escaping @Sendable (Error?) -> Void) -> Void)? = nil,
                        clearNotifications: (@MainActor () -> Void)? = nil,
-                       mealQuietState: (@MainActor () -> (suppressed: Bool, revision: Int))? = nil) {
+                       mealQuietState: (@MainActor () -> (suppressed: Bool, revision: Int))? = nil,
+                       observedLimit: ((Double) -> Void)? = nil, observe: ForecastStageObserver? = nil) {
         let quietState: @MainActor () -> (suppressed: Bool, revision: Int) = mealQuietState ?? { [self] in
             let suppressed = MealQuietManager.shared.shouldSuppressHighSoon()
             return (suppressed, mealQuietGenerations[.high, default: 0])
         }
         let clear: @MainActor () -> Void = clearNotifications ?? { Self.clearHighSoonNotifications(defaults: defaults) }
         func withdraw() { withdrawHighSoonAdvice(defaults: defaults, clearNotifications: clear) }
+        func skip(_ reason: String) {
+            observe?(.skipped, reason, now)
+            withdraw()
+        }
         let quietAtScheduling = quietState()
         let silenceRevision = SelectiveAlarmSilence.revision(defaults: defaults)
-        guard !SelectiveAlarmSilence.isActive(at: now, defaults: defaults),
-              !quietAtScheduling.suppressed,
-              HighSoonAdvisoryPolicy.isEnabled(defaults: defaults) else { withdraw(); return }
-        let (entry, _) = alertEntriesAccessor.getCurrentAndNextAlertEntry(
-            forAlertKind: .high, forWhen: now, alertTypesAccessor: alertTypesAccessor)
-        guard !entry.isDisabled, entry.alertType.enabled,
-              !(defaults.snoozeAllAlertsUntilDate.map { $0 > now } ?? false) else { withdraw(); return }
+        guard !SelectiveAlarmSilence.isActive(at: now, defaults: defaults) else { skip("silent"); return }
+        guard !quietAtScheduling.suppressed else { skip("mealQuiet"); return }
+        guard HighSoonAdvisoryPolicy.isEnabled(defaults: defaults) else { skip("disabled"); return }
+        let entry = alertEntriesAccessor.getCurrentAndNextAlertEntry(forAlertKind: .high,
+            forWhen: now, alertTypesAccessor: alertTypesAccessor).currentAlertEntry
+        observedLimit?(Double(entry.value))
+        guard !entry.isDisabled, entry.alertType.enabled else { skip("disabled"); return }
+        guard !(defaults.snoozeAllAlertsUntilDate.map { $0 > now } ?? false) else { skip("snoozed"); return }
         let snooze = getSnoozeParameters(alertKind: .high)
         if snooze.snoozePeriodInMinutes > 0,
            let until = snooze.snoozeTimeStamp?.addingTimeInterval(Double(snooze.snoozePeriodInMinutes) * 60),
-           until >= now { withdraw(); return }
+           until >= now { skip("snoozed"); return }
         guard let prediction = HighSoonAdvisoryPolicy.prediction(from: outcome,
             expectedReferenceDate: expectedReferenceDate, expectedSensorID: expectedSensorID,
-            expectedGlucoseMgdl: expectedGlucoseMgdl, highLimitMgdl: Double(entry.value), at: now)
+            expectedGlucoseMgdl: expectedGlucoseMgdl, highLimitMgdl: Double(entry.value), at: now,
+            onSkip: { observe?(.skipped, $0, now) })
         else { withdraw(); return }
+        observe?(.eligible, nil, now)
         let previousReservation = defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date
         let isContinuous = highSoonAssessment.map { previous in
             let gap = expectedReferenceDate.timeIntervalSince(previous.date)
@@ -502,6 +577,7 @@ public class AlertManager: NSObject {
         let isFollowUp = isContinuous && highSoonAssessment?.hasNotice == true &&
             defaults.string(forKey: Self.highSoonCurrentRequestKey)?.isEmpty == false
         if !HighSoonAdvisoryPolicy.maySchedule(lastScheduled: previousReservation, at: now) {
+            observe?(.skipped, "repeatLimit", now)
             if !isContinuous { withdraw() }
             highSoonAssessment = (expectedReferenceDate, expectedSensorID, isFollowUp)
             return
@@ -514,8 +590,7 @@ public class AlertManager: NSObject {
         content.body = Self.highSoonNotificationBody(prediction, usesMgDl: defaults.bloodGlucoseUnitIsMgDl,
             isFollowUp: isFollowUp && defaults.string(forKey: Self.highSoonPendingRequestKey) == nil)
         content.categoryIdentifier = HighSoonAdvisoryPolicy.categoryIdentifier
-        content.sound = HighSoonAdvisorySound.load(defaults: defaults).notificationSound
-        content.interruptionLevel = .active
+        HighSoonAdvisorySound.apply(to: content, defaults: defaults)
         let request = UNNotificationRequest(identifier: HighSoonAdvisoryPolicy.notificationIdentifier,
                                             content: content, trigger: nil)
         let add: (UNNotificationRequest, @escaping @Sendable (Error?) -> Void) -> Void = schedule ?? { [uNUserNotificationCenter] request, completion in
@@ -528,15 +603,18 @@ public class AlertManager: NSObject {
         defaults.set(requestID, forKey: Self.highSoonCurrentRequestKey)
         defaults.set(requestID, forKey: Self.highSoonPendingRequestKey)
         defaults.set(now, forKey: HighSoonAdvisoryPolicy.lastScheduledKey)
+        observe?(.requested, nil, Date())
         add(request) { [weak self] error in
             DispatchQueue.main.async { [weak self] in
                 guard defaults.string(forKey: Self.highSoonPendingRequestKey) == requestID,
                       (defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date) == now
-                else { return }
+                else { observe?(.withdrawn, "supersededRequest", Date()); return }
                 let currentQuiet = quietState()
                 if currentQuiet.suppressed || currentQuiet.revision != quietAtScheduling.revision
                     || SelectiveAlarmSilence.isActive(defaults: defaults)
                     || SelectiveAlarmSilence.revision(defaults: defaults) != silenceRevision {
+                    observe?(.withdrawn, currentQuiet.suppressed || currentQuiet.revision != quietAtScheduling.revision
+                        ? "mealQuiet" : "silent", Date())
                     if let previousReservation {
                         defaults.set(previousReservation, forKey: HighSoonAdvisoryPolicy.lastScheduledKey)
                     } else {
@@ -551,10 +629,12 @@ public class AlertManager: NSObject {
                 if defaults.string(forKey: Self.highSoonCurrentRequestKey) != requestID {
                     // The system may finish adding an already withdrawn request. A newer
                     // request cannot reach this branch because it owns the pending UUID.
+                    observe?(.withdrawn, "withdrawnDuringRequest", Date())
                     if error == nil { clear() }
                     return
                 }
                 if let error {
+                    observe?(.failed, "notificationRequestFailed", Date())
                     _ = Self.markHighSoonWithdrawn(defaults: defaults)
                     clear()
                     if (defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date) == now {
@@ -568,8 +648,11 @@ public class AlertManager: NSObject {
                     }
                 } else if !HighSoonAdvisoryPolicy.isEnabled(defaults: defaults) {
                     // A user may disable advice while the system is still accepting the request.
+                    observe?(.withdrawn, "disabled", Date())
                     _ = Self.markHighSoonWithdrawn(defaults: defaults)
                     clear()
+                } else {
+                    observe?(.accepted, nil, Date())
                 }
             }
         }

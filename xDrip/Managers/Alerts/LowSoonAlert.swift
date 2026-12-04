@@ -18,6 +18,7 @@ enum LowSoonAlertPolicy {
         let windowStart: Date
         let windowEnd: Date
         let activeInsulinUnits: Double
+        let forecastPoints: [GlucoseForecastPoint]
     }
 
     /// A background result must still belong to the newest saved sensor reading when it is
@@ -64,7 +65,8 @@ enum LowSoonAlertPolicy {
         guard let minimum = points.min(by: { $0.glucoseMgdl < $1.glucoseMgdl }) else { return nil }
         return ValidatedPrediction(currentMgdl: current, predicted30Mgdl: predicted30,
                                    minimumMgdl: minimum.glucoseMgdl, minimumDate: minimum.date,
-                                   windowStart: now, windowEnd: end, activeInsulinUnits: iob)
+                                   windowStart: now, windowEnd: end, activeInsulinUnits: iob,
+                                   forecastPoints: result.points)
     }
 
     static func condition(currentMgdl: Double, minimumMgdl: Double) -> Bool {

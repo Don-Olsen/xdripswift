@@ -1,3 +1,4 @@
+import UserNotifications
 import XCTest
 @testable import xdrip
 
@@ -51,6 +52,73 @@ final class HighSoonAdvisoryTests: XCTestCase {
             highAdvisory: context ?? value.highAdvisory)
     }
 
+    func testComparisonDistinguishesWiderWindowFromNeutralHighAndLaterLowVeto() throws {
+        func skip(_ candidate: GlucoseForecastSafetyOutcome) -> String? {
+            var reason: String?
+            _ = HighSoonAdvisoryPolicy.prediction(from: candidate, expectedReferenceDate: now,
+                expectedSensorID: "synthetic-sensor", expectedGlucoseMgdl: 175,
+                highLimitMgdl: 180, at: now, onSkip: { reason = $0 })
+            return reason
+        }
+        let base = try outcome()
+        let late = try coherentCurve(base, values: [175, 175, 175, 175, 175, 175, 175, 185])
+        XCTAssertEqual(skip(late), "noCrossing")
+        let withBolus = try outcome(insulin: 3)
+        XCTAssertEqual(skip(withBolus), "activeInsulinNoPositivePenSuggestion")
+        let laterLow = try coherentCurve(withBolus, values: [175, 185]) { points in
+            points[15] = .init(date: points[15].date, glucoseMgdl: 65)
+        }
+        XCTAssertEqual(skip(laterLow), "forecastLaterLow")
+        XCTAssertNil(skip(base))
+        let treatment = try XCTUnwrap(withBolus.observationTreatments?.first)
+        XCTAssertTrue(treatment.isIOB)
+        XCTAssertEqual(treatment.date, now)
+        XCTAssertEqual(withBolus.observationSamples.last?.glucoseMgdl, 175)
+        XCTAssertEqual(withBolus.observationTreatmentRevision, 7)
+        XCTAssertEqual(withBolus.observationSourceSignature, "synthetic-local-source")
+    }
+
+    @MainActor
+    func testProspectiveStagesSeparateEligibilitySystemRequestAndAcceptance() async throws {
+        let suite = "ForecastAlertStages." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let manager = AlertManager(coreDataManager: core, soundPlayer: nil, silenceDefaults: defaults)
+        let type = AlertType(enabled: true, name: "Synthetic high", overrideMute: false, snooze: false,
+            snoozePeriod: 0, vibrate: false, soundName: "", alertEntries: nil,
+            nsManagedObjectContext: core.mainManagedObjectContext)
+        _ = AlertEntry(isDisabled: false, value: 180, triggerValue: 0, alertKind: .high,
+            start: 0, alertType: type, nsManagedObjectContext: core.mainManagedObjectContext)
+        var events: [ForecastAlertStage] = []
+        var reasons: [String] = []
+        var completion: (@Sendable (Error?) -> Void)?
+        let accepted = expectation(description: "system request accepted")
+        func evaluate(_ candidate: GlucoseForecastSafetyOutcome, quiet: Bool = false) {
+            manager.checkHighSoon(candidate, expectedReferenceDate: now, expectedSensorID: "synthetic-sensor",
+                expectedGlucoseMgdl: 175, at: now, defaults: defaults,
+                schedule: { _, reply in completion = reply }, clearNotifications: {},
+                mealQuietState: { (quiet, 0) }, observe: { stage, reason, _ in
+                    events.append(stage)
+                    if let reason { reasons.append(reason) }
+                    if stage == .accepted { accepted.fulfill() }
+                })
+        }
+        let candidate = try outcome()
+        evaluate(candidate, quiet: true)
+        XCTAssertEqual(reasons, ["mealQuiet"])
+        XCTAssertNil(completion)
+        evaluate(candidate)
+        XCTAssertEqual(events, [.skipped, .eligible, .requested])
+        let first = try XCTUnwrap(completion)
+        evaluate(candidate)
+        XCTAssertEqual(events.suffix(2), [.eligible, .skipped])
+        XCTAssertEqual(reasons.last, "repeatLimit")
+        first(nil)
+        await fulfillment(of: [accepted], timeout: 2)
+        XCTAssertEqual(events.last, .accepted)
+    }
+
     func testRealEngineCrossingBeforeMeasuredHighRequestsAdvice() throws {
         let value = try outcome()
         let result = try XCTUnwrap(prediction(value))
@@ -62,6 +130,40 @@ final class HighSoonAdvisoryTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(value.highAdvisory?.calculation.suggestedUnits), 0)
         XCTAssertEqual(value.result.points, try outcome().result.points,
             "Advising must not alter the existing engine curve")
+    }
+
+    func testFirstHighCrossingInNotificationPrecedesItsPeakAndStartsAtDecisionTime() throws {
+        let decision = now.addingTimeInterval(30)
+        let curve = try coherentCurve(outcome(), values: [175, 175, 185, 196], capturedAt: decision)
+        let result = try XCTUnwrap(prediction(curve, at: decision))
+        let body = AlertManager.highSoonNotificationBody(result, usesMgDl: true)
+        XCTAssertTrue(body.hasPrefix("Forventes over din højgrænse om ca. 7 min."))
+        XCTAssertTrue(body.contains("196 mg/dL om 15 min"))
+        let later = now.addingTimeInterval(330)
+        let alreadyOutside = try coherentCurve(outcome(), values: [175, 185, 190], capturedAt: later)
+        let passed = try XCTUnwrap(prediction(alreadyOutside, at: later))
+        XCTAssertTrue(AlertManager.highSoonNotificationBody(passed, usesMgDl: false)
+            .hasPrefix("Prognosen er over din højgrænse nu."))
+    }
+
+    func testExplicitLockScreenProbeCarriesNoClinicalActionOrAlarmIdentifier() throws {
+        let suite = "ForecastAlertDeliveryTest." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        HighSoonAdvisorySound.silent.store(defaults: defaults)
+        let probe = ForecastAlertDeliveryTest.request(defaults: defaults)
+        XCTAssertTrue(probe.content.title.hasPrefix("TEST"))
+        XCTAssertEqual(probe.content.interruptionLevel, .active)
+        XCTAssertNil(probe.content.sound)
+        XCTAssertTrue(probe.content.userInfo.isEmpty)
+        XCTAssertTrue(probe.content.categoryIdentifier.isEmpty)
+        XCTAssertNotEqual(probe.identifier, HighSoonAdvisoryPolicy.notificationIdentifier)
+        XCTAssertFalse(AlertManager.ownedPendingNotificationIdentifiers.contains(probe.identifier))
+        let trigger = try XCTUnwrap(probe.trigger as? UNTimeIntervalNotificationTrigger)
+        XCTAssertEqual(trigger.timeInterval, 15)
+        XCTAssertFalse(trigger.repeats)
+        XCTAssertNil(defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey))
+        XCTAssertNil(defaults.object(forKey: LowSoonAlertState.lastScheduledDefaultsKey))
     }
 
     func testThresholdIsStrictAndAlreadyHighRemainsWithMeasuredAlarm() throws {

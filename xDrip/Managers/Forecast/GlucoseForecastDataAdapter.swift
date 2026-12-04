@@ -35,15 +35,28 @@ struct GlucoseForecastSafetyOutcome: Sendable {
     let activeInsulinUnits: Double?
     let slope15MgdlPerMinute: Double?
     let highAdvisory: HighSoonAdvisoryContext?
+    // Already-frozen inputs for silent, local comparison after live alarm decisions.
+    let observationSamples: [GlucoseForecastSample]
+    let observationSourceSignature: String?
+    let observationTreatmentRevision: Int?
+    let observationTreatments: [TherapyTreatment]?
+    let inputUnavailableReason: String?
 
     init(result: GlucoseForecastResult, referenceGlucoseMgdl: Double?,
          activeInsulinUnits: Double?, slope15MgdlPerMinute: Double?,
-         highAdvisory: HighSoonAdvisoryContext? = nil) {
+         highAdvisory: HighSoonAdvisoryContext? = nil, observationSamples: [GlucoseForecastSample] = [],
+         observationSourceSignature: String? = nil, observationTreatmentRevision: Int? = nil,
+         observationTreatments: [TherapyTreatment]? = nil, inputUnavailableReason: String? = nil) {
         self.result = result
         self.referenceGlucoseMgdl = referenceGlucoseMgdl
         self.activeInsulinUnits = activeInsulinUnits
         self.slope15MgdlPerMinute = slope15MgdlPerMinute
         self.highAdvisory = highAdvisory
+        self.observationSamples = observationSamples
+        self.observationSourceSignature = observationSourceSignature
+        self.observationTreatmentRevision = observationTreatmentRevision
+        self.observationTreatments = observationTreatments
+        self.inputUnavailableReason = inputUnavailableReason
     }
 }
 
@@ -98,11 +111,11 @@ final class GlucoseForecastDataAdapter {
         async -> GlucoseForecastSafetyOutcome {
         let snapshot = await therapyManager.penDoseSnapshot(at: now)
         switch snapshot {
-        case .failure:
+        case .failure(let reason):
             return GlucoseForecastSafetyOutcome(
                 result: GlucoseForecastResult(points: [], referenceDate: nil,
                     reason: .dataUnavailable), referenceGlucoseMgdl: nil,
-                activeInsulinUnits: nil, slope15MgdlPerMinute: nil)
+                activeInsulinUnits: nil, slope15MgdlPerMinute: nil, inputUnavailableReason: reason.rawValue)
         case .success(let input):
             // Preserve Low soon's existing post-read parameter selection. Freeze these
             // same values for high advice, which also requires matching snapshot provenance.
@@ -157,27 +170,33 @@ final class GlucoseForecastDataAdapter {
         return GlucoseForecastSafetyOutcome(result: result,
             referenceGlucoseMgdl: snapshot.glucose.last?.glucoseMgdl,
             activeInsulinUnits: result.reason == nil ? snapshot.iobUnits : nil,
-            slope15MgdlPerMinute: rawSlope15(snapshot.glucose), highAdvisory: highAdvisory)
+            slope15MgdlPerMinute: rawSlope15(snapshot.glucose), highAdvisory: highAdvisory,
+            observationSamples: snapshot.glucose, observationSourceSignature: snapshot.sourceSignature,
+            observationTreatmentRevision: snapshot.treatmentRevision, observationTreatments: snapshot.treatments)
     }
 
     /// Recheck provenance immediately before a delayed high advisory is consumed. This never
     /// reads another dosing snapshot or turns an incomplete source into known zero insulin.
     func highAdvisoryInputsAreCurrent(_ context: HighSoonAdvisoryContext,
-                                     at now: Date = .now) -> Bool {
+                                     at now: Date = .now,
+                                     onSkip: (String) -> Void = { _ in }) -> Bool {
+        func skip(_ reason: String) -> Bool { onSkip(reason); return false }
         let age = now.timeIntervalSince(context.capturedAt)
         let policy = defaults.dataFlowPolicy
-        return age.isFinite && (0...30).contains(age) &&
-            context.treatmentRevision == therapyManager.treatmentChangeRevision &&
-            context.forecastInputChangeRevision == therapyManager.forecastInputChangeRevision &&
-            !therapyManager.hasUncommittedForecastInputChanges &&
-            !healthImporter.localInputIsIncomplete(.insulin) &&
-            !healthImporter.localInputIsIncomplete(.carbohydrates) &&
-            TherapyMetricsManager.doseSourceIsReady(policy,
-                cutover: TreatmentSourceCutover.current(defaults: defaults), defaults: defaults) &&
-            !context.sourceSignature.isEmpty &&
-            context.sourceSignature == Self.presentationInputSignature(horizonMinutes: 120,
-                defaults: defaults, importer: healthImporter) &&
-            context.profile.isConfirmed && context.profile == PenDoseProfile.load(defaults: defaults)
+        guard age.isFinite, (0...30).contains(age) else { return skip("staleAdvisoryContext") }
+        guard context.treatmentRevision == therapyManager.treatmentChangeRevision,
+              context.forecastInputChangeRevision == therapyManager.forecastInputChangeRevision,
+              !therapyManager.hasUncommittedForecastInputChanges else { return skip("inputsChanged") }
+        guard !healthImporter.localInputIsIncomplete(.insulin),
+              !healthImporter.localInputIsIncomplete(.carbohydrates),
+              TherapyMetricsManager.doseSourceIsReady(policy,
+                  cutover: TreatmentSourceCutover.current(defaults: defaults), defaults: defaults),
+              !context.sourceSignature.isEmpty,
+              context.sourceSignature == Self.presentationInputSignature(horizonMinutes: 120,
+                  defaults: defaults, importer: healthImporter) else { return skip("incompleteTherapySources") }
+        guard context.profile.isConfirmed else { return skip("unconfirmedProfile") }
+        guard context.profile == PenDoseProfile.load(defaults: defaults) else { return skip("profileChanged") }
+        return true
     }
 
     static func rawSlope15(_ glucose: [GlucoseForecastSample]) -> Double? {

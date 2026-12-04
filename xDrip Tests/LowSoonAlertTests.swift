@@ -221,6 +221,41 @@ final class LowSoonAlertTests: XCTestCase {
         XCTAssertTrue(AlertManager.ownedPendingNotificationIdentifiers.contains(AlertKind.low.notificationIdentifier()))
     }
 
+    func testNotificationLeadsWithFirstPreventiveCrossingAndSeparatelyNamesClinicalLow() throws {
+        let delay = now.addingTimeInterval(60)
+        let prediction = try XCTUnwrap(validated(outcome(points: points([95, 85, 75, 65])), at: delay))
+        let text = AlertManager.lowSoonNotificationBody(prediction, usesMgDl: false)
+        XCTAssertTrue(text.hasPrefix("Forventes under 4,4 mmol/L om ca. 7 min. Forventes under 3,9 mmol/L om ca. 11 min."))
+        let mgdl = AlertManager.lowSoonNotificationBody(prediction, usesMgDl: true)
+        XCTAssertTrue(mgdl.hasPrefix("Forventes under 79 mg/dL om ca. 7 min. Forventes under 70 mg/dL om ca. 11 min."))
+    }
+
+    func testAlreadyInPreventiveBandOnlyOffersAFutureTimeForActualClinicalCrossing() throws {
+        func text(_ values: [Double]) throws -> String {
+            let prediction = try XCTUnwrap(validated(outcome(points: points(values), current: 75),
+                                                     expectedCurrent: 75))
+            return AlertManager.lowSoonNotificationBody(prediction, usesMgDl: false)
+        }
+        let stable = try text([75, 74, 73])
+        XCTAssertTrue(stable.hasPrefix("Seneste måling er under 4,4 mmol/L."))
+        XCTAssertFalse(stable.contains("3,9 mmol/L"))
+        let falling = try text([75, 73, 71, 70, 69])
+        XCTAssertTrue(falling.hasPrefix("Forventes under 3,9 mmol/L om ca. 14 min. Seneste måling er under 4,4 mmol/L."))
+        let limit = LowSoonAlertPolicy.currentMinimumMgdl
+        XCTAssertFalse(try text([75, limit, 76]).contains("3,9 mmol/L"), "Touching the clinical boundary is not crossing it")
+        XCTAssertFalse(LowSoonAlertPolicy.condition(currentMgdl: limit.nextDown, minimumMgdl: 60))
+    }
+
+    func testDelayedReadingDistinguishesModeledPreventiveLowNowFromMeasuredLow() throws {
+        let reference = now.addingTimeInterval(-240)
+        let prediction = try XCTUnwrap(validated(outcome(points: points([95, 73, 100], reference: reference),
+            reference: reference), reference: reference))
+        let text = AlertManager.lowSoonNotificationBody(prediction, usesMgDl: false)
+        XCTAssertTrue(text.hasPrefix("Prognosen er under 4,4 mmol/L nu."))
+        XCTAssertFalse(text.contains("Seneste måling er under"))
+        XCTAssertFalse(text.contains("3,9 mmol/L"))
+    }
+
     func testNotificationBodyUsesMinimumAndTimeFromActualNowInBothUnits() throws {
         let prediction = try XCTUnwrap(validated(outcome(points: points([95, 90, 72, 95])),
             at: now.addingTimeInterval(31)))

@@ -327,6 +327,8 @@ private struct ForecastEvaluationCoverage {
     var unavailableRecords = 0
     var unidentifiedForecastRecords = 0
     var corruptForecastRecords = 0
+    var alertOpportunities = 0
+    var corruptAlertRecords = 0
     var exportedRows = 0
     var invalidRows = 0
     var unidentifiedRows = 0
@@ -368,6 +370,19 @@ private struct ForecastEvaluationCoverage {
         else { intervals[sensor] = range }
     }
 
+    mutating func includeAlert(_ observation: ForecastAlertObservation, through cutoff: Date) {
+        guard observation.recordType == .alertObservation, let sensor = observation.sensorID, !sensor.isEmpty,
+              (0...330).contains(observation.at.timeIntervalSince(observation.reference)),
+              observation.at <= cutoff else { return }
+        alertOpportunities += 1
+        // Outcomes are evaluated against actual sensor readings, even for a missing
+        // forecast or a skipped alert. Never import these future values into a decision.
+        let range = Interval(start: observation.reference.addingTimeInterval(-330),
+                             end: min(cutoff, observation.at.addingTimeInterval(3600 + 330)))
+        if var previous = intervals[sensor] { previous.include(range); intervals[sensor] = previous }
+        else { intervals[sensor] = range }
+    }
+
     mutating func recordActual(sensor: String, date: Date) {
         exportedRows += 1; actualCounts[sensor, default: 0] += 1
         let range = Interval(start: date, end: date)
@@ -392,11 +407,13 @@ private struct ForecastEvaluationCoverage {
         var lines = [
             "Lokal prognose- og glukoseeksport",
             "Eksporttid (UTC): \(formatter.string(from: exportedAt))",
-            "Prognosernes afledte måleperiode (UTC, inklusive ±150 sekunder, højst eksporttid): \(span(interval))",
+            "Samlet måleperiode for prognoser og alarmobservationer (UTC, højst eksporttid): \(span(interval))",
             "Gyldige prognose-/visningsposter: \(forecastRecords)",
             "Utilgængelige prognoseposter uden måleperiode: \(unavailableRecords)",
             "Prognoseposter uden matchende kilde-/sensoridentitet: \(unidentifiedForecastRecords)",
             "Oversprungne ulæselige prognoseposter: \(corruptForecastRecords)",
+            "Aktuelle alarmobservationer i måleperioden: \(alertOpportunities)",
+            "Oversprungne ulæselige alarmobservationer: \(corruptAlertRecords)",
             "Eksporterede glukoserækker: \(exportedRows)",
             "Udeladt: ugyldige glukoserækker: \(invalidRows)",
             "Udeladt: manglende sensor-ID: \(unidentifiedRows)",
@@ -438,8 +455,15 @@ final class GlucoseForecastLog: @unchecked Sendable {
     private let worker = DispatchQueue(label: "glucose.forecast.log", qos: .utility)
     private let clock: () -> Date
     private let diagnostic: (GlucoseForecastLogFailure) -> Void
+    // These codecs and their date formatters are used exclusively by the journal worker.
+    private lazy var journalEncoder = GlucoseForecastLogSnapshot.encoder()
+    private lazy var journalDecoder = GlucoseForecastLogSnapshot.decoder()
     private var indexes = [String: Set<String>]()
     private var indexOrder = [String]()
+    // Access only on worker. A restart simply leaves the residual trial without a
+    // prior until two actual readings follow a newly archived prospective curve.
+    private var priorAlertCurves = [ForecastAlertObservation.Prior]()
+    private let alertBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
     private var lastCleanupDay: String?
     private var lastDiagnostic: GlucoseForecastLogFailure?
 
@@ -455,6 +479,60 @@ final class GlucoseForecastLog: @unchecked Sendable {
         worker.async { [self] in
             do { try append(snapshot); lastDiagnostic = nil }
             catch { indexes.removeAll(); indexOrder.removeAll(); report(error as? GlucoseForecastLogFailure ?? .io) }
+        }
+    }
+
+    /// Optional research writes never run on the sensor, alarm or notification callback queue.
+    func observeAlert(readingID: String, sensorID: String?, reference: Date, currentMgdl: Double,
+                      at: Date, highLimitMgdl: Double?, outcome: GlucoseForecastSafetyOutcome?,
+                      sharedSkipReason: String? = nil) {
+        worker.async { [self] in
+            var record = ForecastAlertObservation(recordType: .alertObservation, appBuild: alertBuild,
+                readingID: readingID, sensorID: sensorID, reference: reference, decisionAt: at, at: at)
+            record.currentMgdl = currentMgdl.isFinite ? currentMgdl : nil
+            record.highLimitMgdl = highLimitMgdl.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            if let sharedSkipReason {
+                record.reason = sharedSkipReason
+                _ = appendAlert(record)
+                return
+            }
+            priorAlertCurves.removeAll { at.timeIntervalSince($0.decidedAt) > 1800 }
+            let prior = record.evaluate(outcome: outcome, prior: priorAlertCurves)
+            if appendAlert(record), let prior {
+                priorAlertCurves.append(prior)
+                if priorAlertCurves.count > 40 { priorAlertCurves.removeFirst(priorAlertCurves.count - 40) }
+            }
+        }
+    }
+
+    func alertStage(readingID: String, sensorID: String?, reference: Date, direction: ForecastAlertDirection,
+                    stage: ForecastAlertStage, reason: String? = nil, decisionAt: Date, at: Date = .now) {
+        worker.async { [self] in
+            var record = ForecastAlertObservation(recordType: .alertStage, appBuild: alertBuild, readingID: readingID,
+                sensorID: sensorID, reference: reference, decisionAt: decisionAt, at: at)
+            record.direction = direction
+            record.stage = stage
+            record.reason = reason
+            _ = appendAlert(record)
+        }
+    }
+
+    private func appendAlert(_ record: ForecastAlertObservation) -> Bool {
+        guard record.reference.timeIntervalSince1970.isFinite, record.at.timeIntervalSince1970.isFinite,
+              record.decisionAt.timeIntervalSince1970.isFinite else { return false }
+        do {
+            // Partition by actual opportunity, including after midnight and delayed backfill.
+            let name = Self.day(record.decisionAt) + ".alerts.jsonl"
+            if indexes[name] == nil { try prepare() }
+            guard record.decisionAt >= earliestDay(clock()) else { return false }
+            let decoder = journalDecoder
+            return try appendRecord(record, key: record.deduplicationKey, name: name, durable: false) {
+                try decoder.decode(ForecastAlertObservation.self, from: $0).deduplicationKey
+            }
+        } catch {
+            indexes.removeAll(); indexOrder.removeAll()
+            report(error as? GlucoseForecastLogFailure ?? .io)
+            return false
         }
     }
 
@@ -582,6 +660,9 @@ final class GlucoseForecastLog: @unchecked Sendable {
         try export(to: staging.appendingPathComponent("forecast.csv"),
             snapshotExported: { coverage.include($0, through: exportedAt) },
             corruptRecord: { coverage.corruptForecastRecords += 1 })
+        let alertName = "alert-observations.jsonl"
+        let hasAlerts = try exportAlerts(to: staging.appendingPathComponent(alertName),
+                                         coverage: &coverage, cutoff: exportedAt)
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
@@ -592,9 +673,37 @@ final class GlucoseForecastLog: @unchecked Sendable {
         try protect(report, backedUp: false)
         try FileManager.default.moveItem(at: staging, to: destination)
         completed = true
-        return ForecastEvaluationExport(urls: ["forecast.csv", "actual-glucose.csv", "coverage.txt"].map {
+        let names = ["forecast.csv", "actual-glucose.csv", "coverage.txt"] + (hasAlerts ? [alertName] : [])
+        return ForecastEvaluationExport(urls: names.map {
             destination.appendingPathComponent($0)
         }, coverageSummary: coverage.summary())
+    }
+
+    private func exportAlerts(to destination: URL, coverage: inout ForecastEvaluationCoverage,
+                              cutoff: Date) throws -> Bool {
+        let files = try dailyFiles(alertFiles: true)
+        guard !files.isEmpty else { return false }
+        guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+            throw GlucoseForecastLogFailure.io
+        }
+        try protect(destination, backedUp: false)
+        let handle = try FileHandle(forWritingTo: destination)
+        defer { try? handle.close() }
+        let decoder = GlucoseForecastLogSnapshot.decoder()
+        for file in files {
+            var corrupt = 0
+            try readLines(file, corruptRecord: { corrupt += 1 }) { line in
+                guard let row = try? decoder.decode(ForecastAlertObservation.self, from: line) else {
+                    corrupt += 1; return
+                }
+                guard row.at <= cutoff else { return }
+                coverage.includeAlert(row, through: cutoff)
+                try handle.write(contentsOf: line)
+                try handle.write(contentsOf: Data([10]))
+            }
+            coverage.corruptAlertRecords += corrupt
+        }
+        return true
     }
 
     private func exportActualGlucose(parent: NSManagedObjectContext, to destination: URL,
@@ -689,7 +798,8 @@ final class GlucoseForecastLog: @unchecked Sendable {
 
     private static func day(_ date: Date) -> String { String(GlucoseForecastLogSnapshot.isoDate(date).prefix(10)) }
     private static func dayDate(_ name: String) -> Date? {
-        guard name.count == 16, name.hasSuffix(".jsonl") else { return nil }
+        guard (name.count == 16 && name.hasSuffix(".jsonl")) ||
+                (name.count == 23 && name.hasSuffix(".alerts.jsonl")) else { return nil }
         return GlucoseForecastLogSnapshot.parseDate(String(name.prefix(10)) + "T00:00:00.000Z")
     }
     private func earliestDay(_ date: Date) -> Date {
@@ -702,7 +812,7 @@ final class GlucoseForecastLog: @unchecked Sendable {
         try protect(directory, backedUp: true)
         let now = clock(); let today = Self.day(now)
         if lastCleanupDay != today {
-            for file in try dailyFiles() {
+            for file in try dailyFiles(alertFiles: nil) {
                 if let day = Self.dayDate(file.lastPathComponent), day < earliestDay(now) {
                     try FileManager.default.removeItem(at: file)
                     indexes.removeValue(forKey: file.lastPathComponent)
@@ -713,11 +823,13 @@ final class GlucoseForecastLog: @unchecked Sendable {
         }
     }
 
-    private func dailyFiles() throws -> [URL] {
+    private func dailyFiles(alertFiles: Bool? = false) throws -> [URL] {
         try FileManager.default.contentsOfDirectory(at: directory,
             includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             .filter { file in
-                guard Self.dayDate(file.lastPathComponent) != nil else { return false }
+                guard Self.dayDate(file.lastPathComponent) != nil,
+                      alertFiles.map({ file.lastPathComponent.hasSuffix(".alerts.jsonl") == $0 }) ?? true
+                else { return false }
                 let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                 return values.isRegularFile == true && values.isSymbolicLink != true
             }.sorted { $0.lastPathComponent < $1.lastPathComponent }
@@ -743,21 +855,30 @@ final class GlucoseForecastLog: @unchecked Sendable {
         let partitionDate = snapshot.recordType != .unavailable ? snapshot.referenceDate ?? snapshot.computedAt : snapshot.computedAt
         guard partitionDate >= earliestDay(clock()) else { return }
         let name = Self.day(partitionDate) + ".jsonl"
+        let decoder = journalDecoder
+        _ = try appendRecord(snapshot, key: snapshot.deduplicationKey, name: name, durable: true) {
+            try decoder.decode(GlucoseForecastLogSnapshot.self, from: $0).deduplicationKey
+        }
+    }
+
+    private func appendRecord<T: Encodable>(_ record: T, key: String, name: String, durable: Bool,
+                                            existingKey: (Data) throws -> String) throws -> Bool {
         let url = directory.appendingPathComponent(name)
+        let opening = indexes[name] == nil
         if indexes[name] == nil {
             var keys = Set<String>()
             if FileManager.default.fileExists(atPath: url.path) {
                 try recoverTail(url)
                 try readLines(url) { [self] line in
-                    do { keys.insert(try GlucoseForecastLogSnapshot.decoder().decode(GlucoseForecastLogSnapshot.self, from: line).deduplicationKey) }
+                    do { keys.insert(try existingKey(line)) }
                     catch { report(.corruptRecord) }
                 }
             }
             indexes[name] = keys; indexOrder.append(name)
-            if indexOrder.count > 2 { indexes.removeValue(forKey: indexOrder.removeFirst()) }
+            if indexOrder.count > 4 { indexes.removeValue(forKey: indexOrder.removeFirst()) }
         }
-        guard indexes[name]?.contains(snapshot.deduplicationKey) != true else { return }
-        var line = try GlucoseForecastLogSnapshot.encoder().encode(snapshot)
+        guard indexes[name]?.contains(key) != true else { return false }
+        var line = try journalEncoder.encode(record)
         // xDrip has a generic Data.append(integer) overload; an untyped 10 writes
         // all eight bytes of Int. Append exactly one JSON Lines delimiter.
         line.append(contentsOf: [UInt8(10)])
@@ -765,13 +886,17 @@ final class GlucoseForecastLog: @unchecked Sendable {
         if !FileManager.default.fileExists(atPath: url.path) {
             guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw GlucoseForecastLogFailure.io }
         }
-        try protect(url, backedUp: true)
-        // Recover an interrupted previous write even within the same process after an IO error.
-        try recoverTail(url)
+        if opening || durable { try protect(url, backedUp: true) }
+        // Opening an index repairs its tail, including after a write failure.
+        if durable { try recoverTail(url) }
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
-        try handle.seekToEnd(); try handle.write(contentsOf: line); try handle.synchronize()
-        indexes[name]?.insert(snapshot.deduplicationKey)
+        try handle.seekToEnd(); try handle.write(contentsOf: line)
+        // Research samples tolerate loss of the last incomplete line on power failure.
+        // Do not demand a synchronous disk flush for every CGM opportunity or callback.
+        if durable { try handle.synchronize() }
+        indexes[name]?.insert(key)
+        return true
     }
 
     /// Only the unfinished tail can be truncated. All newline-terminated records remain

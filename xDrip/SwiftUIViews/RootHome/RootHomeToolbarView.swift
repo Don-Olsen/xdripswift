@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import UserNotifications
 
 /// Home toolbar with commands supplied by the tab and application coordinator.
 struct RootHomeToolbarView: View {
@@ -22,6 +23,7 @@ struct RootHomeToolbarView: View {
         static let verticalPadding: CGFloat = 3
     }
 
+    @State private var deliveryTestFailed = false
     @State private var originalGlucosePeekIsActive = false
     @State private var shouldIgnoreNextPostProcessingTap = false
 
@@ -29,6 +31,15 @@ struct RootHomeToolbarView: View {
         HStack(spacing: 0) {
             toolbarButton(systemImage: state.controls.snoozeSystemImage, label: Texts_HomeView.snoozeButton, action: actions.showSnooze)
                 .contextMenu {
+                    Button("Test prognosevarsel om 15 sek.") {
+                        Task {
+                            do {
+                                try await UNUserNotificationCenter.current().add(ForecastAlertDeliveryTest.request())
+                            } catch {
+                                deliveryTestFailed = true
+                            }
+                        }
+                    }
                     ForEach(Array(SensorHealthTestKind.allCases.enumerated()), id: \.offset) { _, testKind in
                         Button(testKind.testMenuTitle) {
                             actions.queueSensorHealthTest(testKind)
@@ -44,6 +55,9 @@ struct RootHomeToolbarView: View {
         .padding(.horizontal, Layout.horizontalPadding)
         .padding(.vertical, Layout.verticalPadding)
         .frame(maxWidth: .infinity)
+        .alert("Testbeskeden kunne ikke planlægges", isPresented: $deliveryTestFailed) {
+            Button("OK", role: .cancel) {}
+        }
     }
 
     private func sensorToolbarButton() -> some View {

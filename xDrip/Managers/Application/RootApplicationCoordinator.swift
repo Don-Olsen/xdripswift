@@ -236,6 +236,27 @@ struct InitialCalibrationRequestGate {
         let measuredAt: Date
         let sensorID: String?
         let finalValueMgdl: Double
+
+        init(_ reading: BgReading) {
+            id = reading.id
+            measuredAt = reading.timeStamp
+            sensorID = reading.sensor?.id
+            finalValueMgdl = reading.finalValue
+        }
+
+        func record(at date: Date, highLimit: Double?, outcome: GlucoseForecastSafetyOutcome?,
+                    sharedSkip: String? = nil) {
+            GlucoseForecastLog.shared.observeAlert(readingID: id, sensorID: sensorID, reference: measuredAt,
+                currentMgdl: finalValueMgdl, at: date, highLimitMgdl: highLimit, outcome: outcome,
+                sharedSkipReason: sharedSkip)
+        }
+
+        func observer(_ direction: ForecastAlertDirection, decisionAt: Date) -> AlertManager.ForecastStageObserver {
+            { stage, reason, date in
+                GlucoseForecastLog.shared.alertStage(readingID: id, sensorID: sensorID, reference: measuredAt,
+                    direction: direction, stage: stage, reason: reason, decisionAt: decisionAt, at: date)
+            }
+        }
     }
     private var lowSoonPendingReference: LowSoonReadingReference?
     private var lowSoonInFlightID: String?
@@ -1384,6 +1405,8 @@ struct InitialCalibrationRequestGate {
                             coreDataManager.saveChanges { saved in
                                 if saved { TransmitterReadSuccessEvidence.record(receipt) }
                             }
+                        } else {
+                            recordSkippedReadings([(LowSoonReadingReference(newReading), "invalidReading")])
                         }
                         if isHistoricalGapFill {
                             insertedHistoricalIDs.insert(newReading.id)
@@ -1454,6 +1477,11 @@ struct InitialCalibrationRequestGate {
                     // stored neighbours. These queues never update live cursors or trigger alarms.
                     self.nightscoutSyncManager?.storeHistoricalBgReadingsInNightscout(bgReadings: historical)
                     self.healthKitManager?.storeHistoricalBgReadingsInHealthKit(bgReadings: historical)
+                    let receivedAt = Date()
+                    for row in historical {
+                        LowSoonReadingReference(row).record(at: receivedAt, highLimit: nil, outcome: nil,
+                                                          sharedSkip: "historicalBackfill")
+                    }
                 }
                 rootHomeStateModel.invalidateCharts()
                 updateMiniChart()
@@ -1500,7 +1528,8 @@ struct InitialCalibrationRequestGate {
                 if !initialCalibrationIsRequired {
                     // check alerts, create notification, set app badge
                     checkAlertsCreateNotificationAndSetAppBadge()
-                    queueLowSoonForLatestReading()
+                    queueLowSoonForLatestReading(accepted: acceptedReadings.map(\.reading)
+                        .filter { !insertedHistoricalIDs.contains($0.id) })
                     rootHomeStateModel.invalidateCharts()
                     
                     // The full Home refresh includes pump/AID and mini-chart state.
@@ -1512,6 +1541,11 @@ struct InitialCalibrationRequestGate {
                     
                     // update data source info
                     updateDataSourceInfo()
+                } else {
+                    recordSkippedReadings(acceptedReadings.compactMap { row in
+                        insertedHistoricalIDs.contains(row.reading.id) ? nil :
+                            (LowSoonReadingReference(row.reading), "needsCalibration")
+                    })
                 }
                 
                 // Always run the normal latest-reading Nightscout upload path.
@@ -2446,13 +2480,46 @@ struct InitialCalibrationRequestGate {
 
     /// The prospective warning waits for the final post-processed CGM value and a durable parent
     /// store save. The existing measured-value alarms above remain synchronous and unchanged.
-    private func queueLowSoonForLatestReading() {
-        guard let reading = currentLowSoonReference() else { return }
-        if lowSoonPendingReference != reading {
-            lowSoonPendingReference = reading
-            lowSoonCompletedID = nil
+    private func queueLowSoonForLatestReading(accepted: [BgReading]) {
+        let reading = currentLowSoonReference()
+        if let reading {
+            if lowSoonPendingReference != reading {
+                lowSoonPendingReference = reading
+                lowSoonCompletedID = nil
+            }
+            requestLowSoonRetry()
         }
-        requestLowSoonRetry()
+        let now = Date()
+        let skipped: [(LowSoonReadingReference, String)] = accepted.compactMap { row in
+            guard row.id != reading?.id else { return nil }
+            let reason: String
+            if row.isSuppressedByFiveMinuteCadence { reason = "suppressedByCadence" }
+            else if !row.isValidForDownstream { reason = "invalidReading" }
+            else if row.timeStamp > now { reason = "futureReading" }
+            else if now.timeIntervalSince(row.timeStamp) > 330 { reason = "staleReading" }
+            else { reason = "supersededReading" }
+            return (LowSoonReadingReference(row), reason)
+        }
+        recordSkippedReadings(skipped)
+    }
+
+    /// The normal producer has already queued its persistent save. Inspect committed IDs
+    /// on the same writer queue without saving any unrelated changes for this study.
+    private func recordSkippedReadings(_ rows: [(LowSoonReadingReference, String)]) {
+        guard !rows.isEmpty, let writer = coreDataManager?.privateManagedObjectContext else { return }
+        let decisionAt = Date()
+        writer.perform {
+            let request = NSFetchRequest<NSDictionary>(entityName: "BgReading")
+            request.resultType = .dictionaryResultType
+            request.propertiesToFetch = ["id"]
+            request.includesPendingChanges = false
+            request.predicate = NSPredicate(format: "id IN %@", rows.map { $0.0.id })
+            guard let stored = try? writer.fetch(request) else { return }
+            let ids = Set(stored.compactMap { $0["id"] as? String })
+            for (row, reason) in rows where ids.contains(row.id) {
+                row.record(at: decisionAt, highLimit: nil, outcome: nil, sharedSkip: reason)
+            }
+        }
     }
 
     private func currentLowSoonReference() -> LowSoonReadingReference? {
@@ -2464,9 +2531,7 @@ struct InitialCalibrationRequestGate {
               latest.finalValue.isFinite, latest.finalValue > 0,
               Date().timeIntervalSince(latest.timeStamp) >= 0,
               Date().timeIntervalSince(latest.timeStamp) <= 330 else { return nil }
-        return LowSoonReadingReference(id: latest.id, measuredAt: latest.timeStamp,
-                                       sensorID: latest.sensor?.id,
-                                       finalValueMgdl: latest.finalValue)
+        return LowSoonReadingReference(latest)
     }
 
     /// Import and treatment commits are event-driven. If they were incomplete at the first
@@ -2525,6 +2590,7 @@ struct InitialCalibrationRequestGate {
                       stillPending == pending,
                       let latest = self.currentLowSoonReference(), latest == pending
                 else {
+                    pending.record(at: .now, highLimit: nil, outcome: nil, sharedSkip: "referenceNoLongerCurrent")
                     // A same-ID reading may have been reprocessed or recalibrated while the
                     // worker ran. Never use its older forecast; evaluate the new finalValue.
                     if self.currentLowSoonReference() != nil || retry {
@@ -2533,20 +2599,39 @@ struct InitialCalibrationRequestGate {
                     return
                 }
                 MealQuietManager.shared.acceptSafetyOutcome(outcome, token: mealQuietToken, at: .now)
+                let decisionAt = Date()
                 self.alertManager?.checkLowSoon(outcome,
                     expectedReferenceDate: pending.measuredAt, expectedSensorID: pending.sensorID,
-                    expectedGlucoseMgdl: pending.finalValueMgdl)
-                // A stale optional high assessment only skips this advisory. It never
-                // returns early, changes completion or suppresses the existing low warning.
-                if includeHigh, HighSoonAdvisoryPolicy.isEnabled(),
-                   let context = outcome.highAdvisory,
-                   adapter.highAdvisoryInputsAreCurrent(context, at: .now) {
-                    self.alertManager?.checkHighSoon(outcome,
-                        expectedReferenceDate: pending.measuredAt, expectedSensorID: pending.sensorID,
-                        expectedGlucoseMgdl: pending.finalValueMgdl)
-                } else {
+                    expectedGlucoseMgdl: pending.finalValueMgdl, at: decisionAt,
+                    observe: pending.observer(.low, decisionAt: decisionAt))
+                // Leave the active low path first. Both clocks are real: the reading is
+                // actionable at decisionAt, while a later callback records its own arrival.
+                let highAt = Date()
+                let highStage = pending.observer(.high, decisionAt: decisionAt)
+                var highLimit: Double?
+                @MainActor func evaluateHigh() -> String? {
+                    guard let manager = self.alertManager else { return "alarmManagerUnavailable" }
+                    guard includeHigh, HighSoonAdvisoryPolicy.isEnabled() else { return "disabled" }
+                    guard let context = outcome.highAdvisory else {
+                        return outcome.inputUnavailableReason ?? outcome.result.reason?.rawValue ?? "missingAdvisoryContext"
+                    }
+                    var inputReason = "staleAdvisoryContext"
+                    guard adapter.highAdvisoryInputsAreCurrent(context, at: highAt, onSkip: { inputReason = $0 })
+                    else { return inputReason }
+                    manager.checkHighSoon(outcome, expectedReferenceDate: pending.measuredAt,
+                        expectedSensorID: pending.sensorID, expectedGlucoseMgdl: pending.finalValueMgdl, at: highAt,
+                        observedLimit: { highLimit = $0 }, observe: highStage)
+                    return nil
+                }
+                if let reason = evaluateHigh() {
+                    highStage(.skipped, reason, highAt)
                     self.alertManager?.withdrawHighSoonAdvice()
                 }
+                if self.alertManager == nil {
+                    pending.observer(.low, decisionAt: decisionAt)(.skipped, "alarmManagerUnavailable", decisionAt)
+                }
+                let limit = highLimit ?? self.alertManager?.storedHighLimit(at: highAt)
+                pending.record(at: decisionAt, highLimit: limit, outcome: outcome)
                 let matchesRequestedReading = outcome.result.referenceDate == pending.measuredAt &&
                     outcome.result.referenceSensorID == pending.sensorID
                 if outcome.result.reason != .dataUnavailable &&
@@ -3575,6 +3660,10 @@ extension RootApplicationCoordinator: @preconcurrency CGMTransmitterDelegate {
 extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDelegate {
     // called when notification created while app is in foreground
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        if notification.request.identifier == ForecastAlertDeliveryTest.identifier {
+            completionHandler([.banner, .list, .sound])
+            return
+        }
         if notification.request.identifier == HighSoonAdvisoryPolicy.notificationIdentifier {
             guard AlertManager.isCurrentHighSoonNotification(notification.request.content) else {
                 completionHandler([])
@@ -3703,6 +3792,10 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
 
     // called when user clicks a notification
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        if response.notification.request.identifier == ForecastAlertDeliveryTest.identifier {
+            completionHandler()
+            return
+        }
         if PenCartridgeMonitor.shared.handleResponse(request: response.notification.request,
             action: response.actionIdentifier, completion: completionHandler) { return }
         if handleHighNotificationSnooze(notificationIdentifier: response.notification.request.identifier,
@@ -3973,7 +4066,7 @@ extension RootApplicationCoordinator: @preconcurrency FollowerDelegate {
                 
                 // check alerts, create notification, set app badge
                 checkAlertsCreateNotificationAndSetAppBadge()
-                queueLowSoonForLatestReading()
+                queueLowSoonForLatestReading(accepted: acceptedReadings.map(\.reading))
                 
                 healthKitManager?.storeBgReadings()
                 

@@ -22,7 +22,7 @@ struct GlucoseForecastLogExportView: View {
             } else {
                 ProgressView(GlucoseForecastTexts.text("forecast.exportPreparing", fallback: "Preparing CSV…"))
             }
-            Text("Filerne indeholder helbredsdata og bliver på denne iPhone, indtil du vælger at dele dem. Prognoser gemmes, når Home beregner dem, ikke løbende hele døgnet.")
+            Text("Filerne indeholder helbredsdata og bliver på denne iPhone, indtil du vælger at dele dem. Home gemmer viste prognoser. Alarmobservationer gemmes også ved nye målinger, når telefonen kan vurdere dem.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
