@@ -462,6 +462,7 @@ struct PenDoseCalculatorScreen: View {
     @State private var cartridgeAllocation: PenCartridgeAllocationRequest?
     @State private var showsLogConfirmation = false
     @State private var showsReminderWarning = false
+    @State private var showsFavoriteMeals = false
     @State private var didSetInitialFocus = false
     @FocusState private var focusedField: InputField?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -548,6 +549,10 @@ struct PenDoseCalculatorScreen: View {
                     Spacer()
                     Button("Færdig") { focusedField = nil }
                 }
+            }
+            .sheet(isPresented: $showsFavoriteMeals) {
+                PenFavoriteMealPicker(draftGrams: viewModel.carbohydratesText, draftKind: viewModel.mealKind,
+                                      select: viewModel.useFavoriteMeal)
             }
             .sheet(item: $information) { snapshot in
                 PenDoseInformationView(snapshot: snapshot)
@@ -818,17 +823,29 @@ struct PenDoseCalculatorScreen: View {
         card {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Insulin · enheder (E)").font(.headline)
+                    insulinHeading
                     Spacer()
                     recommendation
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Insulin · enheder (E)").font(.headline)
+                    insulinHeading
                     recommendation
                 }
             }
+            if viewModel.showsCombinedInsulinSuggestion, viewModel.isReviewCurrent,
+               viewModel.suggestedUnits != nil, let details = viewModel.calculationDetails {
+                let newCarbs = Text("Nye kulhydrater: \(PenDoseDisplayFormatter.carbs(details.newCarbsGrams)) g")
+                let previousCarbs = Text("Anslået aktive fra tidligere mad: \(PenDoseDisplayFormatter.number(details.cobGrams, maxDecimals: 1)) g")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) { newCarbs; Text("·"); previousCarbs }
+                    VStack(alignment: .leading, spacing: 2) { newCarbs; previousCarbs }
+                }
+                .font(.footnote).foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("calculator.combinedCarbohydrates")
+            }
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                TextField("0,0", text: $viewModel.insulinToLogText)
+                TextField(viewModel.showsCombinedInsulinSuggestion ? "—" : "0,0", text: $viewModel.insulinToLogText)
                     .keyboardType(.decimalPad).font(.largeTitle.weight(.semibold))
                     .monospacedDigit().focused($focusedField, equals: .insulin)
                     .accessibilityLabel("Insulin, enheder")
@@ -874,9 +891,17 @@ struct PenDoseCalculatorScreen: View {
         }
     }
 
+    private var insulinHeading: some View {
+        Text(viewModel.showsCombinedInsulinSuggestion
+             ? "Samlet insulinforslag inkl. tidligere mad" : "Insulin · enheder (E)")
+            .font(.headline)
+    }
+
     private var recommendation: some View {
         HStack(spacing: 6) {
-            Text("Anbefalet").font(.subheadline).foregroundStyle(.secondary)
+            if !viewModel.showsCombinedInsulinSuggestion {
+                Text("Anbefalet").font(.subheadline).foregroundStyle(.secondary)
+            }
             Button {
                 viewModel.copySuggestion()
                 focusedField = .insulin
@@ -1057,16 +1082,21 @@ struct PenDoseCalculatorScreen: View {
     private func input(_ title: String, unit: String, text: Binding<String>, field: InputField,
                        accessibilityTitle: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            if field == .carbohydrates, let meal = viewModel.yesterdayMeal {
+            if field == .carbohydrates {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(title).font(.headline)
-                        Spacer(minLength: 8)
-                        yesterdayMealButton(meal)
+                        Spacer(minLength: 0)
+                        if let meal = viewModel.yesterdayMeal { yesterdayMealButton(meal) }
+                        favoriteMealsButton
                     }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(title).font(.headline)
-                        yesterdayMealButton(meal)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(title).font(.headline)
+                            Spacer(minLength: 0)
+                            favoriteMealsButton
+                        }
+                        if let meal = viewModel.yesterdayMeal { yesterdayMealButton(meal) }
                     }
                 }
             } else {
@@ -1082,6 +1112,18 @@ struct PenDoseCalculatorScreen: View {
                 Text(unit).font(.title3).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var favoriteMealsButton: some View {
+        Button {
+            focusedField = nil
+            showsFavoriteMeals = true
+        } label: {
+            Image(systemName: "star").frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Favoritmåltider")
+        .accessibilityIdentifier("calculator.favoriteMeals")
     }
 
     private func yesterdayMealButton(_ meal: YesterdayMealShortcut) -> some View {

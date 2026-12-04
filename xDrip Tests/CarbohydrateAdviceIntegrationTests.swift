@@ -93,6 +93,236 @@ import SwiftUI
         }
     }
 
+    private func logPizza(in fixture: Fixture, at date: Date, operation: PenDoseLogOperation) throws {
+        _ = try PenDoseTreatmentLogger.log(coreDataManager: fixture.core, insulinUnits: 4,
+            carbohydrateGrams: 60, mealKind: .slow, plannedDate: nil, operation: operation, now: date,
+            journal: fixture.saveJournal, penSettings: fixture.profile.settings,
+            pizzaSettings: .init(isEnabled: true, percentageNow: 70, reminderMinutes: 90),
+            metadataStore: fixture.metadata, considerMealQuiet: { _, _, _, _, _ in }).get()
+    }
+
+    /// The production snapshot requires the real clock. Replay each phase ending at the
+    /// simulator's present, preserving the intervals and the snack actually saved at 18:45.
+    func testPizzaSnackDraftAndFreshReminderWithAndWithoutLoggedInsulin() async throws {
+        let defaults = UserDefaults.standard
+        let keys = ["isMaster", "localInsulinPeak", "localCarbDuration"]
+        let previous = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, previous) {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+        defaults.isMaster = true
+        defaults.set(75.0, forKey: "localInsulinPeak")
+        defaults.set(240.0, forKey: "localCarbDuration")
+        var profile = PenDoseProfile(settings: .init(carbohydrateRatios: [.init(startMinute: 0, value: 10)],
+            targetsMmol: [.init(startMinute: 0, value: 6.8)], correctionMmolPerUnit: 2,
+            penStepUnits: 0.5, maximumSuggestionUnits: 25))
+        XCTAssertTrue(profile.confirm(at: Date().addingTimeInterval(-86400)))
+        var reminderSuggestions = [Double]()
+        for logInsulin in [false, true] {
+            let pizza = PenDoseLogOperation()
+            defer { PizzaSplitReminder.cancel(uuid: pizza.mealUUID) }
+            var snackGrams = 0.0, snackUnits = 0.0
+            var snack = PenDoseLogOperation()
+            for phase in [45, 90] {
+                let anchor = Date().addingTimeInterval(-2)
+                let fixture = try Fixture()
+                defer { fixture.cleanup() }
+                let factor = PenBolusCalculator.mgdlPerMmol
+                fixture.forecastDefaults.glucoseForecastManualSensitivityMgdlPerUnit = 2 * factor
+                fixture.forecastDefaults.glucoseForecastManualCarbRatioGramsPerUnit = 10
+                let mealAt = anchor.addingTimeInterval(-Double(phase) * 60)
+                let due = mealAt.addingTimeInterval(90 * 60)
+                try logPizza(in: fixture, at: mealAt, operation: pizza)
+                let saved = try XCTUnwrap(try fixture.metadata.metadata(for: pizza.mealUUID))
+                XCTAssertEqual(saved.pizzaReminderAt, due)
+                if phase == 90 {
+                    _ = try PenDoseTreatmentLogger.log(coreDataManager: fixture.core, insulinUnits: snackUnits,
+                        carbohydrateGrams: snackGrams, mealKind: .normal, plannedDate: nil, operation: snack,
+                        now: mealAt.addingTimeInterval(45 * 60), journal: fixture.saveJournal,
+                        penSettings: profile.settings, metadataStore: fixture.metadata,
+                        considerMealQuiet: { _, _, _, _, _ in }).get()
+                }
+                let sensor = Sensor(startDate: mealAt.addingTimeInterval(-7200),
+                    nsManagedObjectContext: fixture.core.mainManagedObjectContext)
+                for minute in stride(from: -60, through: phase, by: 5) {
+                    let mmol = 6.8 + Double(max(0, min(minute, 45))) * 0.02 + Double(max(0, minute - 45)) * 0.01
+                    let reading = BgReading(timeStamp: mealAt.addingTimeInterval(Double(minute) * 60),
+                        sensor: sensor, calibration: nil, rawData: mmol * factor, deviceName: "Synthetic",
+                        nsManagedObjectContext: fixture.core.mainManagedObjectContext)
+                    reading.calculatedValue = mmol * factor
+                }
+                XCTAssertTrue(fixture.core.saveChangesSynchronously())
+                let manager = TherapyMetricsManager()
+                manager.configure(coreDataManager: fixture.core, externalStatus: { nil })
+                var reminderUUID: String?
+                if phase == 90 {
+                    let request = try XCTUnwrap(PizzaSplitReminder.request(uuid: pizza.mealUUID, at: due, now: mealAt))
+                    let uuid = try XCTUnwrap(PizzaSplitReminder.tappedUUID(from: request))
+                    guard case .pizza(let destination) = MealPlanReminderCoordinator.openDestination(
+                        coreDataManager: fixture.core, uuid: uuid, pizza: true) else {
+                        return XCTFail("The confirmed pizza must open its calculator")
+                    }
+                    reminderUUID = destination
+                }
+                @MainActor func newCalculator() -> PenDoseCalculatorViewModel {
+                    PenDoseCalculatorViewModel(coreDataManager: fixture.core,
+                        reminderMealUUID: reminderUUID, logJournal: fixture.saveJournal, metadataStore: fixture.metadata,
+                        profileProvider: { profile }, sourceReadyOverride: { true },
+                        snapshotProvider: { _, _ in await manager.penDoseSnapshot(at: anchor) },
+                        automaticallyFillMealDose: true, forecastDefaults: fixture.forecastDefaults)
+                }
+                let calculator = newCalculator()
+                calculator.start()
+                defer { calculator.stop() }
+                if phase == 45 {
+                    await calculator.calculate()
+                    XCTAssertTrue(calculator.showsCombinedInsulinSuggestion)
+                    XCTAssertEqual(calculator.suggestedUnits, 2)
+                    XCTAssertEqual(calculator.insulinToLogText, "")
+                    if logInsulin {
+                        XCTAssertTrue(calculator.useFavoriteMeal(.init(name: "Snack", grams: 20, kind: .normal)))
+                        XCTAssertEqual(calculator.carbohydratesText, "20")
+                    }
+                    calculator.carbohydratesText = "15"
+                    await calculator.calculate()
+                    let details = try XCTUnwrap(calculator.calculationDetails)
+                    XCTAssertEqual(details.newCarbsGrams, 15)
+                    XCTAssertEqual(details.cobGrams, try XCTUnwrap(details.calculation.cobEvidence).usedGrams)
+                    XCTAssertLessThan(details.cobGrams, details.curveCOBGrams)
+                    XCTAssertEqual(calculator.suggestedUnits, 3.5)
+                    XCTAssertEqual(calculator.insulinToLogText, "")
+                    XCTAssertEqual(fixture.treatments.count, 2)
+                    XCTAssertEqual(try fixture.metadata.allMetadata().count, 1)
+                    if logInsulin {
+                        let preview = newCalculator()
+                        preview.carbohydratesText = "15"
+                        try await attachCombinedSuggestion(preview, core: fixture.core)
+                        calculator.copySuggestion()
+                        XCTAssertEqual(calculator.insulinToLogText, PenDoseDisplayFormatter.insulinInput(3.5))
+                    }
+                    _ = calculator.requestLog()
+                    let draft = try XCTUnwrap(calculator.confirmationDraft)
+                    snack = draft.operation
+                    let committed = await calculator.confirmLog()
+                    XCTAssertTrue(committed)
+                    let carbs = fixture.treatments.filter { $0.localTreatmentUUID == snack.mealUUID }
+                    let insulin = fixture.treatments.filter { $0.localTreatmentUUID == snack.bolusUUID }
+                    XCTAssertEqual(carbs.map(\.value), [15])
+                    XCTAssertEqual(insulin.map(\.value), logInsulin ? [3.5] : [])
+                    XCTAssertEqual(fixture.treatments.count, logInsulin ? 4 : 3)
+                    snackGrams = try XCTUnwrap(carbs.first).value
+                    snackUnits = insulin.first?.value ?? 0
+                } else {
+                    calculator.carbohydratesText = "15" // Even a stale draft cannot become new food on a reminder.
+                    await calculator.calculate()
+                    let details = try XCTUnwrap(calculator.calculationDetails)
+                    XCTAssertEqual(details.newCarbsGrams, 0)
+                    XCTAssertEqual(try XCTUnwrap(details.glucoseMgdl) / factor, 8.15, accuracy: 0.001)
+                    let expectedIOB = TherapyCalculations.insulinRemaining(units: 4, minutes: 90, duration: 600, peak: 75)
+                        + TherapyCalculations.insulinRemaining(units: snackUnits, minutes: 45, duration: 600, peak: 75)
+                    XCTAssertEqual(details.iobUnits, expectedIOB, accuracy: 0.00001)
+                    let expectedCOB = TherapyCalculations.carbsRemaining(grams: 60, minutes: 90, duration: 300)
+                        + TherapyCalculations.carbsRemaining(grams: snackGrams, minutes: 45, duration: 240)
+                    XCTAssertEqual(details.curveCOBGrams, expectedCOB, accuracy: 0.00001)
+                    XCTAssertEqual(calculator.insulinToLogText, "")
+                    XCTAssertEqual(fixture.treatments.count, logInsulin ? 4 : 3)
+                    reminderSuggestions.append(try XCTUnwrap(calculator.suggestedUnits))
+                }
+            }
+        }
+        XCTAssertEqual(reminderSuggestions.count, 2)
+        XCTAssertLessThan(try XCTUnwrap(reminderSuggestions.last), try XCTUnwrap(reminderSuggestions.first))
+    }
+
+    func testPendingPizzaChecksPersistedMealAndEndOfInterval() throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let date = Date().addingTimeInterval(-45 * 60)
+        let due = date.addingTimeInterval(90 * 60)
+        let operation = PenDoseLogOperation()
+        defer { PizzaSplitReminder.cancel(uuid: operation.mealUUID) }
+        try logPizza(in: fixture, at: date, operation: operation)
+        // Simulate reopening the app with a fresh metadata-store instance.
+        let store = MealPlanMetadataStore(directory: fixture.directory.appendingPathComponent("metadata"))
+        @MainActor func pending(_ now: Date) throws -> Bool {
+            try MealPlanReminderCoordinator.pendingPizzaUntil(coreDataManager: fixture.core, store: store, now: now) != nil
+        }
+        XCTAssertTrue(try pending(due.addingTimeInterval(-1)))
+        XCTAssertFalse(try pending(due))
+        let meal = try XCTUnwrap(fixture.treatments.first { $0.localTreatmentUUID == operation.mealUUID })
+        meal.mealKindRaw = TreatmentMealKind.normal.rawValue
+        XCTAssertTrue(fixture.core.saveChangesSynchronously())
+        XCTAssertFalse(try pending(Date()))
+        meal.mealKindRaw = TreatmentMealKind.slow.rawValue
+        meal.plannedMealStateRaw = TreatmentMealState.cancelled.rawValue
+        XCTAssertTrue(fixture.core.saveChangesSynchronously())
+        XCTAssertFalse(try pending(Date()))
+        meal.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+        meal.treatmentdeleted = true
+        XCTAssertTrue(fixture.core.saveChangesSynchronously())
+        XCTAssertFalse(try pending(Date()))
+    }
+
+    func testUnreadablePizzaMetadataKeepsInsulinEditableAndEmpty() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let directory = fixture.directory.appendingPathComponent("corrupt-meta")
+        let store = MealPlanMetadataStore(directory: directory)
+        let plans = directory.appendingPathComponent("PenDose/MealPlans")
+        try FileManager.default.createDirectory(at: plans, withIntermediateDirectories: true)
+        try Data([0xff]).write(to: plans.appendingPathComponent(UUID().uuidString + ".json"))
+        XCTAssertThrowsError(try MealPlanReminderCoordinator.pendingPizzaUntil(
+            coreDataManager: fixture.core, store: store, now: Date()))
+        let calculator = PenDoseCalculatorViewModel(coreDataManager: fixture.core, logJournal: fixture.saveJournal,
+            metadataStore: store, profileProvider: { fixture.profile }, sourceReadyOverride: { true },
+            snapshotProvider: { date, _ in Fixture.snapshot(at: date, glucose: 180) },
+            automaticallyFillMealDose: true, forecastDefaults: fixture.forecastDefaults)
+        calculator.start(); defer { calculator.stop() }
+        calculator.carbohydratesText = "15"
+        await calculator.calculate()
+        XCTAssertNotNil(calculator.suggestedUnits)
+        XCTAssertFalse(calculator.showsCombinedInsulinSuggestion)
+        XCTAssertEqual(calculator.insulinToLogText, "")
+        calculator.insulinToLogText = "1"
+        await calculator.calculate()
+        XCTAssertEqual(calculator.insulinToLogText, "1")
+        XCTAssertTrue(fixture.treatments.isEmpty)
+    }
+
+    func testOpenSnackNeverAutoFillsOnRefreshExpiryOrManualEdit() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let operation = PenDoseLogOperation()
+        defer { PizzaSplitReminder.cancel(uuid: operation.mealUUID) }
+        try logPizza(in: fixture, at: Date().addingTimeInterval(-45 * 60), operation: operation)
+        let safeSnapshot = { (date: Date, _: Bool) in Fixture.snapshot(at: date, glucose: 216) }
+        let calculator = fixture.calculator(enabled: false, provider: safeSnapshot)
+        calculator.start(); defer { calculator.stop() }
+        calculator.carbohydratesText = "15"
+        await calculator.calculate()
+        XCTAssertTrue(calculator.showsCombinedInsulinSuggestion)
+        XCTAssertNotNil(calculator.suggestedUnits)
+        XCTAssertEqual(calculator.insulinToLogText, "")
+        let saved = try XCTUnwrap(try fixture.metadata.metadata(for: operation.mealUUID))
+        var expired = saved
+        expired.pizzaReminderAt = Date().addingTimeInterval(-1)
+        try fixture.metadata.replace(expired)
+        calculator.refreshClock(now: Date().addingTimeInterval(60))
+        calculator.scenarioReadingsDidChange()
+        await calculator.calculate()
+        XCTAssertEqual(calculator.insulinToLogText, "")
+        calculator.insulinToLogText = "1"
+        calculator.carbohydratesText = "16"
+        await calculator.calculate()
+        XCTAssertEqual(calculator.insulinToLogText, "1")
+        let reopened = fixture.calculator(enabled: false, provider: safeSnapshot)
+        reopened.start(); defer { reopened.stop() }
+        reopened.carbohydratesText = "16"
+        await reopened.calculate()
+        XCTAssertFalse(reopened.showsCombinedInsulinSuggestion)
+        let suggestion = try XCTUnwrap(reopened.suggestedUnits)
+        XCTAssertEqual(reopened.insulinToLogText, PenDoseDisplayFormatter.insulinInput(suggestion))
+    }
+
     /// Renders the real sheet using synthetic readings and the regular calculator input bindings.
     func testRenderCalculatorScenariosWithEditedInputs() async throws {
         let fixture = try Fixture()
@@ -380,5 +610,37 @@ import SwiftUI
         XCTAssertTrue(fixture.treatments.isEmpty)
         let records = try await fixture.records()
         XCTAssertTrue(records.allSatisfy { $0.event == .assessed })
+    }
+}
+
+extension CarbohydrateAdviceIntegrationTests {
+    fileprivate func attachCombinedSuggestion(_ vm: PenDoseCalculatorViewModel, core: CoreDataManager) async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        let appeared = expectation(description: "Beregneren er synlig")
+        let screen = PenDoseCalculatorScreen(coreDataManager: core, viewModel: vm,
+            onSave: { XCTFail("Visning må ikke registrere en behandling") }, onCancel: {})
+            .environment(\.locale, Locale(identifier: "da_DK"))
+            .onAppear { appeared.fulfill() }
+        let host = UIHostingController(rootView: screen)
+        window.rootViewController = host
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        window.makeKeyAndVisible()
+        await fulfillment(of: [appeared], timeout: 3)
+        await vm.calculate()
+        XCTAssertTrue(vm.showsCombinedInsulinSuggestion)
+        XCTAssertNotNil(vm.suggestedUnits)
+        XCTAssertEqual(vm.calculationDetails?.newCarbsGrams, 15)
+        XCTAssertEqual(vm.insulinToLogText, "")
+        host.view.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+            XCTAssertTrue(host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true))
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "Samlet forslag ved mellemmåltid"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

@@ -56,7 +56,9 @@ struct MealPlanMetadata: Codable, Equatable {
     private let directory: URL
     private let fileManager: FileManager
     private let isProtectedFile: (URL) throws -> Bool
-    private var revision: UInt = 0
+    private(set) var revision: UInt = 0
+    // This transient index only locates candidate files; always re-read their saved contents.
+    private var pizzaIndex: (since: Date, uuids: Set<String>)?
 
     fileprivate struct SavedMeal {
         let metadata: MealPlanMetadata
@@ -117,7 +119,17 @@ struct MealPlanMetadata: Codable, Equatable {
             let handle = try FileHandle(forWritingTo: url)
             handle.synchronizeFile()
             try handle.close()
-        } catch { throw StoreError.writeFailed }
+            if let since = pizzaIndex?.since {
+                if let due = metadata.pizzaReminderAt, due > since {
+                    pizzaIndex?.uuids.insert(metadata.mealUUID)
+                } else {
+                    pizzaIndex?.uuids.remove(metadata.mealUUID)
+                }
+            }
+        } catch {
+            pizzaIndex = nil
+            throw StoreError.writeFailed
+        }
     }
 
     fileprivate func replace(_ metadata: MealPlanMetadata, previouslyRead: SavedMeal?) throws {
@@ -131,30 +143,55 @@ struct MealPlanMetadata: Codable, Equatable {
         guard fileManager.fileExists(atPath: url.path) else { return }
         revision &+= 1
         try fileManager.removeItem(at: url)
+        pizzaIndex?.uuids.remove(uuid)
     }
 
     func allMetadata() throws -> [MealPlanMetadata] {
         try readMeals(checkingProtection: false).map(\.metadata)
     }
 
-    fileprivate func readMeals(checkingProtection: Bool) throws -> [SavedMeal] {
-        guard fileManager.fileExists(atPath: directory.path) else { return [] }
+    fileprivate func pizzaPlans(dueAfter now: Date) throws -> [MealPlanMetadata] {
+        if pizzaIndex.map({ now < $0.since }) ?? true {
+            _ = try readMeals(checkingProtection: false, now: now)
+        }
+        let plans = try (pizzaIndex?.uuids ?? []).compactMap { uuid -> MealPlanMetadata? in
+            guard let plan = try metadata(for: uuid) else { throw StoreError.unreadable }
+            guard let due = plan.pizzaReminderAt, due > now,
+                  plan.pizzaPercentageNow != nil, plan.pizzaReminderEligible != false else { return nil }
+            return plan
+        }
+        pizzaIndex = (now, Set(plans.map(\.mealUUID)))
+        return plans
+    }
+
+    fileprivate func readMeals(checkingProtection: Bool, now: Date = .now) throws -> [SavedMeal] {
+        pizzaIndex = nil
         let keys: [URLResourceKey]? = checkingProtection ? [.fileProtectionKey] : nil
-        let urls = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
-            .filter { $0.pathExtension == "json" }
-        guard !urls.isEmpty else { return [] }
+        let urls: [URL]
+        do {
+            urls = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
+                .filter { $0.pathExtension == "json" }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            pizzaIndex = (now, [])
+            return []
+        }
         // Capture fresh protection once per directory and use each listed URL's prefetched value.
         let directoryIsProtected = checkingProtection &&
             (try? fileManager.attributesOfItem(atPath: directory.path)[.protectionKey] as? FileProtectionType)
                 == .completeUntilFirstUserAuthentication
         let readRevision = revision
-        return try urls.map { url in
+        let meals = try urls.map { url in
             guard let value = try metadata(for: url.deletingPathExtension().lastPathComponent) else {
                 throw StoreError.unreadable
             }
             let verified = directoryIsProtected && (try? isProtectedFile(url)) == true
             return SavedMeal(metadata: value, protectedRevision: verified ? readRevision : nil)
         }
+        pizzaIndex = (now, Set(meals.compactMap { meal in
+            guard let due = meal.metadata.pizzaReminderAt, due > now else { return nil }
+            return meal.metadata.mealUUID
+        }))
+        return meals
     }
 
     private func fileURL(for uuid: String) throws -> URL {
@@ -319,6 +356,29 @@ struct MealPlanMetadata: Codable, Equatable {
         if meal.isPlannedMeal { return .planned }
         if meal.isConfirmedMeal { return .confirmed }
         return .cancelled
+    }
+
+    /// Only persisted reminder dates and confirmed, committed slow meals are eligible.
+    /// A notification tap is a navigation event and is not required for this lookup.
+    static func pendingPizzaUntil(coreDataManager: CoreDataManager, store: MealPlanMetadataStore,
+                                  now: Date) throws -> Date? {
+        let plans = try store.pizzaPlans(dueAfter: now)
+        guard !plans.isEmpty else { return nil }
+        let rows = try storedTreatmentValues(coreDataManager: coreDataManager, uuids: plans.map(\.mealUUID)) {
+            (meal: StoredTreatment($0), valid: $0.hasValidMealMetadata)
+        }
+        let byUUID = Dictionary(grouping: rows, by: { $0.meal.uuid })
+        return try plans.compactMap { plan -> Date? in
+            guard let matches = byUUID[plan.mealUUID] else { return nil }
+            guard matches.count == 1, let row = matches.first, row.valid else {
+                throw MealPlanMetadataStore.StoreError.unreadable
+            }
+            let meal = row.meal
+            guard meal.isConfirmedMeal, meal.mealKind == .slow, meal.date <= now else { return nil }
+            guard meal.date == plan.lastStoredMealDate, meal.value == plan.lastStoredMealGrams,
+                  meal.value.isFinite, meal.value > 0 else { throw MealPlanMetadataStore.StoreError.unreadable }
+            return plan.pizzaReminderAt
+        }.min()
     }
 
     /// Called only after the treatment/journal has verified the permanent store.

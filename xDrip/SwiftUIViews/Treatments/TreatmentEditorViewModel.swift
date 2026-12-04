@@ -1072,6 +1072,10 @@ struct PenDoseScenarioForecast {
     @Published private var cartridgeAllocation: PenCartridgeAllocation?
     private var cartridgeBaselineID: UUID?
     private var cartridgeSaveWarning: String?
+    @Published private(set) var showsCombinedInsulinSuggestion = false
+    // Once manual selection is needed, this draft must never switch back to auto-fill.
+    private var requiresExplicitPizzaDose = false
+    private var pizzaCheck: (metadataRevision: UInt, treatmentRevision: Int, checkedAt: Date, due: Date?)?
     private var hasManualInsulinEntry = false
     private var isUpdatingAutomaticInsulin = false
     private let mealShortcutDefaults: UserDefaults
@@ -1140,7 +1144,7 @@ struct PenDoseScenarioForecast {
         return calculationDetails?.suggestedNowUnits
     }
     var usesAutomaticMealDose: Bool {
-        automaticallyFillMealDose && !hasManualInsulinEntry && reminderMealUUID == nil
+        automaticallyFillMealDose && !requiresExplicitPizzaDose && !hasManualInsulinEntry && reminderMealUUID == nil
             && (parsedCarbs ?? 0) > 0
     }
     var latestGlucoseAgeMinutes: Int? {
@@ -1304,8 +1308,37 @@ struct PenDoseScenarioForecast {
 
     func start(now: Date = .now) {
         isOpen = true
+        pizzaCheck = nil
+        refreshPendingPizza(now: now)
         refreshYesterdayMeal(now: now, force: true)
         scheduleCalculation(debounce: false)
+    }
+
+    private func refreshPendingPizza(now: Date) {
+        guard automaticallyFillMealDose, reminderMealUUID == nil else { return }
+        let revision = mealShortcutTherapyManager.treatmentChangeRevision
+        if let check = pizzaCheck, check.metadataRevision == metadataStore.revision,
+           check.treatmentRevision == revision, now >= check.checkedAt,
+           check.due.map({ now < $0 }) ?? true { return }
+        let isPending: Bool
+        let needsManualDose: Bool
+        do {
+            let due = try MealPlanReminderCoordinator.pendingPizzaUntil(coreDataManager: coreDataManager,
+                store: metadataStore, now: now)
+            pizzaCheck = (metadataStore.revision, revision, now, due)
+            isPending = due != nil
+            needsManualDose = isPending
+        } catch {
+            // An unreadable plan cannot authorize auto-fill or a claim that a reminder exists.
+            pizzaCheck = (metadataStore.revision, revision, now, nil)
+            isPending = false
+            needsManualDose = true
+        }
+        if needsManualDose && !requiresExplicitPizzaDose {
+            invalidateAutomaticInsulin()
+            requiresExplicitPizzaDose = true
+        }
+        if showsCombinedInsulinSuggestion != isPending { showsCombinedInsulinSuggestion = isPending }
     }
 
     /// A small bounded read on opening, minute/calendar changes, committed treatment changes
@@ -1409,6 +1442,7 @@ struct PenDoseScenarioForecast {
             currentTime.timeIntervalSince($0) <= PenBolusCalculator.freshCGMSeconds
         } ?? false
         currentTime = now
+        refreshPendingPizza(now: now)
         updateScenarioDraft(at: now)
         refreshYesterdayMeal(now: now)
         if isPlannedMeal && plannedDate <= now { expiredPlan = true }
@@ -1456,6 +1490,7 @@ struct PenDoseScenarioForecast {
         let readingRevision = scenarioReadingRevision
         let forecastRevision = isOpen ? TherapyMetricsManager.shared.forecastInputChangeRevision : nil
         let now = Date()
+        refreshPendingPizza(now: now)
         storageGateState = logJournal.recoveryState(coreDataManager: coreDataManager)
         guard profile.isConfirmed else {
             clearCalculation("Bekræft først doseringsprofilen i indstillingerne.", generation: generation)
@@ -1701,7 +1736,8 @@ struct PenDoseScenarioForecast {
     /// A user edit owns the field until an explicit selection of the current suggestion.
     func copySuggestion() {
         guard !isSaving, confirmationDraft == nil, let units = suggestedUnits else { return }
-        if automaticallyFillMealDose, cartridgeAllocation == nil, reminderMealUUID == nil, (parsedCarbs ?? 0) > 0 {
+        if automaticallyFillMealDose, !requiresExplicitPizzaDose, cartridgeAllocation == nil,
+           reminderMealUUID == nil, (parsedCarbs ?? 0) > 0 {
             hasManualInsulinEntry = false
             setAutomaticInsulin(PenDoseDisplayFormatter.insulinInput(units))
             updateScenarioDraft(at: .now)
@@ -1725,6 +1761,8 @@ struct PenDoseScenarioForecast {
     private func refreshAutomaticInsulin() {
         guard automaticallyFillMealDose, !hasManualInsulinEntry,
               !isSaving, confirmationDraft == nil else { return }
+        // A meal can commit while the asynchronous dose calculation is in flight.
+        refreshPendingPizza(now: .now)
         guard usesAutomaticMealDose, let units = suggestedUnits,
               units.isFinite, units >= 0 else {
             setAutomaticInsulin("")
