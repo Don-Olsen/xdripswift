@@ -37,10 +37,20 @@ enum ForecastAlertCrossing {
     }
 }
 
+/// The active, locally accepted package at the original decision. Checking this token
+/// does not load a model, read its files or run inference.
+struct ForecastAlertMLModel: Sendable, Equatable {
+    let id: String?
+    let version: String?
+    let trainedAt: Date?
+    let generation: Int
+    let availableSince: Date
+}
+
 /// A value-only JSONL entry. The existing journal serializes it after the alarm path.
 /// Times are decision-time observations, including when a callback arrives much later.
 struct ForecastAlertObservation: Codable, Sendable {
-    enum RecordType: String, Codable, Sendable { case alertObservation, alertStage }
+    enum RecordType: String, Codable, Sendable { case alertObservation, alertStage, alertML }
 
     struct Window: Codable, Sendable {
         let minutes: Int
@@ -74,6 +84,11 @@ struct ForecastAlertObservation: Codable, Sendable {
     var hypoAlready: Bool?
     var appliedResidualMgdl: Double?
     var residualReference: Date?
+    var mlModelID: String?
+    var mlModelVersion: String?
+    var mlTrainedAt: Date?
+    // Raw reference +30/+45/+60 mg/dL; +45 uses the existing model's interpolated correction.
+    var mlReferenceHorizonMgdl: [Double]?
     var lastFood: Date?
     var lastBolus: Date?
     var slowMeal2To5h: Bool?
@@ -82,10 +97,21 @@ struct ForecastAlertObservation: Codable, Sendable {
     // prospective forecast. Times are reference + n * the five-minute engine step.
     var curveMgdl: [Double]?
 
+    var personalModelAnchorKey: String {
+        let ref = String((reference.timeIntervalSince1970 * 1000).rounded())
+        return [RecordType.alertML.rawValue, sensorID ?? readingID, ref].joined(separator: "|")
+    }
+
     var deduplicationKey: String {
         // The on-disk UTC codec preserves milliseconds. Rebuild exactly the same key
         // after restart without constructing date formatters for each stage.
         let ref = String((reference.timeIntervalSince1970 * 1000).rounded())
+        if recordType == .alertML {
+            let key = personalModelAnchorKey
+            // A failed opportunity stays linked to its own gate snapshot. A later legal
+            // retry may succeed; a successful curve is unique for the saved sensor anchor.
+            return reason == nil ? key : key + "|unavailable|" + String((decisionAt.timeIntervalSince1970 * 1000).rounded())
+        }
         let decision = String((decisionAt.timeIntervalSince1970 * 1000).rounded())
         return [readingID, sensorID ?? "", ref, decision, recordType.rawValue, direction?.rawValue ?? "",
          stage?.rawValue ?? "", reason ?? ""].joined(separator: "|")
@@ -192,6 +218,55 @@ struct ForecastAlertObservation: Codable, Sendable {
         guard let signature = outcome.observationSourceSignature, !signature.isEmpty,
               let revision = outcome.observationTreatmentRevision else { return nil }
         return .init(sensor: sensor, source: signature, treatmentRevision: revision, decidedAt: at, points: points)
+    }
+
+    /// Same first-crossing definition as the engine, measured from the instant raw ML
+    /// became usable. The trained 30/60-minute knots are interpolated on the model grid.
+    func personalModelObservation(model: ForecastAlertMLModel, at finished: Date,
+                                  points: [GlucoseForecastPoint] = [], unavailable: String? = nil)
+        -> ForecastAlertObservation {
+        var row = Self(recordType: .alertML, appBuild: appBuild, readingID: readingID, sensorID: sensorID,
+            reference: reference, decisionAt: decisionAt, at: finished, currentMgdl: currentMgdl,
+            highLimitMgdl: highLimitMgdl, mlModelID: model.id, mlModelVersion: model.version,
+            mlTrainedAt: model.trainedAt)
+        let minutes = [30, 45, 60]
+        row.windows = minutes.map { Window(minutes: $0, covered: false) }
+        if let unavailable { row.reason = unavailable; return row }
+        guard finished >= decisionAt, (0...330).contains(finished.timeIntervalSince(reference)) else {
+            row.reason = "staleAtMLDecision"; return row
+        }
+        guard let last = points.last, points.count == curveMgdl?.count,
+              points.first?.glucoseMgdl == currentMgdl,
+              points.enumerated().allSatisfy({ index, point in
+                  point.glucoseMgdl.isFinite &&
+                      abs(point.date.timeIntervalSince(reference) -
+                          Double(index) * GlucoseForecastEngine.configuration.integrationStepMinutes * 60) < 0.001
+              }), let now = ForecastAlertCrossing.value(in: points, at: finished) else {
+            row.reason = "invalidMLGrid"; return row
+        }
+        let low = LowSoonAlertPolicy.predictedLimitMgdl
+        let hypo = LowSoonAlertPolicy.currentMinimumMgdl
+        let horizonValues = minutes.compactMap {
+            ForecastAlertCrossing.value(in: points, at: reference.addingTimeInterval(Double($0) * 60))
+        }
+        if horizonValues.count == minutes.count { row.mlReferenceHorizonMgdl = horizonValues }
+        row.highAlready = highLimitMgdl.map { now > $0 }
+        row.lowAlready = now < low
+        row.hypoAlready = now < hypo
+        row.windows = minutes.map { minute in
+            let end = finished.addingTimeInterval(Double(minute) * 60)
+            let coveredEnd = min(end, last.date)
+            var window = Window(minutes: minute, covered: end <= last.date)
+            func crossing(_ limit: Double, _ direction: ForecastAlertDirection) -> Date? {
+                ForecastAlertCrossing.first(in: points, from: finished, through: coveredEnd,
+                                            threshold: limit, direction: direction)
+            }
+            window.high = highLimitMgdl.flatMap { crossing($0, .high) }
+            window.low = crossing(low, .low)
+            window.hypo = crossing(hypo, .low)
+            return window
+        }
+        return row
     }
 
     private func residual(outcome: GlucoseForecastSafetyOutcome, prior: [Prior], sensor: String)

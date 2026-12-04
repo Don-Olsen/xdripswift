@@ -2581,7 +2581,7 @@ struct InitialCalibrationRequestGate {
                 let includeHigh = HighSoonAdvisoryPolicy.isEnabled()
                 let mealQuietToken = MealQuietManager.shared.inputRevisionToken()
                 let outcome = await adapter.engineOnlyForecast(horizonMinutes: 60, at: .now,
-                    includeHighAdvisory: includeHigh)
+                    includeHighAdvisory: includeHigh, observePersonalModel: true)
                 guard let self else { return }
                 self.lowSoonInFlightID = nil
                 let retry = self.lowSoonRetryAfterFlight

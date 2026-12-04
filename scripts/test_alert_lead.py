@@ -1,5 +1,7 @@
 """Synthetic episode comparisons. No patient records, system time or network."""
 import json
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,6 +14,19 @@ def decision(minute, side="high", seen=(), reason="noCrossing", requested=False)
     windows = {h: {"covered": True, side: h in seen} for h in (30, 45, 60)}
     return study.Decision(at, at, "S", 130, 180 if side == "high" else study.LOW,
                           windows, {reason}, at if requested else None, requested)
+
+
+def utc(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+
+
+def personal(row, side, wants=False, delay=1, key="approved"):
+    row.ml = dict(at=utc(row.at + delay), mlModelID=key, mlModelVersion="1", mlTrainedAt=utc(-1),
+                  currentMgdl=row.glucose, highLimitMgdl=180,
+                  windows=[dict(minutes=h, covered=True, **{side:wants}) for h in (30,45,60)])
+    row.gate_at = row.at
+    row.gate_allowed = True
+    return row
 
 
 class AlertLeadTests(unittest.TestCase):
@@ -143,6 +158,99 @@ class AlertLeadTests(unittest.TestCase):
         self.assertEqual(len(rows["high"]), 1)
         self.assertTrue(rows["high"][0].ordinary_eligible)
         self.assertEqual(rows["high"][0].requested - rows["high"][0].at, 3)
+
+    def test_paired_model_lead_uses_actual_ready_time_and_keeps_both_directions(self):
+        for side, hit in (("low",65), ("high",195)):
+            rows = [personal(decision(m,side,seen=(30,) if m==90 else ()),side,
+                             wants=(m==85),delay=60) for m in range(0,181,5)]
+            actual = {"S": {m*60: {hit if 115<=m<=120 else 130} for m in range(181)}}
+            answer = study.score(rows, actual, {}, side, 30, model=("approved","1"), mode="ml_vs_engine",
+                                 timezone=ZoneInfo("Europe/Copenhagen"))
+            self.assertEqual((answer["episodes"],answer["paired"],answer["median_extra_minutes"]),(1,1,4))
+            self.assertEqual(answer["night_00_to_06"]["episodes"],1)
+            rows[17].gate_allowed=False
+            missed = study.score(rows, actual, {}, side, 30, model=("approved","1"), mode="ml_vs_engine")
+            self.assertEqual((missed["missed"], missed["lost_vs_baseline"]), (1,1))
+            self.assertIsNone(missed["net_extra_requests_per_usable_week"])
+
+    def test_ml_model_version_age_coverage_and_already_crossed(self):
+        rows = [personal(decision(m), "high") for m in range(0, 40, 5)]
+        rows[0].ml["mlTrainedAt"] = utc(1)
+        rows[1].ml["at"] = utc(rows[1].at + 331)
+        rows[2].ml["mlModelVersion"] = "2"
+        rows[3].ml["windows"][2]["covered"] = False
+        rows[5].ml["currentMgdl"] += 1
+        self.assertEqual([len(x) for x in study.segments(rows, 60, model=("approved","1"))],[1,2])
+        self.assertEqual([len(x) for x in study.segments(rows, 45, model=("approved","1"))],[2,2])
+        rows = [personal(decision(m),"high") for m in range(0, 31, 5)]
+        rows[-1].ml["highAlready"] = True
+        self.assertEqual(study.model_signals(rows,45,"high","ml_vs_engine"),([],[1801]))
+
+    def test_ml_supplement_does_not_replace_ordinary_or_credit_repeat(self):
+        rows = [personal(decision(m, requested=(m==45)), "high",wants=m in (25,50,70,100))
+                for m in range(0,111,5)]
+        baseline, extra = study.model_signals(rows,45,"high","ml_supplement")
+        self.assertEqual(baseline,[2700])
+        self.assertEqual(extra,[1501,6001])
+        for r in rows:
+            r.gate_allowed=False
+        self.assertEqual(study.model_signals(rows,45,"high","ml_supplement"),(baseline,[]))
+
+    def test_unavailable_first_model_cannot_be_substituted_on_later_reprocessing(self):
+        first = decision(0)
+        later = personal(decision(1),"high")
+        later.reference = first.reference
+        self.assertEqual(study.first_readings([later,first]),[first])
+        first.windows = {}
+        self.assertEqual(study.first_readings([later,first]),[later])
+
+    def test_ml_json_exact_join_and_separate_periods_without_backdating(self):
+        base = dict(recordType="alertObservation",readingID="A",sensorID="S",reference=utc(0),at=utc(10),
+                    decisionAt=utc(10),currentMgdl=130,highLimitMgdl=180,
+                    windows=[dict(minutes=h,covered=True) for h in (30,45,60)])
+        stage = {**base, "recordType":"alertStage", "direction":"high","stage":"skipped","reason":"noCrossing"}
+        low = {**stage,"direction":"low"}
+        ml = {**base,"recordType":"alertML","at":utc(12),"mlModelID":"id","mlModelVersion":"v","mlTrainedAt":utc(-1)}
+        later = [dict(r, reference=utc(110),at=utc(120 if r is not ml else 122), decisionAt=utc(120))
+                 for r in (base,stage,low,ml)]
+        future = {**ml,"decisionAt":utc(9),"at":utc(9)}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)/"alerts.jsonl"
+            path.write_text("\n".join(map(json.dumps,[ml,future,stage,low,base,base,ml]+later)))
+            rows, counts = study.prospective([path])
+        self.assertEqual(counts["ml.missingObservation"],1)
+        self.assertEqual(rows["high"][0].ml["at"],utc(12))
+        report=study.compare_personal(rows,{}, {},60,"Europe/Copenhagen")
+        self.assertEqual(report["ml_rows"],2)
+        for period in ("initial","later"):
+            result=report["periods"]["high_"+period]["models"]["id|v"]["45"]
+            self.assertEqual(result["ml_covered"],1)
+            self.assertIsNone(result["ml_vs_engine"]["median_extra_minutes"])
+            self.assertEqual(result["ml_supplement"]["episodes"],0)
+
+    def test_first_possible_and_repeated_message_have_different_timing(self):
+        rows = [personal(decision(m, "low"), "low", wants=m in (20, 45, 50, 80)) for m in range(0, 100, 5)]
+        possible=study.model_signals(rows,45,"low","first_possible")[1]
+        messages=study.model_signals(rows,45,"low","ml_vs_engine")[1]
+        self.assertEqual(possible,[1201,2701,3001,4801])
+        self.assertEqual(messages,[1201,3001,4801])
+
+    def test_live_repeat_limit_does_not_replace_a_shadow_methods_own_clock(self):
+        base=dict(recordType="alertObservation",readingID="A",sensorID="S",reference=utc(0),at=utc(0),
+                  decisionAt=utc(0),currentMgdl=130,highLimitMgdl=180,windows=[])
+        eligible={**base,"recordType":"alertStage","direction":"low","stage":"eligible"}
+        repeat={**eligible,"stage":"skipped","reason":"repeatLimit"}
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"alerts.jsonl"
+            path.write_text("\n".join(map(json.dumps,[base,eligible,repeat])))
+            rows,_=study.prospective([path])
+        self.assertTrue(rows["low"][0].gate_allowed)
+
+    def test_ml_cost_is_per_seven_usable_days_and_zero_requires_exposure(self):
+        rows=[personal(decision(m),"high",wants=m in (200, 300)) for m in range(0,1441,5)]
+        actual={"S":{r.at:{130} for r in rows}}
+        out=study.score(rows,actual,{},"high",45,model=("approved","1"),mode="ml_supplement")
+        self.assertEqual((out["usable_days"], out["net_extra_requests_per_usable_week"]), (1,14))
 
 
 if __name__ == "__main__":

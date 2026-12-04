@@ -94,6 +94,137 @@ final class ForecastAlertObservationTests: XCTestCase {
         }
     }
 
+    private var acceptedModel: ForecastAlertMLModel {
+        .init(id: "synthetic-model", version: "3/engine/features", trainedAt: minute(-1500),
+              generation: 1, availableSince: minute(-60))
+    }
+
+    private func frozenOutcome(at reference: Date, current: Double = 120) -> GlucoseForecastSafetyOutcome {
+        var frozen = outcome(Array(repeating: current, count: 13), at: reference, earlier: 119)
+        frozen.observationMLInput = .init(glucose: frozen.observationSamples, treatments: [], settings: .init(),
+            sensitivityMgdlPerUnit: 45, carbohydrateRatioGramsPerUnit: 10, horizonMinutes: 60, now: reference)
+        frozen.observationMLInputsAreCurrent = { true }
+        return frozen
+    }
+
+    private func observations(in folder: URL) throws -> [ForecastAlertObservation] {
+        let decoder = GlucoseForecastLogSnapshot.decoder()
+        return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix(".alerts.jsonl") }.flatMap { url in
+                try Data(contentsOf: url).split(separator: 10).map {
+                    try decoder.decode(ForecastAlertObservation.self, from: Data($0))
+                }
+            }
+    }
+
+    func testRawModelInterpolatedCrossingAndCoverageUseActualFinishTime() throws {
+        var observation = record(reference: base, current: 120, at: minute(1))
+        _ = observation.evaluate(outcome: frozenOutcome(at: base), prior: [])
+        // Model is below 180 through +45 and reaches it at +46.666..., inside
+        // an interval ending +47 from the sensor (+45 from infer completion).
+        let raw = points([120,120,120,120,120,120,120,120,120,178,184,190,196], reference: base)
+        let model = observation.personalModelObservation(model: acceptedModel, at: minute(2), points: raw)
+        XCTAssertEqual(model.decisionAt, minute(1))
+        XCTAssertEqual(model.at, minute(2))
+        XCTAssertEqual(model.mlModelID, acceptedModel.id)
+        XCTAssertEqual(model.mlReferenceHorizonMgdl, [120, 178, 196])
+        let windows = try XCTUnwrap(model.windows)
+        XCTAssertEqual(windows.map(\.covered), [true, true, false])
+        XCTAssertNil(windows[0].high)
+        XCTAssertEqual(try XCTUnwrap(windows[1].high).timeIntervalSince(base), 2800, accuracy: 0.001)
+        XCTAssertEqual(windows[1].high, windows[2].high)
+        XCTAssertEqual(observation.personalModelObservation(model: acceptedModel, at: minute(7), points: raw).reason,
+                       "staleAtMLDecision")
+        let empty = observation.personalModelObservation(model: acceptedModel, at: minute(2), unavailable: "missingModel")
+        XCTAssertTrue(try XCTUnwrap(empty.windows).allSatisfy { !$0.covered && $0.high == nil })
+        XCTAssertNotEqual(empty.deduplicationKey, model.deduplicationKey)
+    }
+
+    func testSlowPersonalModelLeavesJournalAndNewAlarmStagesAvailable() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let started = DispatchSemaphore(value: 0), finish = DispatchSemaphore(value: 0)
+        let model = acceptedModel, now = minute(2)
+        let provider = GlucoseForecastLog.AlertMLProvider(model: { model }, infer: { _, engine, _ in
+            started.signal()
+            _ = finish.wait(timeout: .now() + 10)
+            return .init(points: engine.points, band: [], modelID: "synthetic-model")
+        })
+        let log = GlucoseForecastLog(directory: folder, clock: { now.addingTimeInterval(0.5) }, alertML: provider)
+        func submit(_ id: String, _ date: Date) {
+            log.observeAlert(readingID: id, sensorID: "sensor", reference: date, currentMgdl: 120,
+                             at: now, highLimitMgdl: 180, outcome: frozenOutcome(at: date))
+        }
+        submit("first", base)
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+        let later = now.addingTimeInterval(0.1)
+        log.observeAlert(readingID: "corrected", sensorID: "sensor", reference: base, currentMgdl: 121,
+                         at: later, highLimitMgdl: 180, outcome: frozenOutcome(at: base, current: 121))
+        submit("next", minute(1))
+        log.alertStage(readingID: "next", sensorID: "sensor", reference: minute(1), direction: .low,
+                       stage: .requested, decisionAt: now, at: now)
+        log.waitUntilIdle()
+        let live = try observations(in: folder)
+        XCTAssertTrue(live.contains { $0.readingID == "next" && $0.stage == .requested })
+        XCTAssertTrue(live.contains { $0.readingID == "next" && $0.reason == "mlBusy" })
+        XCTAssertTrue(live.contains { $0.readingID == "corrected" && $0.reason == "mlBusy" })
+        finish.signal()
+        log.waitForAlertMLForTesting()
+        XCTAssertTrue(try observations(in: folder).contains { $0.readingID == "first" && $0.reason == "supersededMLReading" })
+    }
+
+    func testReprocessedAndRestartedReadingCannotAddSecondSuccessfulModelCurve() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = acceptedModel, at = minute(1)
+        var calls = 0
+        let provider = GlucoseForecastLog.AlertMLProvider(model: { model }, infer: { input, engine, source in
+            calls += 1
+            XCTAssertEqual(input.glucose.last?.date, engine.referenceDate)
+            XCTAssertEqual(input.horizonMinutes, 60)
+            XCTAssertEqual(source, "source")
+            return .init(points: engine.points, band: [], modelID: "synthetic-model")
+        })
+        for i in 0..<2 {
+            let time = at.addingTimeInterval(Double(i))
+            let log = GlucoseForecastLog(directory: folder, clock: { time }, alertML: provider)
+            log.observeAlert(readingID: "reading-\(i)", sensorID: "sensor", reference: base, currentMgdl: 120,
+                             at: time, highLimitMgdl: 180, outcome: frozenOutcome(at: base))
+            log.waitForAlertMLForTesting()
+        }
+        let rows = try observations(in: folder)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(rows.filter { $0.recordType == .alertML && $0.reason == nil }.count, 1)
+        XCTAssertEqual(rows.filter { $0.recordType == .alertObservation }.count, 2)
+    }
+
+    func testMissingChangedAndFutureModelCannotBecomeProspectiveEvidence() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let old = acceptedModel, now = minute(1)
+        var token = ForecastAlertMLModel(id: nil, version: nil, trainedAt: nil, generation: 0, availableSince: base)
+        let later = ForecastAlertMLModel(id: "next-model", version: "4", trainedAt: base,
+                                         generation: 2, availableSince: minute(2))
+        let provider = GlucoseForecastLog.AlertMLProvider(model: { token }, infer: { _, result, _ in
+            token = later
+            return .init(points: result.points, band: [], modelID: "synthetic-model")
+        })
+        let log = GlucoseForecastLog(directory: folder, clock: { now }, alertML: provider)
+        func submit(_ second: Int) {
+            let date = base.addingTimeInterval(Double(second))
+            log.observeAlert(readingID: String(second), sensorID: "sensor", reference: date, currentMgdl: 120,
+                at: now, highLimitMgdl: 180, outcome: frozenOutcome(at: date))
+            log.waitForAlertMLForTesting()
+        }
+        submit(0)
+        token = old
+        submit(1)
+        submit(2)
+        let modelRows = try observations(in: folder).filter { $0.recordType == .alertML }
+        XCTAssertEqual(modelRows.map(\.reason), ["missingModel", "modelChanged", "modelChanged"])
+        XCTAssertTrue(modelRows.allSatisfy { $0.windows?.contains(where: \.covered) == false })
+    }
+
     @MainActor
     func testCombinedExportIncludesObservedOpportunitiesAndActualsWhenHomeWasClosed() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

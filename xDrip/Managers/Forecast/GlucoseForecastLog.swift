@@ -444,8 +444,15 @@ private struct ForecastEvaluationCoverage {
 /// Serial, bounded-memory IO. One daily file is indexed lazily; at most two indexes
 /// are kept. A normal minute append never re-reads the previous 400 days.
 final class GlucoseForecastLog: @unchecked Sendable {
+    struct AlertMLProvider {
+        let model: () -> ForecastAlertMLModel
+        let infer: (GlucoseForecastInput, GlucoseForecastResult, String) -> GlucoseForecastMLForecast?
+        static let live = Self(model: { GlucoseForecastMLManager.shared.alertModel },
+                               infer: { GlucoseForecastMLManager.shared.infer(input: $0, result: $1, sourceSignature: $2) })
+    }
+
     static let shared = GlucoseForecastLog(directory: FileManager.default.urls(for: .applicationSupportDirectory,
-        in: .userDomainMask)[0].appendingPathComponent("GlucoseForecastLog", isDirectory: true))
+        in: .userDomainMask)[0].appendingPathComponent("GlucoseForecastLog", isDirectory: true), alertML: .live)
     #if os(iOS) || os(watchOS)
     static let fileProtection = FileProtectionType.completeUntilFirstUserAuthentication
     #endif
@@ -454,6 +461,11 @@ final class GlucoseForecastLog: @unchecked Sendable {
     private let directory: URL
     private let worker = DispatchQueue(label: "glucose.forecast.log", qos: .utility)
     private let clock: () -> Date
+    private let alertML: AlertMLProvider?
+    private let mlWorker = DispatchQueue(label: "glucose.forecast.alert.model", qos: .utility)
+    // Only the journal worker mutates these fields. Never enqueue an inference backlog.
+    private var mlInFlight: (key: String, reference: Date, current: Double?, source: String,
+                             revision: Int?, model: ForecastAlertMLModel, superseded: Bool)?
     private let diagnostic: (GlucoseForecastLogFailure) -> Void
     // These codecs and their date formatters are used exclusively by the journal worker.
     private lazy var journalEncoder = GlucoseForecastLogSnapshot.encoder()
@@ -468,11 +480,13 @@ final class GlucoseForecastLog: @unchecked Sendable {
     private var lastDiagnostic: GlucoseForecastLogFailure?
 
     init(directory: URL, clock: @escaping () -> Date = Date.init,
+         alertML: AlertMLProvider? = nil,
          diagnostic: @escaping (GlucoseForecastLogFailure) -> Void = { failure in
              // Only a fixed category: never health data, filesystem paths, raw NSError or record contents.
              Logger(subsystem: "xDrip", category: "ForecastLog").error("Local forecast evidence failure: \(failure.rawValue, privacy: .public)")
          }) {
         self.directory = directory; self.clock = clock; self.diagnostic = diagnostic
+        self.alertML = alertML
     }
 
     func enqueue(_ snapshot: GlucoseForecastLogSnapshot) {
@@ -498,9 +512,69 @@ final class GlucoseForecastLog: @unchecked Sendable {
             }
             priorAlertCurves.removeAll { at.timeIntervalSince($0.decidedAt) > 1800 }
             let prior = record.evaluate(outcome: outcome, prior: priorAlertCurves)
-            if appendAlert(record), let prior {
+            guard appendAlert(record) else { return }
+            if let prior {
                 priorAlertCurves.append(prior)
                 if priorAlertCurves.count > 40 { priorAlertCurves.removeFirst(priorAlertCurves.count - 40) }
+            }
+            observePersonalModel(record, outcome: outcome)
+        }
+    }
+
+    /// Called only on the journal worker after the existing high/low gates. The model
+    /// queue never owns the writer or a live alarm queue during inference.
+    private func observePersonalModel(_ record: ForecastAlertObservation, outcome: GlucoseForecastSafetyOutcome?) {
+        guard let provider = alertML else { return }
+        let model = provider.model()
+        let key = record.personalModelAnchorKey
+        if let flight = mlInFlight {
+            let sameInput = flight.key == key && record.currentMgdl == flight.current &&
+                flight.revision == outcome?.observationTreatmentRevision &&
+                flight.source == outcome?.observationSourceSignature && flight.model == model
+            if sameInput && !flight.superseded { return }
+            if record.reference >= flight.reference { mlInFlight?.superseded = true }
+        }
+        let partition = Self.day(record.reference) + ".alerts.jsonl"
+        if indexes[partition]?.contains(key) == true { return }
+        func skip(_ reason: String) {
+            _ = appendAlert(record.personalModelObservation(model: model, at: clock(), unavailable: reason))
+        }
+        guard let outcome, let count = record.curveMgdl?.count, let source = outcome.observationSourceSignature,
+              !source.isEmpty, let current = outcome.observationMLInputsAreCurrent else {
+            skip(record.reason ?? "missingFrozenInput"); return
+        }
+        guard model.id != nil else { skip("missingModel"); return }
+        guard model.availableSince <= record.decisionAt, let trained = model.trainedAt,
+              trained <= record.decisionAt else { skip("modelChanged"); return }
+        guard mlInFlight == nil else { skip("mlBusy"); return }
+        // evaluate() accepted the longer engine curve only if it had the same complete
+        // prefix, sensor and reference. Pair it with its own immutable model input.
+        let extended = count > outcome.result.points.count
+        let selected = extended ? outcome.highAdvisory?.safetyForecast : outcome.result
+        let frozenInput = extended ? outcome.observationMLExtendedInput : outcome.observationMLInput
+        guard let engine = selected, let input = frozenInput,
+              engine.points.count == count else { skip("missingFrozenInput"); return }
+        mlInFlight = (key, record.reference, record.currentMgdl, source,
+                      outcome.observationTreatmentRevision, model, false)
+        mlWorker.async { [self] in
+            var failure: String?
+            var points = [GlucoseForecastPoint]()
+            if !(0...330).contains(clock().timeIntervalSince(record.reference)) { failure = "staleAtMLDecision" }
+            else if provider.model() != model { failure = "modelChanged" }
+            else if !current() { failure = "changedMLInputs" }
+            else if let forecast = provider.infer(input, engine, source), forecast.modelID == model.id {
+                points = forecast.points
+            } else { failure = "inferenceUnavailable" }
+            if provider.model() != model { failure = "modelChanged" }
+            else if !current() { failure = "changedMLInputs" }
+            let finished = clock()
+            let completed = record.personalModelObservation(model: model, at: finished, points: points, unavailable: failure)
+            worker.async { [self] in
+                let superseded = mlInFlight?.superseded == true
+                mlInFlight = nil
+                let row = superseded ? record.personalModelObservation(model: model, at: finished,
+                    unavailable: "supersededMLReading") : completed
+                _ = appendAlert(row)
             }
         }
     }
@@ -522,7 +596,7 @@ final class GlucoseForecastLog: @unchecked Sendable {
               record.decisionAt.timeIntervalSince1970.isFinite else { return false }
         do {
             // Partition by actual opportunity, including after midnight and delayed backfill.
-            let name = Self.day(record.decisionAt) + ".alerts.jsonl"
+            let name = Self.day(record.recordType == .alertML ? record.reference : record.decisionAt) + ".alerts.jsonl"
             if indexes[name] == nil { try prepare() }
             guard record.decisionAt >= earliestDay(clock()) else { return false }
             let decoder = journalDecoder
@@ -782,6 +856,7 @@ final class GlucoseForecastLog: @unchecked Sendable {
     // Internal synchronization seams for deterministic unit tests only. Production
     // forecast and UI paths exclusively use the asynchronous APIs above.
     func waitUntilIdle() { worker.sync {} }
+    func waitForAlertMLForTesting() { worker.sync {}; mlWorker.sync {}; worker.sync {} }
     func exportCSVForTesting(to url: URL) throws { try worker.sync { try export(to: url) } }
     func exportEvaluationForTesting(coreDataManager: CoreDataManager, to destination: URL,
                                     pageSize: Int = 500,

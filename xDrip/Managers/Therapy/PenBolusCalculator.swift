@@ -491,7 +491,8 @@ enum PenBolusCalculator {
     static func safetyForecast(snapshot: PenDoseInputSnapshot, at now: Date,
                                sensitivityMgdlPerUnit: Double?,
                                carbohydrateRatioGramsPerUnit: Double?,
-                               horizonMinutes: Int = 120) -> GlucoseForecastResult {
+                               horizonMinutes: Int = 120,
+                               captureInput: ((GlucoseForecastInput) -> Void)? = nil) -> GlucoseForecastResult {
         guard let reference = snapshot.glucose.last else {
             return GlucoseForecastResult(points: [], referenceDate: nil, reason: .missingGlucose)
         }
@@ -520,6 +521,7 @@ enum PenBolusCalculator {
             sensitivityMgdlPerUnit: pair.sensitivity,
             carbohydrateRatioGramsPerUnit: pair.ratio,
             horizonMinutes: horizonMinutes, now: now)
+        captureInput?(input)
         let result = GlucoseForecastEngine.predict(input)
         return GlucoseForecastResult(points: result.points,
             referenceDate: result.referenceDate,

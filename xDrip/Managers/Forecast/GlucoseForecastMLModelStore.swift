@@ -156,6 +156,9 @@ enum GlucoseForecastMLModelCompatibility {
 final class GlucoseForecastMLLoadedBundle: @unchecked Sendable {
     let metadata: GlucoseForecastMLModelMetadata
     private let models: [String: MLModel]
+    // Home, transition monitoring and the passive alert study can share this loaded
+    // package. Serialize access to its MLModel instances outside the manager's state lock.
+    private let predictionLock = NSLock()
 
     init(metadata: GlucoseForecastMLModelMetadata, models: [String: MLModel]) {
         self.metadata = metadata
@@ -164,7 +167,7 @@ final class GlucoseForecastMLLoadedBundle: @unchecked Sendable {
 
     func prediction(kind: String, horizon: Int, row: GlucoseForecastMLFeatureRow) -> Double? {
         guard let model = models["\(kind)_\(horizon)"] else { return nil }
-        return GlucoseForecastMLScoring.predict(model, row: row)
+        return predictionLock.withLock { GlucoseForecastMLScoring.predict(model, row: row) }
     }
 }
 
@@ -993,9 +996,24 @@ final class GlucoseForecastMLManager: @unchecked Sendable {
     private let lock = NSLock()
     private let store: GlucoseForecastMLModelStore
     private let transitionEvidence: GlucoseForecastMLTransitionEvidence
-    private var loaded: GlucoseForecastMLLoadedBundle?
+    private var loaded: GlucoseForecastMLLoadedBundle? {
+        didSet { alertModelChangedAt = Date() }
+    }
+    private var alertModelChangedAt = Date()
+    /// Sampled off the live alarm path. The activation/eligibility timestamp proves
+    /// that this exact generation already existed when the original decision was made.
+    var alertModel: ForecastAlertMLModel {
+        lock.withLock {
+            let metadata = loaded?.metadata
+            let version = metadata.map { "\($0.schemaVersion)/\($0.context.engineVersion)/\($0.context.featureVersion)" }
+            return ForecastAlertMLModel(id: metadata?.modelID, version: version, trainedAt: metadata?.trainedAt,
+                                        generation: presentationGeneration, availableSince: alertModelChangedAt)
+        }
+    }
     // Invalidates a presentation even when the same model loses transition eligibility.
-    private var presentationGeneration = 0
+    private var presentationGeneration = 0 {
+        didSet { alertModelChangedAt = Date() }
+    }
     var currentPresentationGeneration: Int { lock.withLock { presentationGeneration } }
     @MainActor static var lastHomeScenarioReference: GlucoseForecastMLScenarioReference?
 

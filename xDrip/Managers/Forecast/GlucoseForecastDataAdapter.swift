@@ -41,6 +41,9 @@ struct GlucoseForecastSafetyOutcome: Sendable {
     let observationTreatmentRevision: Int?
     let observationTreatments: [TherapyTreatment]?
     let inputUnavailableReason: String?
+    var observationMLInput: GlucoseForecastInput?
+    var observationMLExtendedInput: GlucoseForecastInput?
+    var observationMLInputsAreCurrent: (@Sendable () -> Bool)?
 
     init(result: GlucoseForecastResult, referenceGlucoseMgdl: Double?,
          activeInsulinUnits: Double?, slope15MgdlPerMinute: Double?,
@@ -104,10 +107,30 @@ final class GlucoseForecastDataAdapter {
         await forecastForPresentation(horizonMinutes: horizonMinutes, at: now).result
     }
 
+    /// Immutable handles to the same settings/source used to freeze the input. All
+    /// manager revision getters use their own locks; UserDefaults allows concurrent reads.
+    private struct AlertMLInputRevision: @unchecked Sendable {
+        let therapy: TherapyMetricsManager
+        let defaults: UserDefaults
+        let importer: HealthKitTherapyImportManager
+        let treatment: Int
+        let forecast: Int
+        let signature: String
+
+        var isCurrent: Bool {
+            treatment == therapy.treatmentChangeRevision &&
+                forecast == therapy.forecastInputChangeRevision &&
+                !therapy.hasUncommittedForecastInputChanges &&
+                !importer.localInputIsIncomplete(.insulin) && !importer.localInputIsIncomplete(.carbohydrates) &&
+                signature == GlucoseForecastDataAdapter.presentationInputSignature(horizonMinutes: 120,
+                    defaults: defaults, importer: importer)
+        }
+    }
+
     /// Unlike Home presentation, this performs no ML inference, logging, planned-food
     /// overlay, cache reuse or training. An incomplete source stays unavailable.
     func engineOnlyForecast(horizonMinutes: Int = 60, at now: Date = .now,
-                            includeHighAdvisory: Bool = false)
+                            includeHighAdvisory: Bool = false, observePersonalModel: Bool = false)
         async -> GlucoseForecastSafetyOutcome {
         let snapshot = await therapyManager.penDoseSnapshot(at: now)
         switch snapshot {
@@ -128,14 +151,22 @@ final class GlucoseForecastDataAdapter {
             let frozenSettingsMatch = sourceSignature == Self.presentationInputSignature(horizonMinutes: 120,
                 defaults: defaults, importer: healthImporter)
             // Pure value work must not wait behind this adapter's optional Home/ML queue.
-            return await Task.detached(priority: .userInitiated) {
+            var outcome = await Task.detached(priority: .userInitiated) {
                 Self.engineOnlyOutcome(snapshot: input,
                     horizonMinutes: horizonMinutes, at: now,
                     sensitivityMgdlPerUnit: sensitivity,
                     carbohydrateRatioGramsPerUnit: ratio,
                     highAdvisoryProfile: frozenSettingsMatch && input.sourceSignature == sourceSignature ? profile : nil,
-                    forecastInputChangeRevision: forecastRevision)
+                    forecastInputChangeRevision: forecastRevision,
+                    captureMLInputs: observePersonalModel && frozenSettingsMatch && input.sourceSignature == sourceSignature)
             }.value
+            if outcome.observationMLInput != nil {
+                let revision = AlertMLInputRevision(therapy: therapyManager, defaults: defaults,
+                    importer: healthImporter, treatment: input.treatmentRevision, forecast: forecastRevision,
+                    signature: sourceSignature)
+                outcome.observationMLInputsAreCurrent = { revision.isCurrent }
+            }
+            return outcome
         }
     }
 
@@ -147,17 +178,20 @@ final class GlucoseForecastDataAdapter {
                                   sensitivityMgdlPerUnit: Double?,
                                   carbohydrateRatioGramsPerUnit: Double?,
                                   highAdvisoryProfile: PenDoseProfile? = nil,
-                                  forecastInputChangeRevision: Int = 0)
+                                  forecastInputChangeRevision: Int = 0,
+                                  captureMLInputs: Bool = false)
         -> GlucoseForecastSafetyOutcome {
+        var shortInput: GlucoseForecastInput?
+        var longInput: GlucoseForecastInput?
         let result = PenBolusCalculator.safetyForecast(snapshot: snapshot, at: now,
             sensitivityMgdlPerUnit: sensitivityMgdlPerUnit,
             carbohydrateRatioGramsPerUnit: carbohydrateRatioGramsPerUnit,
-            horizonMinutes: horizonMinutes)
+            horizonMinutes: horizonMinutes, captureInput: captureMLInputs ? { shortInput = $0 } : nil)
         let highAdvisory = highAdvisoryProfile.map { profile in
             let safety = PenBolusCalculator.safetyForecast(snapshot: snapshot, at: now,
                 sensitivityMgdlPerUnit: sensitivityMgdlPerUnit,
                 carbohydrateRatioGramsPerUnit: carbohydrateRatioGramsPerUnit,
-                horizonMinutes: 120)
+                horizonMinutes: 120, captureInput: captureMLInputs ? { longInput = $0 } : nil)
             let calculation = PenBolusCalculator.calculate(snapshot: snapshot, profile: profile,
                 glucose: .currentCGM, newCarbs: .unrecorded(grams: 0),
                 safetyForecast: safety, at: now)
@@ -167,12 +201,15 @@ final class GlucoseForecastDataAdapter {
                 sourceSignature: snapshot.sourceSignature, profile: profile,
                 safetyForecast: safety, calculation: calculation)
         }
-        return GlucoseForecastSafetyOutcome(result: result,
+        var outcome = GlucoseForecastSafetyOutcome(result: result,
             referenceGlucoseMgdl: snapshot.glucose.last?.glucoseMgdl,
             activeInsulinUnits: result.reason == nil ? snapshot.iobUnits : nil,
             slope15MgdlPerMinute: rawSlope15(snapshot.glucose), highAdvisory: highAdvisory,
             observationSamples: snapshot.glucose, observationSourceSignature: snapshot.sourceSignature,
             observationTreatmentRevision: snapshot.treatmentRevision, observationTreatments: snapshot.treatments)
+        outcome.observationMLInput = shortInput
+        outcome.observationMLExtendedInput = longInput
+        return outcome
     }
 
     /// Recheck provenance immediately before a delayed high advisory is consumed. This never
