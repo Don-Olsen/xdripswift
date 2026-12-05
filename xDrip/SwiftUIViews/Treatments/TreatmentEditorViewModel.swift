@@ -1025,7 +1025,7 @@ struct PenDoseScenarioForecast {
             }
         }
     }
-    @Published private(set) var selectedFavoriteID: UUID?
+    @Published private(set) var selectedFavorite: PenFavoriteMeal?
     @Published private(set) var yesterdayMeal: YesterdayMealShortcut?
     @Published private(set) var calculation: PenDoseCalculation?
     @Published private(set) var carbohydrateAdvice: CarbohydrateAdviceResult?
@@ -1410,10 +1410,16 @@ struct PenDoseScenarioForecast {
 
     @discardableResult func useFavoriteMeal(_ meal: PenFavoriteMeal) -> Bool {
         guard reminderMealUUID == nil, !isSaving, confirmationDraft == nil, meal.isValid else { return false }
-        selectedFavoriteID = meal.id
+        selectedFavorite = meal
         carbohydratesText = meal.gramsInput
         mealKind = meal.kind
         return true
+    }
+
+    /// Edits in the picker can rename or remove the selected favorite while its draft stays open.
+    func favoritesDidChange(_ favorites: [PenFavoriteMeal]) {
+        guard let selectedFavorite else { return }
+        self.selectedFavorite = favorites.first { $0.id == selectedFavorite.id }
     }
 
     /// Re-read before applying exactly what the user saw. A changed/deleted candidate updates
@@ -1423,7 +1429,7 @@ struct PenDoseScenarioForecast {
               let displayed = yesterdayMeal else { return false }
         refreshYesterdayMeal(now: now, force: true)
         guard yesterdayMeal == displayed else { return false }
-        selectedFavoriteID = nil
+        selectedFavorite = nil
         carbohydratesText = PenDoseDisplayFormatter.profileInput(displayed.grams)
         mealKind = displayed.kind
         return true
@@ -1794,7 +1800,7 @@ struct PenDoseScenarioForecast {
             carbohydrateGrams: reminderMealUUID == nil ? carbs : 0,
             mealKind: mealKind, plannedDate: isPlannedMeal ? plannedDate : nil,
             operation: operation, pizzaSettings: PizzaSplitSettings.load(),
-            favoriteID: reminderMealUUID == nil && carbs > 0 ? selectedFavoriteID : nil)
+            favoriteID: reminderMealUUID == nil && carbs > 0 ? selectedFavorite?.id : nil)
         let safe: Bool
         if isReviewCurrent, case .checked = calculation?.safety { safe = true }
         else { safe = false }
@@ -1866,7 +1872,7 @@ struct PenDoseScenarioForecast {
             cartridgeBaselineID = nil
             hasManualInsulinEntry = false
             setAutomaticInsulin("")
-            selectedFavoriteID = nil
+            selectedFavorite = nil
             carbohydratesText = ""
             postSaveReminderWarning = [receipt.reminderWarning, cartridgeSaveWarning].compactMap { $0 }.joined(separator: "\n")
             if postSaveReminderWarning?.isEmpty == true { postSaveReminderWarning = nil }

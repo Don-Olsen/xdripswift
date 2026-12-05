@@ -6,6 +6,8 @@ New meal-time snapshots retain local treatment ID references to the original eng
 
 Choosing a favorite in the calculator opens the latest confirmed meal logged with that favorite’s ID, including its recorded portion. The food in the current draft remains editable. The first selection has no meal history until a portion has been logged and eaten. Choosing or closing the draft alone creates no entry. The reminder’s current calculation and its logging actions continue independently of this historical view.
 
+The calculator shows the selected favorite’s name while its portion is edited. For a confirmed slow meal linked to that favorite, the history shows up to five elapsed hours of sensor readings and recorded treatments. Time labels count from the confirmed eating time. Entries at the same instant share a clock label and retain their individual quantities. The stored forecast ends at its original horizon.
+
 ## Historical signal replay
 
 This local study asks whether a meal forecast that repeatedly underestimates observed glucose adds information about a subsequent high. It produces aggregate counts only. There are no changes to notifications, dosing, training or absorption.

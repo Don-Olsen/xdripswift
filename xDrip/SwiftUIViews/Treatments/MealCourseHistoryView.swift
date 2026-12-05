@@ -39,14 +39,19 @@ struct MealCourseHistoryView: View {
     @MainActor private func load() async {
         do {
             let uuid: String?
+            let favoriteID: UUID?
             switch source {
-            case .reminder(let id): uuid = id
+            case .reminder(let id):
+                uuid = id
+                favoriteID = nil
             case .favorite(let id):
+                favoriteID = id
                 uuid = try MealPlanReminderCoordinator.latestFavoriteMeal(favoriteID: id, coreDataManager: coreDataManager)
             }
             var result: MealCourseHistory?
             if let uuid {
-                result = try await MealCourseHistory.load(mealUUID: uuid, coreDataManager: coreDataManager)
+                result = try await MealCourseHistory.load(mealUUID: uuid, coreDataManager: coreDataManager,
+                                                          favoriteID: favoriteID)
             }
             try Task.checkCancellation()
             history = result
@@ -86,14 +91,22 @@ struct MealCourseHistoryChart: View {
             if history.forecast.isEmpty {
                 Text("Ingen gemt prognose fra måltidet.").font(.footnote).foregroundStyle(.secondary)
             }
-            ForEach(history.events, id: \.id) { event in
+            ForEach(eventGroups, id: \.key) { minute, events in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(event.date, format: .dateTime.hour().minute()).monospacedDigit()
-                        .foregroundStyle(.secondary)
-                    eventIcon(event).accessibilityHidden(true)
-                    Text(eventLabel(event))
+                    Text(minute, format: .dateTime.hour().minute()).monospacedDigit()
+                        .foregroundStyle(.secondary).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(events) { event in
+                            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                eventIcon(event).accessibilityHidden(true)
+                                Text(eventLabel(event))
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(Text("\(event.date, format: .dateTime.hour().minute()), \(eventLabel(event))"))
+                        }
+                    }
                 }
-                .font(.subheadline).accessibilityElement(children: .combine)
+                .font(.subheadline)
             }
         }
         .padding(.horizontal, 4)
@@ -133,9 +146,16 @@ struct MealCourseHistoryChart: View {
         .chartYScale(domain: valueRange)
         .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) }
         .chartXAxis {
-            AxisMarks(values: [history.startDate, end]) { mark in
-                AxisValueLabel(anchor: mark.index == 0 ? .topLeading : .topTrailing) {
-                    if let date = mark.as(Date.self) { Text(date, format: .dateTime.hour().minute()) }
+            let ticks = timeTicks
+            AxisMarks(values: ticks) { mark in
+                AxisValueLabel(anchor: mark.index == 0 ? .topLeading : mark.index == ticks.count - 1 ? .topTrailing : .top) {
+                    if let date = mark.as(Date.self) {
+                        if history.showsElapsedTime {
+                            Text(verbatim: elapsedLabel(at: date))
+                        } else {
+                            Text(date, format: .dateTime.hour().minute())
+                        }
+                    }
                 }
             }
         }
@@ -160,6 +180,33 @@ struct MealCourseHistoryChart: View {
             .frame(width: 19, height: 2).accessibilityHidden(true)
             Text(label)
         }
+    }
+
+    /// The markers keep their recorded instants. Only the list shares the visible clock minute.
+    var eventGroups: [(key: Date, value: [MealCourseHistory.Event])] {
+        Dictionary(grouping: history.events) { event in
+            Calendar.current.dateInterval(of: .minute, for: event.date)?.start ?? event.date
+        }.sorted { $0.key < $1.key }
+    }
+
+    var timeTicks: [Date] {
+        guard history.showsElapsedTime else { return [history.startDate, end] }
+        let meal = history.mealDate
+        let elapsed = history.endDate.timeIntervalSince(meal)
+        // The zero is eating time, even when the displayed insulin predates the meal.
+        guard elapsed >= 60 else { return [meal] }
+        if elapsed >= 3 * 3600 {
+            return [meal, meal.addingTimeInterval(2 * 3600), history.endDate]
+        }
+        return [meal, history.endDate]
+    }
+
+    func elapsedLabel(at date: Date) -> String {
+        let minutes = Int(date.timeIntervalSince(history.mealDate) / 60)
+        if minutes == 0 { return "Måltid" }
+        if minutes < 60 { return "+\(minutes) min" }
+        let remainder = minutes % 60
+        return remainder == 0 ? "+\(minutes / 60) t" : "+\(minutes / 60) t \(remainder) min"
     }
 
     private var end: Date { max(history.endDate, history.startDate.addingTimeInterval(60)) }

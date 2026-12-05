@@ -22,18 +22,20 @@ extension SnoozeParameters {
     ///     - isSnoozed : is the alert snoozed
     ///     - remainingSeconds : if the alert is snoozed, then this says how many seconds remaining
     public func getSnoozeValue() -> (isSnoozed:Bool, remainingSeconds:Int?) {
-        if let snoozeTimeStamp = snoozeTimeStamp, snoozePeriodInMinutes > 0 {
-            if Date(timeInterval: TimeInterval(Double(snoozePeriodInMinutes) * 60.0), since: snoozeTimeStamp) < Date() {
-                // snooze attributes are set, however they are expired
-                unSnooze() // set attributes to nil
-                return (false, nil)
-            } else {
-                // alert is still snoozed, calculate remaining seconds
-                return (true, Int((snoozeTimeStamp.toMillisecondsAsDouble() + Double(snoozePeriodInMinutes) * 60.0 * 1000.0 - Date().toMillisecondsAsDouble())/1000.0))
-            }
-        } else {
-            return (false, nil)
+        let now = Date()
+        guard let until = activeSnoozeUntil(at: now) else { return (false, nil) }
+        return (true, Int(until.timeIntervalSince(now)))
+    }
+
+    /// Reading an inactive individual pause under Snooze All must not modify its stored state.
+    func activeSnoozeUntil(at now: Date, clearExpired: Bool = true) -> Date? {
+        guard let start = snoozeTimeStamp, snoozePeriodInMinutes > 0 else { return nil }
+        let until = start.addingTimeInterval(Double(snoozePeriodInMinutes) * 60)
+        guard until >= now else {
+            if clearExpired { unSnooze() }
+            return nil
         }
+        return until
     }
 }
 

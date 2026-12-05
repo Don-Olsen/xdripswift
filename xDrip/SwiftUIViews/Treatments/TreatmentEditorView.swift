@@ -517,7 +517,7 @@ struct PenDoseCalculatorScreen: View {
                             .id(uuid)
                     } else {
                         mealCard
-                        if let favoriteID = viewModel.selectedFavoriteID {
+                        if let favoriteID = viewModel.selectedFavorite?.id {
                             MealCourseHistoryView(source: .favorite(favoriteID), coreDataManager: coreDataManager,
                                                   usesMgdl: viewModel.glucoseUnitIsMgdl)
                                 .id(favoriteID)
@@ -561,7 +561,7 @@ struct PenDoseCalculatorScreen: View {
             }
             .sheet(isPresented: $showsFavoriteMeals) {
                 PenFavoriteMealPicker(draftGrams: viewModel.carbohydratesText, draftKind: viewModel.mealKind,
-                                      select: viewModel.useFavoriteMeal)
+                                      select: viewModel.useFavoriteMeal, favoritesDidChange: viewModel.favoritesDidChange)
             }
             .sheet(item: $information) { snapshot in
                 PenDoseInformationView(snapshot: snapshot)
@@ -1100,10 +1100,16 @@ struct PenDoseCalculatorScreen: View {
                         favoriteMealsButton
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(title).font(.headline)
-                            Spacer(minLength: 0)
-                            favoriteMealsButton
+                        ViewThatFits(in: .horizontal) {
+                            HStack {
+                                Text(title).font(.headline)
+                                Spacer(minLength: 0)
+                                favoriteMealsButton
+                            }
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(title).font(.headline)
+                                favoriteMealsButton
+                            }
                         }
                         if let meal = viewModel.yesterdayMeal { yesterdayMealButton(meal) }
                     }
@@ -1128,10 +1134,23 @@ struct PenDoseCalculatorScreen: View {
             focusedField = nil
             showsFavoriteMeals = true
         } label: {
-            Image(systemName: "star").frame(minWidth: 44, minHeight: 44)
+            Group {
+                if let meal = viewModel.selectedFavorite {
+                    Label(meal.name, systemImage: "star.fill")
+                        .font(.subheadline)
+                        .labelStyle(.titleAndIcon)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Image(systemName: "star")
+                }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .accessibilityLabel("Favoritmåltider")
+        .accessibilityValue(Text(verbatim: viewModel.selectedFavorite?.name ?? ""))
         .accessibilityIdentifier("calculator.favoriteMeals")
     }
 

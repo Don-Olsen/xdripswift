@@ -319,6 +319,66 @@ final class LowSoonAlertTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testLowSoonRecordsOnlyActiveSnoozeDeadlinesAndIgnoresHighGroupSnoozes() throws {
+        let defaults = UserDefaults.standard
+        let suite = "LowSoonSnooze." + UUID().uuidString
+        let silenceDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let previousAll = defaults.snoozeAllAlertsUntilDate
+        let repeatKey = LowSoonAlertState.lastScheduledDefaultsKey
+        let previousRepeat = defaults.object(forKey: repeatKey)
+        defer {
+            defaults.snoozeAllAlertsUntilDate = previousAll
+            defaults.set(previousRepeat, forKey: repeatKey)
+            silenceDefaults.removePersistentDomain(forName: suite)
+        }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let manager = AlertManager(coreDataManager: core, soundPlayer: nil, silenceDefaults: silenceDefaults)
+        let type = AlertType(enabled: true, name: "Synthetic snooze", overrideMute: false, snooze: true,
+            snoozePeriod: 30, vibrate: false, soundName: "", alertEntries: nil,
+            nsManagedObjectContext: core.mainManagedObjectContext)
+        for kind in [AlertKind.lowSoon, .high, .fastrise] {
+            _ = AlertEntry(isDisabled: false, value: 80, triggerValue: 0, alertKind: kind,
+                start: 0, alertType: type, nsManagedObjectContext: core.mainManagedObjectContext)
+        }
+        let reference = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let allEnd = reference.addingTimeInterval(4)
+        let lowEnd = reference.addingTimeInterval(7)
+        let individual = manager.getSnoozeParameters(alertKind: .lowSoon)
+        let candidate = outcome(reference: reference)
+        // The repeat limit lets us witness eligibility without asking iOS for a notification.
+        defaults.set(reference, forKey: repeatKey)
+        func check(at date: Date, expected: LowSoonSnoozeEvidence?, line: UInt = #line) {
+            var stages = [ForecastAlertStage]()
+            var reasons = [String]()
+            manager.checkLowSoon(candidate, expectedReferenceDate: reference, expectedSensorID: "sensor-A",
+                expectedGlucoseMgdl: 95, at: date, observe: .init { stage, reason, decision, snooze in
+                    stages.append(stage)
+                    if let reason { reasons.append(reason) }
+                    XCTAssertEqual(decision, date, line: line)
+                    XCTAssertEqual(snooze, expected, line: line)
+                })
+            XCTAssertEqual(stages, expected == nil ? [.eligible, .skipped] : [.skipped], line: line)
+            XCTAssertEqual(reasons, [expected == nil ? "repeatLimit" : "snoozed"], line: line)
+        }
+
+        defaults.snoozeAllAlertsUntilDate = allEnd
+        check(at: reference, expected: .init(allUntil: allEnd, lowSoonUntil: nil))
+        individual.snooze(snoozePeriodInMinutes: 1, at: lowEnd.addingTimeInterval(-60))
+        check(at: reference, expected: .init(allUntil: allEnd, lowSoonUntil: lowEnd))
+        // Snooze All expires at its deadline. The individual pause includes its final instant.
+        check(at: allEnd, expected: .init(allUntil: nil, lowSoonUntil: lowEnd))
+        check(at: lowEnd, expected: .init(allUntil: nil, lowSoonUntil: lowEnd))
+        check(at: lowEnd.addingTimeInterval(1), expected: nil)
+
+        for (index, kind) in [AlertKind.high, .fastrise].enumerated() {
+            let at = lowEnd.addingTimeInterval(Double(index + 2))
+            manager.applyHighNotificationSnooze(kind, receivedAt: at, now: at)
+            XCTAssertEqual(SelectiveAlarmSilence.until(defaults: silenceDefaults), at.addingTimeInterval(1800))
+            check(at: at, expected: nil)
+        }
+    }
+
     func testJournalPreservesTypedEvidenceAndIncompleteLastLine() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -352,8 +412,16 @@ final class LowSoonAlertTests: XCTestCase {
                               computedAt: now.addingTimeInterval(40), currentMgdl: 100,
                               predicted30Mgdl: 75, iobUnits: 2.0, sensorID: "sensor-A",
                               status: .noWarning, detail: nil))
+        let snooze = LowSoonSnoozeEvidence(allUntil: now.addingTimeInterval(1500),
+                                          lowSoonUntil: now.addingTimeInterval(300))
+        journal.enqueue(.init(referenceDate: now.addingTimeInterval(50),
+                              computedAt: now.addingTimeInterval(50), currentMgdl: 100,
+                              predicted30Mgdl: 72, iobUnits: 2.0, sensorID: "sensor-A",
+                              status: .suppressed, detail: "snoozed", snooze: snooze))
         let recovered = await journal.records(from: now, to: now.addingTimeInterval(60))
-        XCTAssertEqual(recovered.map(\.status), [.warningRequested, .noWarning])
+        XCTAssertEqual(recovered.map(\.status), [.warningRequested, .noWarning, .suppressed])
+        XCTAssertEqual(recovered.last?.snooze, snooze)
+        XCTAssertEqual(recovered.last?.detail, "snoozed")
     }
 
     func testLegacyJournalJSONDecodesWithoutInventingNewPolicyEvidence() throws {
@@ -371,6 +439,7 @@ final class LowSoonAlertTests: XCTestCase {
         XCTAssertNil(record.windowEnd)
         XCTAssertNil(record.minimumMgdl)
         XCTAssertNil(record.minimumDate)
+        XCTAssertNil(record.snooze)
     }
 
     func testJournalPrunesOnlyOldKnownDailyFiles() async throws {

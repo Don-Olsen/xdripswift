@@ -580,13 +580,15 @@ final class GlucoseForecastLog: @unchecked Sendable {
     }
 
     func alertStage(readingID: String, sensorID: String?, reference: Date, direction: ForecastAlertDirection,
-                    stage: ForecastAlertStage, reason: String? = nil, decisionAt: Date, at: Date = .now) {
+                    stage: ForecastAlertStage, reason: String? = nil, decisionAt: Date, at: Date = .now,
+                    snooze: LowSoonSnoozeEvidence? = nil) {
         worker.async { [self] in
             var record = ForecastAlertObservation(recordType: .alertStage, appBuild: alertBuild, readingID: readingID,
                 sensorID: sensorID, reference: reference, decisionAt: decisionAt, at: at)
             record.direction = direction
             record.stage = stage
             record.reason = reason
+            record.snooze = snooze
             _ = appendAlert(record)
         }
     }

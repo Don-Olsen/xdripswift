@@ -102,6 +102,12 @@ enum LowSoonAlertState {
     }
 }
 
+/// Absolute deadlines seen by the low warning at its decision time. Both pauses can be active.
+struct LowSoonSnoozeEvidence: Codable, Equatable, Sendable {
+    let allUntil: Date?
+    let lowSoonUntil: Date?
+}
+
 /// Prospective local evidence. `warningRequested` proves only that iOS accepted the request;
 /// it cannot prove that an alert appeared on the phone or paired Watch.
 struct LowSoonEvaluationRecord: Codable, Sendable {
@@ -121,6 +127,7 @@ struct LowSoonEvaluationRecord: Codable, Sendable {
     let sensorID: String?
     let status: Status
     let detail: String?
+    let snooze: LowSoonSnoozeEvidence?
     /// Absent in legacy records, whose decision used only referenceDate + 30 minutes.
     let policyVersion: String?
     let windowStart: Date?
@@ -131,7 +138,7 @@ struct LowSoonEvaluationRecord: Codable, Sendable {
     init(referenceDate: Date?, computedAt: Date, currentMgdl: Double?, predicted30Mgdl: Double?,
          iobUnits: Double?, sensorID: String?, status: Status, detail: String?,
          policyVersion: String? = nil, windowStart: Date? = nil, windowEnd: Date? = nil,
-         minimumMgdl: Double? = nil, minimumDate: Date? = nil) {
+         minimumMgdl: Double? = nil, minimumDate: Date? = nil, snooze: LowSoonSnoozeEvidence? = nil) {
         self.referenceDate = referenceDate
         self.computedAt = computedAt
         self.currentMgdl = currentMgdl
@@ -140,6 +147,7 @@ struct LowSoonEvaluationRecord: Codable, Sendable {
         self.sensorID = sensorID
         self.status = status
         self.detail = detail
+        self.snooze = snooze
         self.policyVersion = policyVersion
         self.windowStart = windowStart
         self.windowEnd = windowEnd

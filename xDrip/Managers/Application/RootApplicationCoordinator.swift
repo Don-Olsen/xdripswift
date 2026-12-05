@@ -252,9 +252,9 @@ struct InitialCalibrationRequestGate {
         }
 
         func observer(_ direction: ForecastAlertDirection, decisionAt: Date) -> AlertManager.ForecastStageObserver {
-            { stage, reason, date in
+            .init { stage, reason, date, snooze in
                 GlucoseForecastLog.shared.alertStage(readingID: id, sensorID: sensorID, reference: measuredAt,
-                    direction: direction, stage: stage, reason: reason, decisionAt: decisionAt, at: date)
+                    direction: direction, stage: stage, reason: reason, decisionAt: decisionAt, at: date, snooze: snooze)
             }
         }
     }

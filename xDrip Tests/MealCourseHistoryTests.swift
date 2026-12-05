@@ -48,17 +48,18 @@ import XCTest
             row.calculatedValue = value
             return row
         }
-        func pizza(prebolus: Int = 0) throws {
+        func pizza(prebolus: Int = 0, favoriteID: UUID? = nil) throws {
             let meal = row(.Carbs, 60, at: mealDate, id: mealID)
             meal.mealKindRaw = TreatmentMealKind.slow.rawValue
             meal.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
             row(.Insulin, 4, at: minute(prebolus), id: bolusID)
             try store.stage(.init(mealUUID: mealID, bolusUUID: bolusID, loggedAt: minute(prebolus),
                 plannedAt: nil, grams: 60, pizzaSettings: .init(isEnabled: true, percentageNow: 70, reminderMinutes: 90),
-                mealKind: .slow))
+                mealKind: .slow, favoriteID: favoriteID))
         }
-        func load(_ minute: Int = 90) async throws -> MealCourseHistory? {
-            try await MealCourseHistory.load(mealUUID: mealID, coreDataManager: core, store: store,
+        func load(_ minute: Int = 90, favoriteID: UUID? = nil) async throws -> MealCourseHistory? {
+            try await MealCourseHistory.load(mealUUID: mealID, coreDataManager: core,
+                                             favoriteID: favoriteID, store: store,
                                              now: self.minute(minute), log: log, defaults: defaults)
         }
 
@@ -89,6 +90,53 @@ import XCTest
                     sensorIdentity: sensorID, knownReference: samples.last, computedAt: minute(computedMinute),
                     horizonMinutes: 120))
         }
+    }
+
+    func testOnlyRecordedSlowFavoriteExtendsMeasuredHistoryWithoutExtendingForecast() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let favoriteID = UUID()
+        try f.pizza(favoriteID: favoriteID)
+        f.reading(120, minute: 1)
+        f.reading(165, minute: 180)
+        f.reading(160, minute: 300)
+        f.reading(155, minute: 301)
+        f.row(.Carbs, 15, at: f.minute(180))
+        f.row(.Insulin, 1, at: f.minute(300))
+        f.row(.Insulin, 2, at: f.minute(301))
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        f.log.enqueue(try f.snapshot(mealUUID: f.mealID, sensorID: f.sensor.id))
+        f.log.waitUntilIdle()
+
+        let finished = try await f.load(310, favoriteID: favoriteID)
+        let course = try XCTUnwrap(finished)
+        XCTAssertTrue(course.showsElapsedTime)
+        XCTAssertEqual(course.endDate, f.minute(300))
+        XCTAssertEqual(course.glucoseSegments.map { $0.map(\.date) }, [[f.minute(1)], [f.minute(180)], [f.minute(300)]])
+        XCTAssertTrue(course.hasGlucoseGaps)
+        XCTAssertEqual(course.events.filter { $0.kind == .carbohydrates }.map(\.date), [f.minute(180)])
+        XCTAssertEqual(course.events.filter { $0.kind == .insulin }.map(\.date), [f.minute(0), f.minute(300)])
+        XCTAssertEqual(course.forecast.last?.date, f.minute(121))
+
+        let elapsed = try await f.load(175, favoriteID: favoriteID)
+        XCTAssertEqual(elapsed?.endDate, f.minute(175))
+        XCTAssertEqual(elapsed?.glucoseSegments.last?.last?.date, f.minute(1))
+        XCTAssertEqual(elapsed?.events.last?.date, f.mealDate)
+        let reminder = try await f.load(310)
+        XCTAssertEqual(reminder?.endDate, f.minute(121))
+        XCTAssertEqual(reminder?.showsElapsedTime, false)
+        let mismatch = try await f.load(310, favoriteID: UUID())
+        XCTAssertNil(mismatch)
+
+        let meal = try XCTUnwrap(TreatmentEntryAccessor(coreDataManager: f.core)
+            .getTreatments(localUUIDs: [f.mealID]).first)
+        meal.mealKindRaw = TreatmentMealKind.normal.rawValue
+        meal.modifiedAt = f.minute(5)
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let ordinary = try await f.load(310, favoriteID: favoriteID)
+        XCTAssertEqual(ordinary?.endDate, f.minute(120))
+        XCTAssertEqual(ordinary?.showsElapsedTime, false)
+        XCTAssertEqual(ordinary?.forecast.isEmpty, true)
     }
 
     func testReminderOnlyShowsActuallyCommittedTreatmentsAcrossBothSnackPathsAndReopening() async throws {
@@ -257,8 +305,51 @@ extension MealCourseHistoryTests {
         }, forecast: Array(stride(from: 0, through: 60, by: 5)).map {
             .init(date: t($0), glucoseMgdl: 110 + Double($0) * 0.4)
         })
+        let existing = MealCourseHistoryChart(title: "", history: history, usesMgdl: false)
+        XCTAssertEqual(existing.timeTicks, [start, t(90)])
+        try renderCharts(history, slowFavorite: false)
+    }
+
+    func testElapsedAxisStartsAtMealAndOnlyLabelsElapsedTime() {
+        let start = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        func t(_ minutes: Int) -> Date { start.addingTimeInterval(Double(minutes) * 60) }
+        for (minutes, expected, lastLabel) in [(0, [0], "Måltid"), (14, [0, 14], "+14 min"),
+                                               (90, [0, 90], "+1 t 30 min"), (120, [0, 120], "+2 t"),
+                                               (215, [0, 120, 215], "+3 t 35 min"), (300, [0, 120, 300], "+5 t")] {
+            let history = MealCourseHistory(mealDate: start, startDate: t(-10), endDate: t(minutes),
+                                            events: [], glucoseSegments: [], forecast: [], showsElapsedTime: true)
+            let chart = MealCourseHistoryChart(title: "", history: history, usesMgdl: false)
+            XCTAssertEqual(chart.timeTicks, expected.map(t))
+            XCTAssertEqual(chart.elapsedLabel(at: t(minutes)), lastLabel)
+        }
+    }
+
+    func testRenderFiveHourFavoriteWithMealTimeGroupsAndActualRecordedEvents() throws {
+        let start = Date(timeIntervalSince1970: 1_796_144_400)
+        func t(_ minutes: Int) -> Date { start.addingTimeInterval(Double(minutes) * 60) }
+        let history = MealCourseHistory(mealDate: start, startDate: t(-10), endDate: t(300), events: [
+            .init(id: "prebolus", date: t(-10), amount: 3, kind: .insulin),
+            .init(id: "meal", date: start, amount: 60, kind: .meal),
+            .init(id: "snack", date: t(45), amount: 15, kind: .carbohydrates),
+            .init(id: "dose", date: t(45).addingTimeInterval(12), amount: 1, kind: .insulin)
+        ], glucoseSegments: [Array(stride(from: -10, through: 100, by: 5)),
+                             Array(stride(from: 125, through: 300, by: 5))].map { minutes in
+            minutes.map { minute in
+                let lateRise = Double(min(90, max(0, minute - 150))) * 0.6
+                return .init(date: t(minute), glucoseMgdl: 115 + lateRise)
+            }
+        }, forecast: Array(stride(from: 0, through: 120, by: 5)).map { minute in
+            .init(date: t(minute), glucoseMgdl: 115 + Double(minute) * 0.11)
+        }, showsElapsedTime: true)
+        let chart = MealCourseHistoryChart(title: "", history: history, usesMgdl: false)
+        XCTAssertEqual(chart.eventGroups.map(\.key), [t(-10), start, t(45)])
+        XCTAssertEqual(chart.eventGroups.map { $0.value.map(\.id) }, [["prebolus"], ["meal"], ["snack", "dose"]])
+        try renderCharts(history, slowFavorite: true)
+    }
+
+    private func renderCharts(_ history: MealCourseHistory, slowFavorite: Bool) throws {
         for (width, large) in [(360.0, false), (320.0, true)] {
-            let chart = MealCourseHistoryChart(title: large ? "Sidste gang du spiste dette" : "Siden måltidet",
+            let chart = MealCourseHistoryChart(title: (slowFavorite || large) ? "Sidste gang du spiste dette" : "Siden måltidet",
                                               history: history, usesMgdl: large)
                 .padding().frame(width: width).background(Color(.systemBackground))
                 .environment(\.colorScheme, .dark).environment(\.dynamicTypeSize, large ? .accessibility2 : .large)
@@ -269,7 +360,11 @@ extension MealCourseHistoryTests {
             let image = try XCTUnwrap(renderer.uiImage)
             XCTAssertGreaterThan(image.size.height, 180)
             let attachment = XCTAttachment(image: image)
-            attachment.name = large ? "Favorit-stor-tekst" : "Pizzapaamindelse-syntetisk"
+            if slowFavorite {
+                attachment.name = large ? "Fem-timer-stor-tekst" : "Fem-timer-normal-tekst"
+            } else {
+                attachment.name = large ? "Favorit-stor-tekst" : "Pizzapaamindelse-syntetisk"
+            }
             attachment.lifetime = .keepAlways
             add(attachment)
         }

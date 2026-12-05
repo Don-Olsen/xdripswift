@@ -62,6 +62,7 @@ struct PenFavoriteMealPicker: View {
     let draftGrams: String
     let draftKind: TreatmentMealKind
     let select: (PenFavoriteMeal) -> Bool
+    let favoritesDidChange: ([PenFavoriteMeal]) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var meals = [PenFavoriteMeal]()
@@ -125,6 +126,7 @@ struct PenFavoriteMealPicker: View {
     private func update(_ change: () throws -> [PenFavoriteMeal]) {
         do {
             meals = try change()
+            favoritesDidChange(meals)
             editorPath.removeAll()
         } catch { showsError = true }
     }

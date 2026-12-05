@@ -62,6 +62,31 @@ import XCTest
         XCTAssertEqual(model.carbohydratesText, "15")
     }
 
+    func testRenamingOrDeletingSelectedFavoritePreservesReviewedDraft() {
+        let model = PenDoseCalculatorViewModel(coreDataManager: CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName))
+        defer { model.stop() }
+        var pizza = PenFavoriteMeal(name: "Pizza", grams: 60, kind: .slow)
+        let bread = PenFavoriteMeal(name: "Brød", grams: 30, kind: .normal)
+        XCTAssertTrue(model.useFavoriteMeal(pizza))
+        model.carbohydratesText = "45"
+        model.insulinToLogText = "1"
+
+        pizza.name = "Min pizza"
+        pizza.kind = .normal
+        pizza.grams = 90
+        model.favoritesDidChange([bread, pizza])
+        XCTAssertEqual(model.selectedFavorite?.name, "Min pizza")
+        XCTAssertEqual(model.selectedFavorite?.id, pizza.id)
+        XCTAssertEqual(model.carbohydratesText, "45")
+        XCTAssertEqual(model.mealKind, .slow)
+        XCTAssertEqual(model.insulinToLogText, "1")
+
+        model.favoritesDidChange([bread])
+        XCTAssertNil(model.selectedFavorite)
+        XCTAssertEqual(model.carbohydratesText, "45")
+        XCTAssertEqual(model.insulinToLogText, "1")
+    }
+
     func testFavoriteSelectionIsOnlyRecordedAtLogWithTheReviewedPortion() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -77,20 +102,23 @@ import XCTest
             try MealPlanReminderCoordinator.latestFavoriteMeal(favoriteID: id, coreDataManager: core, store: store)
         }
 
+        XCTAssertNil(model.selectedFavorite)
         XCTAssertTrue(model.useFavoriteMeal(other))
+        XCTAssertEqual(model.selectedFavorite?.name, "Brød")
         XCTAssertTrue(model.useFavoriteMeal(favorite))
         model.carbohydratesText = "45"
         model.insulinToLogText = "0"
         XCTAssertFalse(model.requestLog())
         XCTAssertEqual(model.confirmationDraft?.favoriteID, favorite.id)
         model.cancelLogConfirmation()
+        XCTAssertEqual(model.selectedFavorite, favorite)
         XCTAssertTrue(try store.allMetadata().isEmpty)
         XCTAssertNil(try latest(favorite.id))
         XCTAssertFalse(model.requestLog())
         let mealID = try XCTUnwrap(model.confirmationDraft?.operation.mealUUID)
         let saved = await model.confirmLog()
         XCTAssertTrue(saved)
-        XCTAssertNil(model.selectedFavoriteID)
+        XCTAssertNil(model.selectedFavorite)
         XCTAssertEqual(try latest(favorite.id), mealID)
         XCTAssertNil(try latest(other.id))
         XCTAssertEqual(try store.metadata(for: mealID)?.lastStoredMealGrams, 45)

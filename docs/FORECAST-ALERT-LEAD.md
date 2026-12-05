@@ -8,6 +8,8 @@ On each eligible persisted sensor reading the normal alert route runs first, reg
 
 The experiment compares the longer window alone with one additional signal. It compares two actual readings about five minutes apart to the same previously saved curve with matching sensor, input source and treatment revision. Both differences must exceed or equal 9 mg/dL in the same direction. The most recent movement, five-minute change and 15-minute slope must agree. The smaller absolute difference ramps into the experimental curve over 15 minutes. A restart needs a new prior curve. The rule takes inspiration from the observed-versus-expected glucose change used in [Trio predictions](https://triodocs.org/usage/interface/).
 
+A low warning skipped during a snooze keeps the reason `snoozed`. Its stage in the local evaluation export and its entry in the Low Soon journal include `snooze.allUntil` for Snooze All and `snooze.lowSoonUntil` for the individual Low Soon pause. Each field records the active deadline at decision time; both can be present. Older entries with only `snoozed` have unknown scope.
+
 Windows, thresholds and vetoes are recorded even when the candidate cannot generate a signal. A neutral high orientation is evaluated separately when active insulin and the lack of a positive pen suggestion explain the veto. All candidate methods run silently. The settings, control of measured alarms, ordinary warnings and their existing snooze intervals are independent of this evaluation.
 
 ## Silent personal-model comparison

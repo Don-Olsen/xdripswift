@@ -365,7 +365,14 @@ public class AlertManager: NSObject {
         return immediateNotificationCreated
     }
 
-    typealias ForecastStageObserver = @MainActor (ForecastAlertStage, String?, Date) -> Void
+    struct ForecastStageObserver {
+        let record: @MainActor (ForecastAlertStage, String?, Date, LowSoonSnoozeEvidence?) -> Void
+
+        @MainActor func callAsFunction(_ stage: ForecastAlertStage, _ reason: String?, _ at: Date,
+                                       snooze: LowSoonSnoozeEvidence? = nil) {
+            record(stage, reason, at, snooze)
+        }
+    }
 
     /// The low warning uses the validated minimum within the next 30 minutes. It is
     /// independent of Home's visibility, ML correction, planned meals and the chart horizon.
@@ -378,7 +385,7 @@ public class AlertManager: NSObject {
                       at now: Date = .now, observe: ForecastStageObserver? = nil) {
         let result = outcome.result
         func record(_ status: LowSoonEvaluationRecord.Status, detail: String? = nil,
-                    prediction: LowSoonAlertPolicy.ValidatedPrediction? = nil) {
+                    prediction: LowSoonAlertPolicy.ValidatedPrediction? = nil, snooze: LowSoonSnoozeEvidence? = nil) {
             LowSoonEvaluationJournal.shared.enqueue(.init(
                 referenceDate: expectedReferenceDate, computedAt: now,
                 currentMgdl: outcome.referenceGlucoseMgdl,
@@ -386,7 +393,7 @@ public class AlertManager: NSObject {
                 sensorID: expectedSensorID, status: status, detail: detail,
                 policyVersion: LowSoonAlertPolicy.version,
                 windowStart: prediction?.windowStart, windowEnd: prediction?.windowEnd,
-                minimumMgdl: prediction?.minimumMgdl, minimumDate: prediction?.minimumDate
+                minimumMgdl: prediction?.minimumMgdl, minimumDate: prediction?.minimumDate, snooze: snooze
             ))
         }
 
@@ -408,10 +415,12 @@ public class AlertManager: NSObject {
             record(.suppressed, detail: "disabled", prediction: validated)
             return
         }
-        guard !(UserDefaults.standard.snoozeAllAlertsUntilDate.map { $0 > now } ?? false),
-              !getSnoozeParameters(alertKind: kind).getSnoozeValue().isSnoozed else {
-            observe?(.skipped, "snoozed", now)
-            record(.suppressed, detail: "snoozed", prediction: validated)
+        let allUntil = UserDefaults.standard.snoozeAllAlertsUntilDate.flatMap { $0 > now ? $0 : nil }
+        let lowSoonUntil = getSnoozeParameters(alertKind: kind).activeSnoozeUntil(at: now, clearExpired: allUntil == nil)
+        if allUntil != nil || lowSoonUntil != nil {
+            let snooze = LowSoonSnoozeEvidence(allUntil: allUntil, lowSoonUntil: lowSoonUntil)
+            observe?(.skipped, "snoozed", now, snooze: snooze)
+            record(.suppressed, detail: "snoozed", prediction: validated, snooze: snooze)
             return
         }
         // A disabled or snoozed rule is not an evaluated opportunity, even when this particular

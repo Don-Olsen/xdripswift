@@ -245,14 +245,21 @@ final class ForecastAlertObservationTests: XCTestCase {
         let log = GlucoseForecastLog(directory: dir.appendingPathComponent("journal"), clock: { now })
         log.observeAlert(readingID: "saved", sensorID: sensor.id, reference: base, currentMgdl: 120,
                          at: minute(1), highLimitMgdl: 180, outcome: nil)
+        let snooze = LowSoonSnoozeEvidence(allUntil: nil, lowSoonUntil: minute(46))
+        log.alertStage(readingID: "saved", sensorID: sensor.id, reference: base, direction: .low,
+                       stage: .skipped, reason: "snoozed", decisionAt: minute(1), at: minute(1), snooze: snooze)
         let bundle = try log.exportEvaluationForTesting(coreDataManager: core, to: dir.appendingPathComponent("evaluation"))
         XCTAssertEqual(bundle.urls.map(\.lastPathComponent), ["forecast.csv", "actual-glucose.csv", "coverage.txt", "alert-observations.jsonl"])
         let actual = try String(contentsOf: bundle.urls[1], encoding: .utf8)
         XCTAssertTrue(actual.contains("146.5,sensor:sensor,sensor"))
         XCTAssertEqual(try String(contentsOf: bundle.urls[0], encoding: .utf8).split(whereSeparator: \.isNewline).count, 1)
-        let row = try GlucoseForecastLogSnapshot.decoder().decode(ForecastAlertObservation.self, from: Data(contentsOf: bundle.urls[3]))
-        XCTAssertEqual(row.reason, "missingOutcome")
-        XCTAssertTrue(try XCTUnwrap(row.windows).allSatisfy { !$0.covered })
+        let rows = try Data(contentsOf: bundle.urls[3]).split(separator: 10).map {
+            try GlucoseForecastLogSnapshot.decoder().decode(ForecastAlertObservation.self, from: Data($0))
+        }
+        XCTAssertEqual(rows.map(\.reason), ["missingOutcome", "snoozed"])
+        XCTAssertTrue(try XCTUnwrap(rows.first?.windows).allSatisfy { !$0.covered })
+        XCTAssertNil(rows.first?.snooze)
+        XCTAssertEqual(rows.last?.snooze, snooze)
         XCTAssertFalse(context.hasChanges)
     }
 

@@ -18,6 +18,7 @@ struct MealCourseHistory: Sendable {
     let events: [Event]
     let glucoseSegments: [[Point]]
     let forecast: [Point]
+    var showsElapsedTime = false
 
     var hasGlucoseGaps: Bool {
         guard glucoseSegments.count == 1, let first = glucoseSegments.first?.first,
@@ -28,11 +29,13 @@ struct MealCourseHistory: Sendable {
 
     /// The store and the log stay independent. A missing prediction cannot hide the meal.
     @MainActor static func load(mealUUID: String, coreDataManager: CoreDataManager,
+                                favoriteID: UUID? = nil,
                                 store: MealPlanMetadataStore? = nil, now: Date = .now,
                                 log: GlucoseForecastLog = .shared,
                                 defaults: UserDefaults = .standard) async throws -> Self? {
         guard UUID(uuidString: mealUUID) != nil else { return nil }
         let metadata = try (store ?? .shared).metadata(for: mealUUID)
+        if let favoriteID, favoriteID != metadata?.favoriteID { return nil }
         guard let coordinator = coreDataManager.privateManagedObjectContext.persistentStoreCoordinator,
               !coordinator.persistentStores.isEmpty,
               !TreatmentSourceCutover.hasInvalidStoredValue(defaults: defaults),
@@ -60,8 +63,10 @@ struct MealCourseHistory: Sendable {
             guard anchors.count == 1, let meal = anchors.first, meal.isConfirmedMeal,
                   !meal.treatmentdeleted, meal.value.isFinite, meal.value > 0, meal.date <= now else { return nil }
             let mealDate = meal.date
-            let ordinaryEnd = min(now, max(mealDate.addingTimeInterval(120 * 60),
-                                           metadata?.pizzaReminderAt ?? mealDate))
+            let slowFavorite = favoriteID != nil && meal.mealKind == .slow
+            let usualEnd = max(mealDate.addingTimeInterval(120 * 60), metadata?.pizzaReminderAt ?? mealDate)
+            // Only measured history extends. The saved forecast retains its original horizon.
+            let ordinaryEnd = min(now, slowFavorite ? mealDate.addingTimeInterval(5 * 3600) : usualEnd)
             // Allow the whole saved two-hour curve if its first CGM was just after eating.
             let end = min(now, max(ordinaryEnd, mealDate.addingTimeInterval(120 * 60 + GlucoseForecastEngine.maximumGlucoseAge)))
             // A linked prebolus can precede the confirmed eating time, e.g. for planned meals.
@@ -105,7 +110,7 @@ struct MealCourseHistory: Sendable {
             let segments = Self.measuredSegments(try context.fetch(readings))
             return CourseRead(start: start, end: ordinaryEnd, mealDate: mealDate, grams: meal.value,
                 duration: meal.effectiveCarbohydrateDurationMinutes, revisedAt: meal.knownAtForCurrentRevision,
-                legacyDate: legacyDate,
+                slowFavorite: slowFavorite, legacyDate: legacyDate,
                 linked: events.first { $0.id == metadata?.bolusUUID && $0.kind == .insulin },
                 events: events, segments: segments)
         }
@@ -134,7 +139,8 @@ struct MealCourseHistory: Sendable {
             segment.prefix(while: { $0.date <= end }).map { Point(date: $0.date, glucoseMgdl: $0.glucoseMgdl) }
         }.filter { !$0.isEmpty }
         return Self(mealDate: read.mealDate, startDate: read.start, endDate: end,
-                    events: read.events.filter { $0.date <= end }, glucoseSegments: segments, forecast: forecast)
+                    events: read.events.filter { $0.date <= end }, glucoseSegments: segments,
+                    forecast: forecast, showsElapsedTime: read.slowFavorite)
     }
 
     /// Legacy snapshots lack treatment IDs. Only the original, unedited, simultaneous
@@ -164,6 +170,7 @@ struct MealCourseHistory: Sendable {
         let grams: Double
         let duration: Double
         let revisedAt: Date?
+        let slowFavorite: Bool
         let legacyDate: Date?
         let linked: Event?
         let events: [Event]

@@ -75,6 +75,7 @@ struct ForecastAlertObservation: Codable, Sendable {
     var direction: ForecastAlertDirection?
     var stage: ForecastAlertStage?
     var reason: String?
+    var snooze: LowSoonSnoozeEvidence?
     var currentMgdl: Double?
     var highLimitMgdl: Double?
     var activeInsulinUnits: Double?

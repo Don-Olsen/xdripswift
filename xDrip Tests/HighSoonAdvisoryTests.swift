@@ -98,7 +98,7 @@ final class HighSoonAdvisoryTests: XCTestCase {
             manager.checkHighSoon(candidate, expectedReferenceDate: now, expectedSensorID: "synthetic-sensor",
                 expectedGlucoseMgdl: 175, at: now, defaults: defaults,
                 schedule: { _, reply in completion = reply }, clearNotifications: {},
-                mealQuietState: { (quiet, 0) }, observe: { stage, reason, _ in
+                mealQuietState: { (quiet, 0) }, observe: .init { stage, reason, _, _ in
                     events.append(stage)
                     if let reason { reasons.append(reason) }
                     if stage == .accepted { accepted.fulfill() }
