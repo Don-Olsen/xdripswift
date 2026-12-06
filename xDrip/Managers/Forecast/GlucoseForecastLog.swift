@@ -441,7 +441,98 @@ private struct ForecastEvaluationCoverage {
     }
 }
 
-/// Serial, bounded-memory IO. One daily file is indexed lazily; at most two indexes
+/// Paired evidence for a *verified* iPhone pen registration. Never used by the
+/// calculator, safety forecast, alarm evaluator, ML or treatment synchronizers.
+struct PenDoseObservation: Codable, Sendable {
+    enum Status: String, Codable, Sendable {
+        case matched, differentDose, plannedMeal, unavailable, stale, noSuggestion, manualGlucose, blocked
+    }
+
+    /// Memory only, captured at Log before saving invalidates the treatment revision.
+    /// The journal worker must not consult mutable UI, settings or the database.
+    struct Capture: Sendable {
+        let draft: PenDoseLogDraft
+        let status: Status
+        let suggestedNowUnits: Double?
+        let iobUnits: Double?
+        let cobUsedGrams: Double?
+        let context: CarbohydrateAdviceContext?
+    }
+
+    let recordType: String
+    let schemaVersion: Int
+    let appBuild: String
+    let engineVersion: String
+    let bolusUUID: String
+    let loggedAt: Date
+    let committedAt: Date
+    let insulinUnits: Double
+    let carbohydrateGrams: Double
+    let mealUUID: String?
+    let mealKind: String?
+    let mealDate: Date?
+    let referenceDate: Date?
+    let sensorID: String?
+    let suggestedNowUnits: Double?
+    let matchesSuggestion: Bool
+    let iobUnits: Double?
+    let cobUsedGrams: Double?
+    private(set) var status: Status
+    private(set) var baseline = [GlucoseForecastLogSnapshot.Point]()
+    private(set) var scenario = [GlucoseForecastLogSnapshot.Point]()
+
+    init(_ capture: Capture, committedAt: Date, appBuild: String) {
+        let draft = capture.draft
+        recordType = "penObservation"
+        schemaVersion = 1
+        self.appBuild = appBuild
+        engineVersion = GlucoseForecastEngine.engineVersion
+        bolusUUID = draft.operation.bolusUUID
+        loggedAt = draft.loggedAt
+        self.committedAt = committedAt
+        insulinUnits = draft.insulinUnits
+        carbohydrateGrams = draft.carbohydrateGrams
+        mealUUID = carbohydrateGrams > 0 ? draft.operation.mealUUID : nil
+        mealKind = carbohydrateGrams > 0 ? draft.mealKind.rawValue : nil
+        mealDate = carbohydrateGrams > 0 ? (draft.plannedDate ?? loggedAt) : nil
+        referenceDate = capture.context?.forecast.referenceDate
+        sensorID = capture.context?.forecast.referenceSensorID
+        suggestedNowUnits = capture.suggestedNowUnits
+        matchesSuggestion = capture.suggestedNowUnits.map { abs($0 - draft.insulinUnits) < 1e-8 } ?? false
+        iobUnits = capture.iobUnits
+        cobUsedGrams = capture.cobUsedGrams
+        status = capture.status
+        guard status == .matched else { return }
+        guard matchesSuggestion else { status = .differentDose; return }
+        guard let context = capture.context, let referenceDate,
+              let sensitivity = context.sensitivityMgdlPerUnit,
+              let ratio = context.carbohydrateRatioGramsPerUnit else { status = .unavailable; return }
+        guard (0...GlucoseForecastEngine.maximumGlucoseAge).contains(loggedAt.timeIntervalSince(referenceDate)),
+              context.computedAt <= loggedAt, committedAt >= loggedAt else { status = .stale; return }
+        // Reapply only the committed quantities at their exact onset, never the earlier
+        // chart preview time, an already logged pizza, or the remainder of a split dose.
+        var added = [TherapyTreatment(date: loggedAt, amount: insulinUnits, isIOB: true)]
+        if carbohydrateGrams > 0 {
+            added.append(TherapyTreatment(date: loggedAt, amount: carbohydrateGrams,
+                isIOB: false, carbohydrateDurationMinutes: draft.mealKind.durationMinutes))
+        }
+        guard let points = GlucoseForecastEngine.scenarioPoints(base: context.forecast, proposed: added,
+            sensitivityMgdlPerUnit: sensitivity, carbohydrateRatioGramsPerUnit: ratio,
+            settings: context.snapshot.therapySettings) else { status = .unavailable; return }
+        // The overlay inserts extra onset points. Pair only the original 5-minute grid.
+        let dates = Set(context.forecast.points.map(\.date))
+        let paired = points.filter { dates.contains($0.date) }
+        guard paired.count == context.forecast.points.count else { status = .unavailable; return }
+        func grid(_ curve: [GlucoseForecastPoint]) -> [GlucoseForecastLogSnapshot.Point] {
+            curve.map { .init(offsetMinutes: Int(($0.date.timeIntervalSince(referenceDate) / 60).rounded()),
+                              glucoseMgdl: $0.glucoseMgdl) }
+        }
+        baseline = grid(context.forecast.points)
+        scenario = grid(paired)
+    }
+}
+
+/// Serial, bounded-memory IO. One daily file is indexed lazily; at most four indexes
 /// are kept. A normal minute append never re-reads the previous 400 days.
 final class GlucoseForecastLog: @unchecked Sendable {
     struct AlertMLProvider {
@@ -493,6 +584,26 @@ final class GlucoseForecastLog: @unchecked Sendable {
         worker.async { [self] in
             do { try append(snapshot); lastDiagnostic = nil }
             catch { indexes.removeAll(); indexOrder.removeAll(); report(error as? GlucoseForecastLogFailure ?? .io) }
+        }
+    }
+
+    func observeCommittedPenDose(_ capture: PenDoseObservation.Capture, committedAt: Date) {
+        guard capture.draft.insulinUnits > 0 else { return }
+        worker.async { [self] in
+            do {
+                let row = PenDoseObservation(capture, committedAt: committedAt, appBuild: alertBuild)
+                try prepare()
+                guard row.loggedAt >= earliestDay(clock()) else { return }
+                let decoder = journalDecoder
+                _ = try appendRecord(row, key: row.bolusUUID, name: Self.day(row.loggedAt) + ".pen.jsonl",
+                                     durable: true, backedUp: false) {
+                    try decoder.decode(PenDoseObservation.self, from: $0).bolusUUID
+                }
+                lastDiagnostic = nil
+            } catch {
+                indexes.removeAll(); indexOrder.removeAll()
+                report(error as? GlucoseForecastLogFailure ?? .io)
+            }
         }
     }
 
@@ -876,7 +987,8 @@ final class GlucoseForecastLog: @unchecked Sendable {
     private static func day(_ date: Date) -> String { String(GlucoseForecastLogSnapshot.isoDate(date).prefix(10)) }
     private static func dayDate(_ name: String) -> Date? {
         guard (name.count == 16 && name.hasSuffix(".jsonl")) ||
-                (name.count == 23 && name.hasSuffix(".alerts.jsonl")) else { return nil }
+                (name.count == 23 && name.hasSuffix(".alerts.jsonl")) ||
+                (name.count == 20 && name.hasSuffix(".pen.jsonl")) else { return nil }
         return GlucoseForecastLogSnapshot.parseDate(String(name.prefix(10)) + "T00:00:00.000Z")
     }
     private func earliestDay(_ date: Date) -> Date {
@@ -905,6 +1017,8 @@ final class GlucoseForecastLog: @unchecked Sendable {
             includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             .filter { file in
                 guard Self.dayDate(file.lastPathComponent) != nil,
+                      // Only the all-partitions cleanup pass includes pen evidence.
+                      alertFiles == nil || !file.lastPathComponent.hasSuffix(".pen.jsonl"),
                       alertFiles.map({ file.lastPathComponent.hasSuffix(".alerts.jsonl") == $0 }) ?? true
                 else { return false }
                 let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
@@ -939,6 +1053,7 @@ final class GlucoseForecastLog: @unchecked Sendable {
     }
 
     private func appendRecord<T: Encodable>(_ record: T, key: String, name: String, durable: Bool,
+                                            backedUp: Bool = true,
                                             existingKey: (Data) throws -> String) throws -> Bool {
         let url = directory.appendingPathComponent(name)
         let opening = indexes[name] == nil
@@ -963,7 +1078,7 @@ final class GlucoseForecastLog: @unchecked Sendable {
         if !FileManager.default.fileExists(atPath: url.path) {
             guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw GlucoseForecastLogFailure.io }
         }
-        if opening || durable { try protect(url, backedUp: true) }
+        if opening || durable { try protect(url, backedUp: backedUp) }
         // Opening an index repairs its tail, including after a write failure.
         if durable { try recoverTail(url) }
         let handle = try FileHandle(forWritingTo: url)

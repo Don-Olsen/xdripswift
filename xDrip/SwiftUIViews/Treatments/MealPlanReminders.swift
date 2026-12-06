@@ -377,8 +377,14 @@ struct MealPlanMetadata: Codable, Equatable {
     /// treatment store constitutes a previous meal, including the portion as actually logged.
     static func latestFavoriteMeal(favoriteID: UUID, coreDataManager: CoreDataManager,
                                    store: MealPlanMetadataStore? = nil, now: Date = .now) throws -> String? {
+        try recentFavoriteMeals(favoriteID: favoriteID, coreDataManager: coreDataManager, store: store, now: now).first
+    }
+
+    /// Limit on-demand sensor reads to the latest ten actual portions of this kind and size.
+    static func recentFavoriteMeals(favoriteID: UUID, coreDataManager: CoreDataManager,
+                                    store: MealPlanMetadataStore? = nil, now: Date = .now) throws -> [String] {
         let uuids = try (store ?? .shared).mealUUIDs(forFavorite: favoriteID)
-        guard !uuids.isEmpty else { return nil }
+        guard !uuids.isEmpty else { return [] }
         let rows = try storedTreatmentValues(coreDataManager: coreDataManager, uuids: uuids) {
             (meal: StoredTreatment($0), valid: $0.hasValidMealMetadata)
         }
@@ -388,7 +394,9 @@ struct MealPlanMetadata: Codable, Equatable {
                   row.meal.value.isFinite, row.meal.value > 0 else { return nil }
             return row.meal
         }
-        return meals.max { ($0.date, $0.uuid) < ($1.date, $1.uuid) }?.uuid
+        guard let latest = meals.max(by: { ($0.date, $0.uuid) < ($1.date, $1.uuid) }) else { return [] }
+        return meals.filter { $0.value == latest.value && $0.mealKind == latest.mealKind }
+            .sorted { ($0.date, $0.uuid) > ($1.date, $1.uuid) }.prefix(10).map(\.uuid)
     }
 
     /// Only persisted reminder dates and confirmed, committed slow meals are eligible.

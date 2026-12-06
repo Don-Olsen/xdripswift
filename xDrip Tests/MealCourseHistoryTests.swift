@@ -92,7 +92,7 @@ import XCTest
         }
     }
 
-    func testOnlyRecordedSlowFavoriteExtendsMeasuredHistoryWithoutExtendingForecast() async throws {
+    func testAllRecordedFavoritesExtendMeasuredHistoryWithoutExtendingForecastOrReminder() async throws {
         let f = Fixture()
         defer { f.cleanup() }
         let favoriteID = UUID()
@@ -134,9 +134,77 @@ import XCTest
         meal.modifiedAt = f.minute(5)
         XCTAssertTrue(f.core.saveChangesSynchronously())
         let ordinary = try await f.load(310, favoriteID: favoriteID)
-        XCTAssertEqual(ordinary?.endDate, f.minute(120))
-        XCTAssertEqual(ordinary?.showsElapsedTime, false)
+        XCTAssertEqual(ordinary?.endDate, f.minute(300))
+        XCTAssertEqual(ordinary?.showsElapsedTime, true)
+        XCTAssertEqual(ordinary?.glucoseSegments.last?.last?.date, f.minute(300))
+        XCTAssertNil(ordinary?.favoriteSummary)
         XCTAssertEqual(ordinary?.forecast.isEmpty, true)
+    }
+
+    func testFavoriteSummaryUsesOnlyComparableCommittedFiveHourCourses() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let favorite = UUID()
+        @discardableResult
+        func meal(_ day: Int, peak: Int = 60, baseline: Double = 110, grams: Double = 24,
+                  dose: Double = 3, bolusMinute: Int = 0, gap: Bool = false, otherFavorite: Bool = false,
+                  kind: TreatmentMealKind = .normal) throws -> String {
+            let id = UUID().uuidString, insulin = UUID().uuidString
+            let start = day * 1440
+            let row = f.row(.Carbs, grams, at: f.minute(start), id: id)
+            row.mealKindRaw = kind.rawValue
+            row.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+            f.row(.Insulin, dose, at: f.minute(start + bolusMinute), id: insulin)
+            try f.store.stage(.init(mealUUID: id, bolusUUID: insulin, loggedAt: f.minute(start),
+                plannedAt: nil, grams: grams, pizzaSettings: nil, mealKind: kind,
+                favoriteID: otherFavorite ? UUID() : favorite))
+            for minute in stride(from: 0, through: 300, by: 5) where !gap || minute != 120 {
+                let rise = max(0, 50 - Double(abs(minute - peak)) * 0.5)
+                f.reading(baseline + rise, minute: start + minute)
+            }
+            return id
+        }
+        let unrelated = try meal(0, otherFavorite: true)
+        let portion = try meal(1, grams: 30)
+        let fast = try meal(2, kind: .fast)
+        try meal(3, baseline: 160)
+        try meal(4, dose: 4)
+        try meal(5, bolusMinute: -25)
+        try meal(6, gap: true)
+        try meal(7)
+        f.row(.Carbs, 12, at: f.minute(7 * 1440 + 45))
+        try meal(8)
+        f.row(.Insulin, 1, at: f.minute(8 * 1440 + 210))
+        let earlier = try meal(9, peak: 150, bolusMinute: -10)
+        let latest = try meal(10, peak: 180)
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let now = f.minute(10 * 1440 + 305)
+        let ids = try MealPlanReminderCoordinator.recentFavoriteMeals(favoriteID: favorite, coreDataManager: f.core,
+                                                                      store: f.store, now: now)
+        XCTAssertEqual(ids.first, latest)
+        XCTAssertFalse(ids.contains(unrelated))
+        XCTAssertFalse(ids.contains(portion))
+        XCTAssertFalse(ids.contains(fast))
+        let prior = Array(ids.dropFirst()) + [earlier, unrelated, latest]
+        func load(at date: Date) async throws -> MealCourseHistory? {
+            try await MealCourseHistory.load(mealUUID: latest, coreDataManager: f.core, favoriteID: favorite,
+                previousMealIDs: prior, store: f.store, now: date, log: f.log, defaults: f.defaults)
+        }
+        let incomplete = try await load(at: f.minute(10 * 1440 + 299))
+        XCTAssertNil(incomplete?.favoriteSummary)
+        let result = try await load(at: now)
+        let history = try XCTUnwrap(result)
+        XCTAssertEqual(history.favoriteSummary?.count, 2)
+        XCTAssertEqual(history.favoriteSummary?.medianPeakMinutes, 165)
+        XCTAssertEqual(history.events.count, 2)
+        XCTAssertTrue(history.forecast.isEmpty)
+        try renderCharts(history, slowFavorite: true)
+        f.row(.Carbs, 12, at: f.minute(10 * 1440 + 200))
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let mixed = try await load(at: now)
+        XCTAssertNil(mixed?.favoriteSummary)
+        XCTAssertEqual(mixed?.events.last?.kind, .carbohydrates)
+        XCTAssertEqual(mixed?.endDate, f.minute(10 * 1440 + 300))
     }
 
     func testReminderOnlyShowsActuallyCommittedTreatmentsAcrossBothSnackPathsAndReopening() async throws {
@@ -360,7 +428,9 @@ extension MealCourseHistoryTests {
             let image = try XCTUnwrap(renderer.uiImage)
             XCTAssertGreaterThan(image.size.height, 180)
             let attachment = XCTAttachment(image: image)
-            if slowFavorite {
+            if history.favoriteSummary != nil {
+                attachment.name = large ? "Måltidshukommelse-stor-tekst" : "Måltidshukommelse-normal-tekst"
+            } else if slowFavorite {
                 attachment.name = large ? "Fem-timer-stor-tekst" : "Fem-timer-normal-tekst"
             } else {
                 attachment.name = large ? "Favorit-stor-tekst" : "Pizzapaamindelse-syntetisk"

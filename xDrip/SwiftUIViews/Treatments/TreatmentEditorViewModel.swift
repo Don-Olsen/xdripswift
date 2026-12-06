@@ -1043,6 +1043,8 @@ struct PenDoseScenarioForecast {
     @Published private(set) var isSaving = false
     @Published private(set) var currentTime = Date()
     @Published private(set) var confirmationDraft: PenDoseLogDraft?
+    private var pendingPenObservation: PenDoseObservation.Capture?
+    private let penObservationLog: GlucoseForecastLog
     @Published private(set) var expiredPlan = false
     @Published private(set) var postSaveReminderWarning: String?
     @Published private(set) var storageGateState: PenDoseLogJournal.RecoveryState = .ready
@@ -1108,6 +1110,7 @@ struct PenDoseScenarioForecast {
          snapshotProvider: ((Date, Bool) async -> Result<PenDoseInputSnapshot, PenDoseUnavailableReason>)? = nil,
          automaticallyFillMealDose: Bool = false,
          enablesCarbohydrateAdvice: Bool = false,
+         penObservationLog: GlucoseForecastLog = .shared,
          carbohydrateAdviceJournal: CarbohydrateAdviceJournal = .shared,
          forecastDefaults: UserDefaults = .standard,
          mealShortcutDefaults: UserDefaults = .standard,
@@ -1125,6 +1128,7 @@ struct PenDoseScenarioForecast {
         self.snapshotProvider = snapshotProvider
         self.automaticallyFillMealDose = automaticallyFillMealDose
         self.enablesCarbohydrateAdvice = enablesCarbohydrateAdvice
+        self.penObservationLog = penObservationLog
         self.carbohydrateAdviceJournal = carbohydrateAdviceJournal
         self.forecastDefaults = forecastDefaults
         self.mealShortcutDefaults = mealShortcutDefaults
@@ -1636,9 +1640,8 @@ struct PenDoseScenarioForecast {
         scenarioReadingRevision &+= 1
     }
 
-    /// The screen reuses the already computed two-hour safety curve as its unmodified baseline.
-    var scenarioForecast: PenDoseScenarioForecast? {
-        let now = max(Date(), currentTime)
+    /// Reuse the chart's full freshness checks without requesting a display ML prediction.
+    private func validatedScenarioContext(at now: Date) -> CarbohydrateAdviceContext? {
         let therapy = TherapyMetricsManager.shared
         guard isOpen, !isSaving, storageGateState == .ready, confirmationDraft == nil,
               glucoseChoice == .currentCGM,
@@ -1656,6 +1659,14 @@ struct PenDoseScenarioForecast {
                 horizonMinutes: 120, defaults: forecastDefaults)
         else { return nil }
 
+        return context
+    }
+
+    /// The screen reuses the already computed two-hour safety curve as its unmodified baseline.
+    var scenarioForecast: PenDoseScenarioForecast? {
+        let now = max(Date(), currentTime)
+        guard let context = validatedScenarioContext(at: now),
+              let reference = context.forecast.referenceDate else { return nil }
         let ml = GlucoseForecastMLManager.scenarioReference(baseline: context.forecast,
             snapshot: context.snapshot, sensitivity: context.sensitivityMgdlPerUnit,
             ratio: context.carbohydrateRatioGramsPerUnit, at: now, defaults: forecastDefaults)
@@ -1788,6 +1799,34 @@ struct PenDoseScenarioForecast {
         setAutomaticInsulin(PenDoseDisplayFormatter.insulinInput(units))
     }
 
+    /// Freeze the same validated input that the calculator used, before the save changes
+    /// its revision. A planned meal is not evidence that food was actually eaten.
+    private func penObservation(for draft: PenDoseLogDraft, reviewCurrent: Bool) -> PenDoseObservation.Capture? {
+        guard enablesCarbohydrateAdvice, draft.insulinUnits > 0 else { return nil }
+        let details = reviewCurrent ? calculationDetails : nil
+        let context = validatedScenarioContext(at: max(currentTime, draft.loggedAt))
+        let status: PenDoseObservation.Status
+        if draft.plannedDate != nil { status = .plannedMeal }
+        else if glucoseChoice == .manual { status = .manualGlucose }
+        else if glucoseChoice == .confirmStaleCGM { status = .stale }
+        else if !reviewCurrent { status = isCalculating || calculation != nil ? .stale : .unavailable }
+        else {
+            switch calculation?.safety {
+            case .blockedCurrentLow, .blockedForecastLow, .eatFirst, .eatFirstForecastUnchecked:
+                status = .blocked
+            case .checked:
+                if context == nil { status = .stale }
+                else if let nowUnits = details?.suggestedNowUnits, nowUnits > 0 {
+                    status = abs(nowUnits - draft.insulinUnits) < 1e-8 ? .matched : .differentDose
+                } else { status = .noSuggestion }
+            default:
+                status = carbohydrateAdviceContext?.forecast.reason == .staleGlucose ? .stale : .unavailable
+            }
+        }
+        return .init(draft: draft, status: status, suggestedNowUnits: details?.suggestedNowUnits,
+                     iobUnits: details?.iobUnits, cobUsedGrams: details?.cobGrams, context: context)
+    }
+
     /// Capture the actual quantities once. Returns true only when the red/orange or missing
     /// calculation confirmation must be presented before confirmLog().
     @discardableResult func requestLog() -> Bool {
@@ -1796,13 +1835,16 @@ struct PenDoseScenarioForecast {
         let operation = logOperation ?? PenDoseLogOperation()
         logOperation = operation
         updateCartridgeAllocationBeforeLog(total: units)
-        confirmationDraft = PenDoseLogDraft(loggedAt: Date(), insulinUnits: units,
+        let draft = PenDoseLogDraft(loggedAt: Date(), insulinUnits: units,
             carbohydrateGrams: reminderMealUUID == nil ? carbs : 0,
             mealKind: mealKind, plannedDate: isPlannedMeal ? plannedDate : nil,
             operation: operation, pizzaSettings: PizzaSplitSettings.load(),
             favoriteID: reminderMealUUID == nil && carbs > 0 ? selectedFavorite?.id : nil)
+        let reviewCurrent = isReviewCurrent
+        pendingPenObservation = penObservation(for: draft, reviewCurrent: reviewCurrent)
+        confirmationDraft = draft
         let safe: Bool
-        if isReviewCurrent, case .checked = calculation?.safety { safe = true }
+        if reviewCurrent, case .checked = calculation?.safety { safe = true }
         else { safe = false }
         requiresLogConfirmation = units > 0 && !safe
         return requiresLogConfirmation
@@ -1812,6 +1854,7 @@ struct PenDoseScenarioForecast {
 
     func cancelLogConfirmation() {
         guard !isSaving else { return }
+        pendingPenObservation = nil
         confirmationDraft = nil
         requiresLogConfirmation = false
         if cartridgeAllocation == nil { logOperation = nil }
@@ -1865,6 +1908,11 @@ struct PenDoseScenarioForecast {
             })
         switch result {
         case .success(let receipt):
+            if receipt.insertedBolus, let capture = pendingPenObservation,
+               capture.draft.operation == draft.operation {
+                penObservationLog.observeCommittedPenDose(capture, committedAt: Date())
+            }
+            pendingPenObservation = nil
             confirmationDraft = nil
             requiresLogConfirmation = false
             logOperation = nil
@@ -2136,6 +2184,7 @@ struct PenDoseScenarioForecast {
 }
 
 struct PenDoseLogReceipt {
+    let insertedBolus: Bool
     let confirmedMealUUID: String?
     let reminderWarning: String?
 }
@@ -2584,8 +2633,8 @@ struct PenDoseLogIntent: Codable, Equatable {
             coreDataManager: coreDataManager, mealUUID: operation.mealUUID,
             confirmedAt: plannedDate == nil ? now : nil, now: now,
             store: metadataStore, onIssue: onReminderIssue) : nil
-        return .success(PenDoseLogReceipt(confirmedMealUUID:
-            plannedDate == nil && carbohydrateGrams > 0 ? operation.mealUUID : nil,
+        return .success(PenDoseLogReceipt(insertedBolus: insulinUnits > 0 && priorBolus == nil,
+            confirmedMealUUID: plannedDate == nil && carbohydrateGrams > 0 ? operation.mealUUID : nil,
             reminderWarning: reminderWarning))
     }
 }

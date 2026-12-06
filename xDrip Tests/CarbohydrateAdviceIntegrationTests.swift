@@ -10,6 +10,7 @@ import SwiftUI
         let suite = "CarbohydrateAdviceIntegrationTests." + UUID().uuidString
         let forecastDefaults: UserDefaults
         let evidence: CarbohydrateAdviceJournal
+        let penLog: GlucoseForecastLog
         let saveJournal: PenDoseLogJournal
         let metadata: MealPlanMetadataStore
         let profile: PenDoseProfile
@@ -25,6 +26,7 @@ import SwiftUI
             forecastDefaults.glucoseForecastManualSensitivityMgdlPerUnit = 40
             forecastDefaults.glucoseForecastManualCarbRatioGramsPerUnit = 10
             evidence = CarbohydrateAdviceJournal(directory: directory.appendingPathComponent("evidence"))
+            penLog = GlucoseForecastLog(directory: directory.appendingPathComponent("forecast"))
             saveJournal = PenDoseLogJournal(directory: directory.appendingPathComponent("journal"))
             metadata = MealPlanMetadataStore(directory: directory.appendingPathComponent("metadata"))
             var confirmed = PenDoseProfile.prefilledUnconfirmed
@@ -41,6 +43,7 @@ import SwiftUI
                 insulinSourceBundleID: "synthetic.old.insulin", carbohydrateSourceBundleID: "synthetic.old.carbs")))
         }
         func cleanup() {
+            penLog.waitUntilIdle()
             evidence.waitUntilIdle()
             for (key, value) in zip(keys, previous) {
                 if let value { UserDefaults.standard.set(value, forKey: key) }
@@ -52,11 +55,13 @@ import SwiftUI
         func calculator(enabled: Bool = true,
                         provider: ((Date, Bool) async -> Result<PenDoseInputSnapshot, PenDoseUnavailableReason>)? = nil)
             -> PenDoseCalculatorViewModel {
-            PenDoseCalculatorViewModel(coreDataManager: core, logJournal: saveJournal,
+            PenDoseCalculatorViewModel(coreDataManager: core, glucoseStore: ManualDoseGlucoseStore(directory: directory),
+                logJournal: saveJournal,
                 metadataStore: metadata, profileProvider: { self.profile },
                 sourceReadyOverride: { true },
                 snapshotProvider: provider ?? { date, _ in Self.snapshot(at: date) },
                 automaticallyFillMealDose: true, enablesCarbohydrateAdvice: enabled,
+                penObservationLog: penLog,
                 carbohydrateAdviceJournal: evidence, forecastDefaults: forecastDefaults)
         }
         static func snapshot(at now: Date, glucose: Double = 97,
@@ -87,6 +92,35 @@ import SwiftUI
         var treatments: [TreatmentEntry] {
             TreatmentEntryAccessor(coreDataManager: core).getLatestTreatments(howOld: nil)
         }
+        func observations() throws -> [PenDoseObservation] {
+            penLog.waitUntilIdle()
+            let folder = directory.appendingPathComponent("forecast")
+            guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
+            let decoder = GlucoseForecastLogSnapshot.decoder()
+            return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasSuffix(".pen.jsonl") }
+                .flatMap { url in
+                    try Data(contentsOf: url).split(separator: 10).map {
+                        try decoder.decode(PenDoseObservation.self, from: Data($0))
+                    }
+                }
+        }
+
+        func calculatorWithFreshCGM() -> PenDoseCalculatorViewModel {
+            let anchor = Date().addingTimeInterval(-180)
+            let samples = stride(from: -35, through: 0, by: 5).map { minute in
+                GlucoseForecastSample(date: anchor.addingTimeInterval(Double(minute) * 60),
+                    glucoseMgdl: 150, sensorID: "pen-test-sensor")
+            }
+            return calculator { now, _ in
+                PenDoseInputSnapshot.make(capturedAt: now, glucose: samples, treatments: [],
+                    therapySettings: TherapyModelSettings(defaults: self.forecastDefaults),
+                    treatmentRevision: TherapyMetricsManager.shared.treatmentChangeRevision,
+                    sourceSignature: GlucoseForecastDataAdapter.presentationInputSignature(
+                        horizonMinutes: 120, defaults: self.forecastDefaults))
+            }
+        }
+
         func records() async throws -> [CarbohydrateAdviceEvidence] {
             try await evidence.records(from: Date().addingTimeInterval(-86400),
                                        to: Date().addingTimeInterval(86400))
@@ -321,6 +355,78 @@ import SwiftUI
         XCTAssertFalse(reopened.showsCombinedInsulinSuggestion)
         let suggestion = try XCTUnwrap(reopened.suggestedUnits)
         XCTAssertEqual(reopened.insulinToLogText, PenDoseDisplayFormatter.insulinInput(suggestion))
+    }
+
+    func testVerifiedPenObservationUsesFrozenDoseAndFoodWithoutLoggingDrafts() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let vm = fixture.calculatorWithFreshCGM()
+        vm.start(); defer { vm.stop() }
+        vm.carbohydratesText = "10"
+        await vm.calculate()
+        let suggested = try XCTUnwrap(vm.suggestedUnits)
+        let base = try XCTUnwrap(vm.scenarioForecast?.baseline)
+        XCTAssertGreaterThan(suggested, 0)
+        XCTAssertFalse(vm.requestLog())
+        vm.cancelLogConfirmation()
+        XCTAssertTrue(try fixture.observations().isEmpty)
+        XCTAssertTrue(fixture.treatments.isEmpty)
+        XCTAssertFalse(vm.requestLog())
+        let draft = try XCTUnwrap(vm.confirmationDraft)
+        XCTAssertTrue(try fixture.observations().isEmpty)
+        // A new reading after Log cannot replace its frozen clinical inputs.
+        vm.scenarioReadingsDidChange()
+        let saved = await vm.confirmLog()
+        XCTAssertTrue(saved)
+        let rows = try fixture.observations()
+        XCTAssertEqual(rows.count, 1)
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(row.status, .matched)
+        XCTAssertTrue(row.matchesSuggestion)
+        XCTAssertEqual(row.bolusUUID, draft.operation.bolusUUID)
+        XCTAssertEqual(row.mealUUID, draft.operation.mealUUID)
+        XCTAssertEqual(row.suggestedNowUnits, suggested)
+        XCTAssertEqual(row.insulinUnits, suggested)
+        XCTAssertEqual(row.carbohydrateGrams, 10)
+        XCTAssertEqual(row.sensorID, "pen-test-sensor")
+        XCTAssertEqual(row.baseline.map(\.glucoseMgdl), base.points.map(\.glucoseMgdl))
+        XCTAssertEqual(row.scenario.map(\.offsetMinutes), Array(stride(from: 0, through: 120, by: 5)))
+        let expected = try XCTUnwrap(GlucoseForecastEngine.scenarioPoints(base: base,
+            proposed: [TherapyTreatment(date: draft.loggedAt, amount: suggested, isIOB: true),
+                       TherapyTreatment(date: draft.loggedAt, amount: 10, isIOB: false,
+                           carbohydrateDurationMinutes: TreatmentMealKind.normal.durationMinutes)],
+            sensitivityMgdlPerUnit: 40, carbohydrateRatioGramsPerUnit: 10,
+            settings: TherapyModelSettings(defaults: fixture.forecastDefaults)))
+        let grid = Set(base.points.map(\.date))
+        XCTAssertEqual(row.scenario.map(\.glucoseMgdl), expected.filter { grid.contains($0.date) }.map(\.glucoseMgdl))
+        XCTAssertEqual(fixture.treatments.count, 2)
+        let exported = fixture.directory.appendingPathComponent("forecast.csv")
+        try fixture.penLog.exportCSVForTesting(to: exported)
+        XCTAssertFalse(try String(contentsOf: exported, encoding: .utf8).contains(draft.operation.bolusUUID))
+    }
+
+    func testPenObservationSeparatesManualMismatchStaleAndCarbOnlySaves() async throws {
+        let cases: [PenDoseObservation.Status?] = [.differentDose, .stale, .manualGlucose, nil]
+        for expected in cases {
+            let fixture = try Fixture(); defer { fixture.cleanup() }
+            let vm = fixture.calculatorWithFreshCGM()
+            vm.start(); defer { vm.stop() }
+            vm.carbohydratesText = "10"
+            if expected == .manualGlucose {
+                vm.glucoseChoice = .manual
+                vm.manualGlucoseText = "150"
+            }
+            await vm.calculate()
+            vm.insulinToLogText = expected == nil ? "0" : "0,5"
+            if expected == .stale { vm.scenarioReadingsDidChange() }
+            _ = vm.requestLog()
+            let saved = await vm.confirmLog()
+            XCTAssertTrue(saved)
+            let rows = try fixture.observations()
+            XCTAssertEqual(rows.count, expected == nil ? 0 : 1)
+            XCTAssertEqual(rows.first?.status, expected)
+            XCTAssertTrue(rows.allSatisfy { $0.baseline.isEmpty && $0.scenario.isEmpty })
+            XCTAssertEqual(fixture.treatments.count, expected == nil ? 1 : 2)
+        }
     }
 
     /// Renders the real sheet using synthetic readings and the regular calculator input bindings.

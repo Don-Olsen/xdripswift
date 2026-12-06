@@ -140,6 +140,8 @@ run_python_checks() {
     | tee "$logs_dir/python-meal-forecast-signal.log"
   python3 -B scripts/test_alert_lead.py 2>&1 \
     | tee "$logs_dir/python-alert-lead.log"
+  python3 -B scripts/test_evaluate_pen_outcomes.py 2>&1 \
+    | tee "$logs_dir/python-pen-outcomes.log"
   python3 -B scripts/test_local_run_receipt.py 2>&1 \
     | tee "$logs_dir/python-local-run-receipt.log"
   python3 -B scripts/test_build_environment.py 2>&1 \

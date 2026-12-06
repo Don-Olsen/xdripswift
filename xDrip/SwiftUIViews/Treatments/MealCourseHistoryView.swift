@@ -38,20 +38,20 @@ struct MealCourseHistoryView: View {
 
     @MainActor private func load() async {
         do {
-            let uuid: String?
+            let uuids: [String]
             let favoriteID: UUID?
             switch source {
             case .reminder(let id):
-                uuid = id
+                uuids = [id]
                 favoriteID = nil
             case .favorite(let id):
                 favoriteID = id
-                uuid = try MealPlanReminderCoordinator.latestFavoriteMeal(favoriteID: id, coreDataManager: coreDataManager)
+                uuids = try MealPlanReminderCoordinator.recentFavoriteMeals(favoriteID: id, coreDataManager: coreDataManager)
             }
             var result: MealCourseHistory?
-            if let uuid {
+            if let uuid = uuids.first {
                 result = try await MealCourseHistory.load(mealUUID: uuid, coreDataManager: coreDataManager,
-                                                          favoriteID: favoriteID)
+                                                          favoriteID: favoriteID, previousMealIDs: Array(uuids.dropFirst()))
             }
             try Task.checkCancellation()
             history = result
@@ -82,6 +82,10 @@ struct MealCourseHistoryChart: View {
                     VStack(alignment: .leading, spacing: 4) { legend }
                 }
                 .font(.caption)
+            }
+            if let summary = history.favoriteSummary {
+                Text("Højeste måling efter \(summary.medianPeakMinutes) min. (median for \(summary.count) lignende måltider).")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             if history.glucoseSegments.isEmpty {
                 Text("Ingen sensormålinger i perioden.").font(.footnote).foregroundStyle(.secondary)
@@ -142,7 +146,8 @@ struct MealCourseHistoryChart: View {
                     .accessibilityLabel(eventLabel(event))
             }
         }
-        .chartXScale(domain: history.startDate...end)
+        .chartXScale(domain: history.startDate...end,
+                     range: .plotDimension(startPadding: 10, endPadding: 10))
         .chartYScale(domain: valueRange)
         .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) }
         .chartXAxis {
