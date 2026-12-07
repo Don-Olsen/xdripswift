@@ -248,7 +248,7 @@ struct RootHomeView: View {
     // The sheet can rebuild its content as the review keyboard closes. Keep the
     // accepted draft and the one-shot camera intent at the presentation owner.
     private enum FoodLaunch {
-        case scan
+        case scan(FoodCameraPreparation)
         case reviewed(PenDoseCalculatorViewModel)
     }
     @State private var foodLaunch: FoodLaunch?
@@ -1418,8 +1418,8 @@ struct RootHomeView: View {
     }
 
     @ViewBuilder private var calculatorSheet: some View {
-        if case .scan = foodLaunch {
-            DirectFoodScan(cancel: { showsPenCalculator = false }) { meal, original in
+        if case .scan(let preparation) = foodLaunch {
+            FoodScanView(preparation: preparation, cancel: { showsPenCalculator = false }) { meal, original in
                 guard showsPenCalculator, case .scan = foodLaunch else { return }
                 let model = PenDoseCalculatorViewModel(coreDataManager: coreDataManager,
                     automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true)
@@ -1449,7 +1449,7 @@ struct RootHomeView: View {
     private func openFoodCamera() {
         guard !showsPenCalculator, !state.isScreenLocked, !state.usesScreenLockNightLayout,
               penCalculatorQuickActionRequest == nil else { return }
-        foodLaunch = .scan
+        foodLaunch = .scan(FoodCameraPreparation())
         showsPenCalculator = true
     }
 

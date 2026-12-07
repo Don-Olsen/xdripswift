@@ -187,7 +187,7 @@ struct RootHomeLoopView: View {
             .contentShape(Rectangle())
         if let onFoodCamera {
             // A completed hold consumes the touch, including the subsequent release.
-            icon.gesture(LongPressGesture(minimumDuration: 0.4)
+            icon.gesture(LongPressGesture(minimumDuration: 0.35)
                 .exclusively(before: TapGesture())
                 .onEnded { handleCalculatorGesture($0) })
                 .accessibilityElement()

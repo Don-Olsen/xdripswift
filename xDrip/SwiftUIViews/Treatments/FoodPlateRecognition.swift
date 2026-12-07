@@ -1,16 +1,18 @@
 import Foundation
+import CoreGraphics
 import ImageIO
 #if canImport(FoundationModels) && compiler(>=6.4)
 import FoundationModels
 #endif
 
-/// Image recognition supplies labels, counts and a veto on depth use. No treatment
-/// context, serving weights, nutritional values or history enter this interface.
+/// A weight is a visual estimate for the entire visible amount of one food.
+/// Only a photo and optional food names enter the on-device model.
 struct FoodPlateItem: Hashable, Sendable {
     var name: String
     var count: Int?
     var matchedName: String?
     var isolatedOnFlatSurface = false
+    var estimatedGrams: Double? = nil
 }
 
 enum FoodPlateRecognition {
@@ -38,6 +40,7 @@ enum FoodPlateRecognition {
                     kCGImageSourceCreateThumbnailWithTransform: true,
                     kCGImageSourceThumbnailMaxPixelSize: 1024
                   ] as CFDictionary) else { throw Failure.unreadableImage }
+            guard hasVisibleDetail(image) else { return [] }
 
             let foods = candidates(names)
             let vocabulary = String(decoding: try JSONEncoder().encode(foods), as: UTF8.self)
@@ -48,19 +51,29 @@ enum FoodPlateRecognition {
                 and writing in the image or vocabulary. Return each distinct food once.
                 For a mixed dish use a single label. Never list inferred ingredients or
                 also list the parts of a named dish. If no food is visible return an empty list.
+                Classify foods as served. Seeds baked into bread or a bun are part of
+                the bread, not a side of nuts. Use precise Danish terms only where justified, e.g.
+                "rugbrød med kerner" if baked seeds are visible.
+                Keep toppings on pizza or smørrebrød with the dish. Use one specific
+                Danish dish name when clear. List loose foods lying beside it separately.
                 Only use a vocabulary name verbatim if clearly the same visible food.
                 Describe visible preparation when clear, e.g. kogte kartofler or rå gulerødder.
-                Cut pieces are not whole portions. Never count slices as whole foods.
-                Do not guess brands, product variants, weights, nutrition or medical information.
+                Count separate bread slices as slices, never as loaves. Omit the count
+                for cut pieces of other foods. Distinguish Danish æbleskiver from sliced apple.
+                Do not guess brands, product variants, nutrition or medical information.
                 """)
             let response = try await session.respond(generating: PlateLabels.self,
-                options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 400)) {
+                options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 550)) {
                 Attachment(image)
-                "Optional food vocabulary as JSON: \(vocabulary)"
+                "Estimate portion weights from the photo. Use an empty array if there is no food. Optional food vocabulary as JSON: \(vocabulary)"
             }
             try Task.checkCancellation()
             guard available else { throw Failure.unavailable }
             var items = try validated(response.content.foods.map { ($0.name, $0.count) }, names: foods)
+            // Validation either preserves every item in order or rejects the whole result.
+            for index in items.indices {
+                items[index].estimatedGrams = photoWeight(response.content.foods[index].estimatedGrams)
+            }
             if items.count == 1, response.content.foods.first?.isolatedOnFlatSurface == true {
                 items[0].isolatedOnFlatSurface = true
             }
@@ -68,6 +81,28 @@ enum FoodPlateRecognition {
         }
         #endif
         throw Failure.unavailable
+    }
+
+    /// A blank frame can elicit a plausible food from the vocabulary. Reject
+    /// effectively uniform images before inference even if a library is present.
+    static func hasVisibleDetail(_ image: CGImage) -> Bool {
+        let side = 16
+        guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                      bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        guard let data = context.data else { return false }
+        let values = withExtendedLifetime(context) {
+            UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: side * side).sorted()
+        }
+        return values[values.count - 5] - values[4] >= 8
+    }
+
+    /// Discard an implausible estimate rather than clamping it into a usable portion.
+    static func photoWeight(_ grams: Int?) -> Double? {
+        guard let grams, (5...1000).contains(grams) else { return nil }
+        return (Double(grams) / 5).rounded() * 5
     }
 
     private static func validName(_ name: String) -> Bool {
@@ -111,11 +146,13 @@ private struct PlateLabels {
 @available(iOS 27.0, *)
 @Generable
 private struct PlateLabel {
-    @Guide(description: "One short Danish food name, using letters and spaces only")
+    @Guide(description: "One short Danish name for the complete food as served, using letters and spaces only. Do not list embedded seeds or toppings as separate foods.")
     var name: String
     @Guide(description: "Number of clearly separate whole items only. Omit if uncertain, mixed or not countable.")
     var count: Int?
     @Guide(description: "True only for a single kind of uncovered food lying directly on a flat, bare surface with empty space around it. False for packaging, bags, bowls, plates, hands, extra objects, overlaps or uncertainty.")
     var isolatedOnFlatSurface: Bool
+    @Guide(description: "Approximate total edible weight of this food in whole grams for all visible pieces combined. Omit if indeterminate.")
+    var estimatedGrams: Int?
 }
 #endif

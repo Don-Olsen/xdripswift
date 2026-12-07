@@ -2,6 +2,22 @@ import XCTest
 @testable import xdrip
 
 final class FoodDepthTests: XCTestCase {
+    func testClosingCameraBeforePreviewAppearsPreventsLateStartAndCapture() async {
+        let camera = FoodDepthCamera()
+        camera.stop()
+        camera.stop() // Close button followed by the sheet disappearing.
+        let started = await camera.start()
+        XCTAssertFalse(started)
+        XCTAssertFalse(camera.session.isRunning)
+        let rejected = expectation(description: "Dismissed preview rejects the shutter")
+        camera.capture { data, volume in
+            XCTAssertNil(data)
+            XCTAssertNil(volume)
+            rejected.fulfill()
+        }
+        await fulfillment(of: [rejected], timeout: 2)
+    }
+
     private func estimate(_ depth: (Int, Int) -> Double) -> Double? {
         FoodDepthVolume.estimate(width: 120, height: 100, fx: 100, fy: 100, depth: depth)
     }

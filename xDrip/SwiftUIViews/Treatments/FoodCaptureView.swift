@@ -3,8 +3,28 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
+/// One completed Home hold can prepare one idle camera during sheet presentation.
+/// Permission prompts and actual capture stay with the visible view.
+@MainActor final class FoodCameraPreparation {
+    private var pending: Task<FoodDepthCamera?, Never>?
+
+    init() {
+        if AVCaptureDevice.authorizationStatus(for: .video) == .authorized {
+            pending = FoodDepthCamera.prepare()
+        }
+    }
+
+    fileprivate func take() -> Task<FoodDepthCamera?, Never>? {
+        defer { pending = nil }
+        return pending
+    }
+
+    deinit { pending?.cancel() }
+}
+
 /// Food photos stay in memory. Only the chosen item is requested from Photos.
 @MainActor struct FoodCaptureView: View {
+    let preparation: FoodCameraPreparation?
     let onCapture: (Data, Double?) -> Void
     let onCancel: () -> Void
 
@@ -20,13 +40,18 @@ import UIKit
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if state == .ready {
-                if let lidar {
-                    FoodDepthPreview(camera: lidar)
-                } else {
-                    FoodCameraPreview(shutter: shutter, receive: { receive($0) }, cancel: cancel)
-                        .ignoresSafeArea()
-                }
+            if let lidar {
+                FoodDepthPreview(camera: lidar)
+                    .task(id: ObjectIdentifier(lidar)) {
+                        guard !Task.isCancelled, !finished, self.lidar === lidar else { return }
+                        let started = await lidar.start()
+                        guard !Task.isCancelled, !finished, self.lidar === lidar else { return }
+                        if started { state = .ready }
+                        else { useRegularCamera() }
+                    }
+            } else if state == .ready {
+                FoodCameraPreview(shutter: shutter, receive: { receive($0) }, cancel: cancel)
+                    .ignoresSafeArea()
             }
             VStack(spacing: 16) {
                 HStack {
@@ -58,10 +83,10 @@ import UIKit
                         if let lidar {
                             takingPhoto = true
                             lidar.capture { data, volume in
+                                guard !finished, self.lidar === lidar else { return }
                                 if data == nil {
                                     // An unavailable/interrupted depth camera must not block a normal photo.
-                                    lidar.stop()
-                                    self.lidar = nil
+                                    useRegularCamera()
                                     takingPhoto = false
                                 } else {
                                     receive(data, volume: volume)
@@ -95,20 +120,24 @@ import UIKit
         .foregroundStyle(.white)
         .multilineTextAlignment(.center)
         .task {
-            guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-                state = .unavailable
-                return
-            }
-            var allowed = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
-            if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+            let status = AVCaptureDevice.authorizationStatus(for: .video)
+            var allowed = status == .authorized
+            if status == .notDetermined {
+                guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+                    state = .unavailable
+                    return
+                }
                 allowed = await AVCaptureDevice.requestAccess(for: .video)
             }
             guard !Task.isCancelled, !finished else { return }
             guard allowed else { state = .denied; return }
-            let depthCamera = await FoodDepthCamera.open()
-            guard !Task.isCancelled, !finished else { depthCamera?.stop(); return }
-            lidar = depthCamera
-            state = .ready
+            let setup = preparation?.take() ?? FoodDepthCamera.prepare()
+            let depthCamera = await withTaskCancellationHandler {
+                await setup.value
+            } onCancel: { setup.cancel() }
+            guard !Task.isCancelled, !finished else { return }
+            if let depthCamera { lidar = depthCamera }
+            else { useRegularCamera() }
         }
         .onDisappear {
             lidar?.stop()
@@ -126,6 +155,12 @@ import UIKit
         }
     }
 
+    private func useRegularCamera() {
+        lidar?.stop()
+        lidar = nil
+        state = UIImagePickerController.isSourceTypeAvailable(.camera) ? .ready : .unavailable
+    }
+
     private var photoPicker: some View {
         PhotosPicker(selection: $selection, matching: .images) {
             Label("Vælg foto", systemImage: "photo")
@@ -137,6 +172,7 @@ import UIKit
     private func cancel() {
         guard !finished else { return }
         finished = true
+        lidar?.stop()
         onCancel()
     }
 
@@ -197,16 +233,19 @@ private struct FoodCameraPreview: UIViewControllerRepresentable {
 
 /// Only the still photo's own depth map is used. Nothing from the preview or
 /// another photo can be reused. The regular picker remains the fallback.
-private final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
+final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
     let session = AVCaptureSession()
     private let output = AVCapturePhotoOutput()
     private let queue = DispatchQueue(label: "xDrip.food.depth", qos: .userInitiated)
     private var completion: (@MainActor (Data?, Double?) -> Void)?
     private var result: (Data?, Double?) = (nil, nil)
 
-    static func open() async -> FoodDepthCamera? {
-        await Task.detached(priority: .userInitiated) {
-            guard let device = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back),
+    private var stopped = false
+
+    static func prepare() -> Task<FoodDepthCamera?, Never> {
+        Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled,
+                  let device = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back),
                   let input = try? AVCaptureDeviceInput(device: device),
                   let format = device.formats.last(where: {
                       $0.formatDescription.dimensions.width == 1920 && !$0.isVideoBinned &&
@@ -216,29 +255,44 @@ private final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @u
                   let depth = format.supportedDepthDataFormats.last(where: {
                       $0.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_DepthFloat16
                   }) else { return nil }
+            guard !Task.isCancelled else { return nil }
             let camera = FoodDepthCamera()
             let session = camera.session
-            guard session.canAddInput(input) else { return nil }
-            session.addInput(input)
             do {
+                session.beginConfiguration()
+                defer { session.commitConfiguration() }
+                guard session.canAddInput(input) else { return nil }
+                session.addInput(input)
                 try device.lockForConfiguration()
-                defer { device.unlockForConfiguration() }
                 device.activeFormat = format
                 device.activeDepthDataFormat = depth
+                device.unlockForConfiguration()
+                guard session.canAddOutput(camera.output) else { return nil }
+                session.addOutput(camera.output)
             } catch { return nil }
-            guard session.canAddOutput(camera.output) else { return nil }
-            session.addOutput(camera.output)
-            guard camera.output.isDepthDataDeliverySupported,
+            // Check the committed graph before enabling depth on the idle output.
+            guard !Task.isCancelled, camera.output.isDepthDataDeliverySupported,
                   camera.output.availablePhotoCodecTypes.contains(.jpeg) else { return nil }
             camera.output.isDepthDataDeliveryEnabled = true
-            session.startRunning()
-            return session.isRunning ? camera : nil
-        }.value
+            return camera
+        }
+    }
+
+    // The preview is attached before the blocking start. Serialize start, shutter
+    // and stop so a dismissed view cannot restart its session.
+    func start() async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard !stopped else { continuation.resume(returning: false); return }
+                if !session.isRunning { session.startRunning() }
+                continuation.resume(returning: session.isRunning)
+            }
+        }
     }
 
     func capture(_ receive: @escaping @MainActor (Data?, Double?) -> Void) {
         queue.async { [self] in
-            guard session.isRunning, !session.isInterrupted, output.isDepthDataDeliveryEnabled,
+            guard !stopped, session.isRunning, !session.isInterrupted, output.isDepthDataDeliveryEnabled,
                   let connection = output.connection(with: .video), connection.isActive else {
                 DispatchQueue.main.async { receive(nil, nil) }
                 return
@@ -272,6 +326,8 @@ private final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @u
 
     func stop() {
         queue.async { [self] in
+            guard !stopped else { return }
+            stopped = true
             completion = nil
             result = (nil, nil)
             session.stopRunning()

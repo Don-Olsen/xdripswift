@@ -1,7 +1,30 @@
 import XCTest
+import CoreGraphics
 @testable import xdrip
 
 final class FoodPlateRecognitionTests: XCTestCase {
+    func testBlankFramesAreRejectedBeforeLookingAtTheFoodVocabulary() throws {
+        let image = try XCTUnwrap(CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8,
+                                            bytesPerRow: 64, space: CGColorSpaceCreateDeviceGray(),
+                                            bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        image.setFillColor(gray: 0.5, alpha: 1)
+        image.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        XCTAssertFalse(FoodPlateRecognition.hasVisibleDetail(try XCTUnwrap(image.makeImage())))
+        image.setFillColor(gray: 0.9, alpha: 1)
+        image.fill(CGRect(x: 16, y: 16, width: 32, height: 32))
+        XCTAssertTrue(FoodPlateRecognition.hasVisibleDetail(try XCTUnwrap(image.makeImage())))
+    }
+
+    func testVisualWeightIsOptionalBoundedAndRoundedWithoutInventingAPortion() {
+        for weight in [nil, Int.min, -1, 0, 1, 4, 1001, Int.max] as [Int?] {
+            XCTAssertNil(FoodPlateRecognition.photoWeight(weight))
+        }
+        XCTAssertEqual(FoodPlateRecognition.photoWeight(5), 5)
+        XCTAssertEqual(FoodPlateRecognition.photoWeight(52), 50)
+        XCTAssertEqual(FoodPlateRecognition.photoWeight(53), 55)
+        XCTAssertEqual(FoodPlateRecognition.photoWeight(1000), 1000)
+    }
+
     func testOnlyUnambiguousLibraryNamesCanMatch() throws {
         let foods = try FoodPlateRecognition.validated(
             [("rugbrød", 1), ("Kartofler", 3), ("Gryderet", nil), ("Suppe", 2)],

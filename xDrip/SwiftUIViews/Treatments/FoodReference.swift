@@ -9,6 +9,20 @@ struct FoodReference: Hashable, Sendable {
     let standardGrams: Double
     let gramsPerMilliliter: Double?
     let foodID: Int
+    var catalogOnly = false
+
+    /// Only compare against the existing single-slice / single-roll defaults.
+    /// A count must never multiply an estimated total, or pieces of a cut food.
+    func breadComparison(_ count: Int?) -> (label: String, grams: Double)? {
+        guard let count, (1...8).contains(count), !catalogOnly else { return nil }
+        let noun: String
+        switch foodID {
+        case 646, 1670, 1671, 413: noun = count == 1 ? "skive" : "skiver"
+        case 838, 1014, 1047, 1063: noun = "stk."
+        default: return nil
+        }
+        return ("\(count) \(noun)", standardGrams * Double(count))
+    }
 
     // Adapted from M. Langwagen, J. Jakobsen, T. Christensen and A. Poulsen,
     // The Danish Food Composition Database, Frida 5.5 (November 2025),
@@ -22,11 +36,67 @@ struct FoodReference: Hashable, Sendable {
     /// Exact matches only. Never turn e.g. "gulerodskage" into raw carrots
     /// or use an uncooked value for cooked starch, a sauce or a composite dish.
     static func lookup(_ name: String) -> FoodReference? {
-        catalog[key(name)]
+        let k = key(name)
+        return catalog[k] ?? FoodReferenceCatalog.lookup(aliases[k] ?? name)
     }
+
+    // Spellings used in photos for the same preparation in the Danish table.
+    private static let aliases = [
+        "rå spinat": "Spinat, rå", "rå grønne bønner": "Grønne bønner, rå", "hørfrø": "Hørfrø, rå",
+        "mandler": "Mandel, rå", "rå mandler": "Mandel, rå", "rå mandel": "Mandel, rå",
+        "friske grønne ærter": "Grønne ærter, rå", "rå grønne ærter": "Grønne ærter, rå",
+        "cornflakes": "Cornflakes, uspec.", "frosted flakes": "Cornflakes, frosted",
+        "rice krispies": "Morgenmadsprodukt, Rice Krispies",
+        "kartoffelchips": "Kartoffel, chips (franske kartofler)",
+        "kogte røde kidneybønner": "Bønner, røde kidney, tørret og kogt",
+        "kogte kidneybønner": "Bønner, røde kidney, tørret og kogt",
+        "rugmel": "Rugmel, uspec.", "mannagryn": "Hvedegryn, mannagryn",
+        "grahamsmel": "Grahamsmel, fuldkornshvedemel",
+        "færdig tomatsuppe": "Tomatsuppe, spiseklar", "fiskefrikadeller": "Fiskefrikadelle"
+    ]
 
     private static func key(_ name: String) -> String {
         name.lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "," }).joined(separator: " ")
+    }
+
+    /// A suggestion is a choice, never evidence that separate food can be dropped.
+    static func alternatives(for labels: [String]) -> [FoodReference] {
+        let names = labels.map(key)
+        let seeded = "Rugbrød med frø og kerner"
+        let rye = [seeded, "Mørkt rugbrød", "Fuldkornsrugbrød", "Lyst rugbrød"]
+        let rolls = ["Grovbolle med frø", "Grovbolle", "Fin hvedebolle", "Rundstykke"]
+        let bread = ["brød", "brødskive", "skive brød", "rugbrød", "rugbrødsskive",
+                     "skive rugbrød", "en skive rugbrød", "kernebrød", "brød med kerner"]
+        if names.count == 2 {
+            let seeds = ["nødder", "kerner", "frø", "solsikkekerner", "solsikkefrø"]
+            guard names.contains(where: seeds.contains) else { return [] }
+            if names.contains(where: { bread.contains($0) || lookup($0)?.foodID == 646 }) {
+                return [seeded].compactMap(lookup)
+            }
+            if names.contains("bolle") { return [rolls[0]].compactMap(lookup) }
+            return []
+        }
+        guard names.count == 1, let first = names.first else { return [] }
+        if bread.contains(first) { return rye.compactMap(lookup) }
+        if ["bolle", "boller", "kernebolle"].contains(first) { return rolls.compactMap(lookup) }
+        if ["pizza", "pizzastykke", "pizzaslice"].contains(first) {
+            return ["Pizza med tomat og ost", "Pizza med salami, tomat og ost",
+                    "Pizza med skinke og ananas"].compactMap(lookup)
+        }
+        if ["ris", "hvide ris"].contains(first) { return ["Kogte ris"].compactMap(lookup) }
+        if ["pasta", "spaghetti"].contains(first) { return ["Kogt pasta"].compactMap(lookup) }
+        if ["kartoffel", "kartofler"].contains(first) { return ["Kogte kartofler"].compactMap(lookup) }
+        guard lookup(first) == nil else { return [] }
+        return FoodReferenceCatalog.choices(first)
+    }
+
+    /// No single nut is a proxy for an entire serving of unspecified nuts.
+    /// Keep these on the ingredient itself, separate from the whole-dish shortcut.
+    static func ingredientChoices(_ name: String) -> [FoodReference] {
+        if key(name) == "nødder" {
+            return ["Rå mandler", "Hasselnød, tørret", "Valnød, tørret", "Jordnød, tørret"].compactMap(lookup)
+        }
+        return alternatives(for: [name])
     }
 
     private static let catalog: [String: FoodReference] = {
@@ -57,6 +127,23 @@ struct FoodReference: Hashable, Sendable {
         add(59, "Havregryn", 58.9, ["rå havregryn", "tørre havregryn"], starter: 40)
         add(1671, "Fuldkornsrugbrød", 36.5, ["rugbrød fuldkorn"], starter: 50)
         add(1670, "Mørkt rugbrød", 35.7, ["rugbrød mørkt"], starter: 50)
+        add(413, "Lyst rugbrød", 40.2, ["rugbrød lyst"], starter: 50)
+        // Frida 646: industrial rye bread with oil-rich seeds and kernels.
+        // Plain "brød" and "rugbrød" need a choice of variety first.
+        add(646, "Rugbrød med frø og kerner", 33.2, [
+            "rugbrød med kerner", "rugbrød med frø", "kernerugbrød", "solsikkerugbrød",
+            "rugbrød med solsikkekerner", "rugbrød med kerner og frø", "rugbrød med solsikkefrø",
+            "en skive rugbrød med kerner", "mørkt rugbrød med kerner", "rugbrød med fedtrige frø og kerner"
+        ], starter: 50)
+        add(1014, "Grovbolle", 45.7, ["grovboller", "grov bolle"], starter: 70)
+        add(838, "Fin hvedebolle", 51.0, ["lys hvedebolle", "fine hvedeboller"], starter: 70)
+        add(1047, "Grovbolle med frø", 46.2, ["grovboller med frø", "grovbolle med kerner"], starter: 70)
+        add(1063, "Rundstykke", 51.5, ["rundstykker"], starter: 60)
+        add(1646, "Pizza med tomat og ost", 28.3, ["pizza med ost og tomat", "pizza margherita"])
+        add(1648, "Pizza med salami, tomat og ost", 25.4, [
+            "pizza med tomat ost og salami", "pizza med salami ost og tomat", "pizza med tomat salami og ost"
+        ])
+        add(1970, "Pizza med skinke og ananas", 23.1, ["pizza med ananas og skinke", "pizza hawaii"])
         add(17, "Broccoli, rå", 2.1, ["rå broccoli"])
         add(914, "Kogt broccoli", 2.8, ["broccoli kogt"])
         add(14, "Blomkål, rå", 1.9, ["rå blomkål"])
@@ -66,7 +153,7 @@ struct FoodReference: Hashable, Sendable {
         add(38, "Rød peberfrugt, rå", 5.2, ["rød peberfrugt", "røde peberfrugter"])
         add(1721, "Gul peberfrugt, rå", 3.8, ["gul peberfrugt", "gule peberfrugter"])
         add(1, "Jordbær, rå", 6.1, ["jordbær", "friske jordbær"])
-        add(2, "Æble, råt", 11.3, ["æble", "æbler", "æblebåde", "æbleskiver", "råt æble"])
+        add(2, "Æble, råt", 11.3, ["æble", "æbler", "æblebåde", "skiver af æble", "råt æble"])
         add(3, "Banan, rå", 19.7, ["banan", "bananer", "bananskiver", "rå banan"])
         add(9, "Pære, rå", 10.6, ["pære", "pærer", "pærebåde", "rå pære"])
         add(36, "Vandmelon, rå", 6.5, ["vandmelon", "vandmelonstykker", "vandmelonskiver"])

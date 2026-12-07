@@ -502,7 +502,7 @@ struct PenDoseCalculatorScreen: View {
                 .allowsHitTesting(!showsFoodCamera)
                 .accessibilityHidden(showsFoodCamera)
             if showsFoodCamera {
-                DirectFoodScan(cancel: { showsFoodCamera = false }) { meal, original in
+                FoodScanView(cancel: { showsFoodCamera = false }) { meal, original in
                     if viewModel.useScannedFood(meal, original: original) {
                         showsFoodCamera = false
                     }
