@@ -173,6 +173,73 @@ import SwiftUI
         XCTAssertEqual(checked.reviewedMeal()?.kind, .slow)
     }
 
+    func testPiecesBecomeOneEditableReferencePortionAndFractionsNeverCompound() throws {
+        let pieces = FoodPlateItem(name: "Gulerødder", count: 5)
+        var review = FoodReview(label: .init(), meals: [], items: [pieces], volumeML: 400)
+        XCTAssertEqual(review.lines.first?.proposal?.source, .standard)
+        XCTAssertEqual(review.lines.first?.quantity, "100")
+        XCTAssertEqual(review.reviewedMeal()?.grams, 6.2)
+        review.lines[0].chooseFraction(0.5)
+        XCTAssertEqual(review.reviewedMeal()?.grams, 3.1)
+        review.lines[0].chooseFraction(0.75)
+        XCTAssertEqual(review.reviewedMeal()?.grams, 4.65)
+        review.lines[0].chooseFraction(1)
+        XCTAssertEqual(review.reviewedMeal()?.grams, 6.2)
+        review.lines[0].editName("Gulerodskage")
+        XCTAssertNil(review.reviewedMeal())
+        XCTAssertNil(review.lines[0].proposal)
+    }
+
+    func testDepthRequiresSingleEligibleFoodAndDoesNotScaleByCount() throws {
+        let carrot = FoodPlateItem(name: "rå gulerødder", count: 5, isolatedOnFlatSurface: true)
+        let apple = FoodPlateItem(name: "Æble", count: 1, isolatedOnFlatSurface: true)
+        let review = FoodReview(label: .init(), meals: [], items: [carrot], volumeML: 125)
+        XCTAssertEqual(review.lines.first?.proposal?.source, .depth)
+        XCTAssertEqual(review.lines.first?.quantity, "130")
+        XCTAssertEqual(review.reviewedMeal()?.grams, 8.06)
+        for volume in [nil, -10, .nan, .infinity, 20_000] as [Double?] {
+            let draft = FoodReview(label: .init(), meals: [], items: [carrot], volumeML: volume)
+            XCTAssertEqual(draft.lines.first?.proposal?.source, .standard)
+        }
+        let mixed = FoodReview(label: .init(), meals: [], items: [carrot, apple], volumeML: 125)
+        XCTAssertTrue(mixed.lines.allSatisfy { $0.proposal?.source == .standard })
+        XCTAssertEqual(mixed.reviewedMeal()?.grams, 17.5)
+        let unknown = FoodReview(label: .init(), meals: [], items: [carrot, .init(name: "Sovs")], volumeML: 125)
+        XCTAssertNil(unknown.reviewedMeal())
+        let package = FoodReview(label: bottle, meals: [], items: [carrot], volumeML: 125)
+        XCTAssertNil(package.lines.first?.proposal)
+        XCTAssertNil(package.reviewedMeal())
+    }
+
+    func testPhotoRecallsOnlyOneVerifiedMatchingPlateAndKeepsEditedMealSeparate() throws {
+        let carrot = FoodPlateItem(name: "Gulerodsstave", isolatedOnFlatSurface: true)
+        let id = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer { defaults.removePersistentDomain(forName: id) }
+        let store = PenFavoriteMealStore(defaults: defaults)
+        var draft = FoodReview(label: .init(), meals: [], items: [carrot])
+        draft.lines[0].quantity = "145"
+        let meal = try XCTUnwrap(draft.reviewedMeal())
+        XCTAssertTrue(try store.meals().isEmpty)
+        try store.rememberFood(meal, original: nil, loggedGrams: meal.grams, loggedKind: .normal)
+        let library = try PenFavoriteMealStore(defaults: defaults).meals()
+        var again = FoodReview(label: .init(), meals: library, items: [.init(name: "Gulerødder")])
+        XCTAssertEqual(again.lines[0].proposal?.source, .previous)
+        XCTAssertEqual(again.lines[0].quantity, "145")
+        XCTAssertEqual(again.reviewedMeal()?.id, meal.id)
+        let fresh = FoodReview(label: .init(), meals: library, items: [carrot], volumeML: 125)
+        XCTAssertEqual(fresh.lines[0].proposal?.source, .depth)
+        XCTAssertEqual(fresh.lines[0].quantity, "130")
+        again.title = "Min anden ret"
+        XCTAssertNotEqual(try XCTUnwrap(again.reviewedMeal()).id, meal.id)
+        var other = meal
+        other.id = UUID()
+        let ambiguous = FoodReview(label: .init(), meals: [meal, other], items: [carrot])
+        XCTAssertNil(ambiguous.original)
+        XCTAssertEqual(ambiguous.suggestions.count, 2)
+        XCTAssertEqual(ambiguous.lines[0].proposal?.source, .standard)
+    }
+
     func testPortionReviewOnSmallAndLargeTextScreens() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -189,7 +256,10 @@ import SwiftUI
         plate.lines[1].carbs = "6"
         let remembered = try XCTUnwrap(plate.reviewedMeal())
         plate.restore(remembered)
+        let carrots = FoodReview(label: .init(), meals: [], items: [.init(name: "Gulerødder", count: 5)])
         for (name, draft, size, text) in [("Etiket", drink, CGSize(width: 390, height: 844), DynamicTypeSize.large),
+                                          ("Gulerødder", carrots, CGSize(width: 375, height: 812), .large),
+                                          ("GulerødderStor", carrots, CGSize(width: 320, height: 690), .accessibility2),
                                           ("Tallerken", plate, CGSize(width: 375, height: 812), .large),
                                           ("Stor", drink, CGSize(width: 320, height: 690), .accessibility2)] {
             window.frame = CGRect(origin: .zero, size: size)

@@ -58,6 +58,56 @@ struct FoodLine: Identifiable, Equatable {
     var per = "1"
     var unit = FoodBasis.Unit.portion
     var savedBasis = false
+    enum Source: String {
+        case depth = "LiDAR-skøn"
+        case previous = "Din seneste portion"
+        case standard = "Standardportion"
+    }
+    // Only the reviewed food and quantity may enter the existing library after Log.
+    var proposal: (source: Source, fullGrams: Double)? {
+        guard let source, let fullGrams, unit == .g else { return nil }
+        return (source, fullGrams)
+    }
+    private var source: Source?
+    private var fullGrams: Double?
+
+    init(reference: FoodReference, prior: FoodPortion.Part? = nil, volumeML: Double? = nil) {
+        var weight = reference.standardGrams
+        var origin = Source.standard
+        if let prior, prior.basis.unit == .g, prior.basis.grams(for: prior.quantity) != nil {
+            weight = prior.quantity
+            origin = .previous
+        }
+        if let volumeML, let density = reference.gramsPerMilliliter {
+            let grams = volumeML * density
+            if grams.isFinite, (10...1000).contains(grams) {
+                weight = (grams / 5).rounded() * 5
+                origin = .depth
+            }
+        }
+        self.init(name: prior?.name ?? reference.name,
+                  basis: prior?.basis ?? FoodBasis(carbs: reference.carbsPer100g, amount: 100, unit: .g),
+                  quantity: weight)
+        source = origin
+        fullGrams = weight
+    }
+
+    mutating func chooseFraction(_ fraction: Double) {
+        guard let proposal, [0.5, 0.75, 1.0].contains(fraction) else { return }
+        quantity = PenDoseDisplayFormatter.profileInput(proposal.fullGrams * fraction)
+    }
+
+    mutating func editName(_ newName: String) {
+        if source != nil && name != newName {
+            // A new food must not retain the old declaration or geometry.
+            source = nil
+            fullGrams = nil
+            savedBasis = false
+            carbs = ""
+            quantity = ""
+        }
+        name = newName
+    }
 
     init(name: String = "", basis: FoodBasis? = nil, quantity: Double? = nil) {
         self.name = name
@@ -138,11 +188,17 @@ struct FoodReview {
 
     var previousGrams: Double? {
         guard let previous = lastCorrection, previous > 0, previous <= 500,
-              let portion, portion.parts == original?.food?.parts else { return nil }
+              let portion, let prior = original?.food?.parts else { return nil }
+        if autoMatchedNames != nil {
+            guard portion.parts.count == prior.count, Set(portion.parts) == Set(prior) else { return nil }
+        } else if portion.parts != prior { return nil }
         return previous
     }
 
-    init(label: FoodLabelRead, meals: [PenFavoriteMeal], items: [FoodPlateItem] = []) {
+    private var autoMatchedNames: [String]?
+
+    init(label: FoodLabelRead, meals: [PenFavoriteMeal], items: [FoodPlateItem] = [],
+         volumeML: Double? = nil) {
         self.label = label
         isPackage = label.barcode != nil || label.basis != nil || label.ambiguous || label.evidence != nil
         if let known = FoodPortion.product(label.barcode, in: meals), let food = known.food,
@@ -165,12 +221,45 @@ struct FoodReview {
                     suggestions.insert(meal.id)
                 }
             }
-            lines = items.map { FoodLine(name: $0.name, quantity: $0.count.map(Double.init)) }
+            let references = items.map { FoodReference.lookup($0.name) }
+            let keys = references.compactMap { $0?.name }
+            let distinct = Set(keys)
+            // Match the entire plate once, never graft a favorite onto one ingredient.
+            // Keep a previously corrected declaration behind the explicit saved-dish button.
+            if !items.isEmpty, distinct.count == items.count {
+                let matches = meals.filter { meal in
+                    guard let food = meal.food, food.barcode == nil, food.calculatedGrams != nil,
+                          food.parts.count == items.count else { return false }
+                    return food.parts.compactMap { FoodReference.lookup($0.name)?.name }.sorted() == keys.sorted()
+                }
+                suggestions.formUnion(matches.map(\.id))
+                if matches.count == 1, let meal = matches.first, let food = meal.food,
+                   food.parts.allSatisfy({ part in
+                       guard let ref = FoodReference.lookup(part.name) else { return false }
+                       return part.basis == FoodBasis(carbs: ref.carbsPer100g, amount: 100, unit: .g)
+                   }) {
+                    original = meal
+                    title = meal.name
+                    lastCorrection = food.correctedGrams
+                    autoMatchedNames = food.parts.map(\.name).sorted()
+                    suggestions.remove(meal.id)
+                }
+            }
+            let priorParts = original?.food?.parts ?? []
+            lines = zip(items, references).map { item, ref in
+                guard let ref, keys.filter({ $0 == ref.name }).count == 1 else {
+                    return FoodLine(name: item.name, quantity: ref == nil ? item.count.map(Double.init) : nil)
+                }
+                let prior = priorParts.first { FoodReference.lookup($0.name)?.name == ref.name }
+                return FoodLine(reference: ref, prior: prior,
+                                volumeML: items.count == 1 && item.isolatedOnFlatSurface ? volumeML : nil)
+            }
             if lines.isEmpty { lines = [FoodLine()] }
         }
     }
 
     mutating func restore(_ meal: PenFavoriteMeal) {
+        autoMatchedNames = nil
         original = meal
         useCorrection = nil
         title = meal.name
@@ -183,6 +272,16 @@ struct FoodReview {
             lines = [FoodLine(name: meal.name, basis: .init(carbs: meal.grams, amount: 1, unit: .portion), quantity: 1)]
         }
         suggestions = []
+    }
+
+    mutating func checkIdentity() {
+        guard let autoMatchedNames, let original,
+              lines.map(\.name).sorted() != autoMatchedNames || title != original.name else { return }
+        if title == original.name { title = "" }
+        self.original = nil
+        self.autoMatchedNames = nil
+        lastCorrection = nil
+        useCorrection = nil
     }
 
     mutating func useLabel() {
@@ -215,6 +314,12 @@ struct FoodReview {
     }
 
     func reviewedMeal() -> PenFavoriteMeal? {
+        if let autoMatchedNames, lines.map(\.name).sorted() != autoMatchedNames || title != original?.name {
+            var copy = self
+            copy.checkIdentity()
+            guard copy.autoMatchedNames == nil else { return nil }
+            return copy.reviewedMeal()
+        }
         guard let portion, var grams = portion.calculatedGrams else { return nil }
         if let previous = previousGrams {
             guard let useCorrection else { return nil }

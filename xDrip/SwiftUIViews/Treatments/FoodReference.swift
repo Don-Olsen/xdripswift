@@ -1,0 +1,89 @@
+import Foundation
+
+/// Local, editable starting points for a photo draft. No image-model item count
+/// enters the calculation. The starter weights are UI defaults for the whole
+/// serving, not measured weights, dietary guidance or data supplied by DTU.
+struct FoodReference: Hashable, Sendable {
+    let name: String
+    let carbsPer100g: Double
+    let standardGrams: Double
+    let gramsPerMilliliter: Double?
+    let foodID: Int
+
+    // Adapted from M. Langwagen, J. Jakobsen, T. Christensen and A. Poulsen,
+    // The Danish Food Composition Database, Frida 5.5 (November 2025),
+    // National Food Institute, DTU. https://doi.org/10.11583/DTU.29500682
+    // Frida_5.5_Dataset.xlsx, Data_Table, parameter 318 (available carbohydrate,
+    // labelling), g per 100 g edible part. Selected rows, shortened names and
+    // values rounded to one decimal. https://creativecommons.org/licenses/by/4.0/
+    static let attribution = "© DTU Fødevareinstituttet · Frida 5.5 · Uddrag, afrundet · CC BY 4.0"
+    static let sourceURL = URL(string: "https://doi.org/10.11583/DTU.29500682")
+
+    /// Exact matches only. Never turn e.g. "gulerodskage" into raw carrots
+    /// or use an uncooked value for cooked starch, a sauce or a composite dish.
+    static func lookup(_ name: String) -> FoodReference? {
+        catalog[key(name)]
+    }
+
+    private static func key(_ name: String) -> String {
+        name.lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "," }).joined(separator: " ")
+    }
+
+    private static let catalog: [String: FoodReference] = {
+        var entries = [String: FoodReference]()
+        func add(_ id: Int, _ name: String, _ carbohydrate: Double, _ aliases: [String],
+                 starter: Double = 100, density: Double? = nil) {
+            let reference = FoodReference(name: name, carbsPer100g: carbohydrate,
+                standardGrams: starter, gramsPerMilliliter: density, foodID: id)
+            for alias in [name] + aliases {
+                entries[key(alias)] = reference
+            }
+        }
+
+        // True carrot tissue density, not the bulk volume of a bag or a pile.
+        // Jahanbakhshi et al. 2018, table 1. https://doi.org/10.1002/fsn3.760
+        add(24, "Gulerod, rå", 6.2, ["gulerod", "gulerødder", "rå gulerod", "rå gulerødder",
+            "gulerødder rå", "gulerodsstykker", "gulerodsstave", "rå gulerodsstave",
+            "gulerod i stykker", "gulerødder i stykker", "gulerødder i stave",
+            "gulerodsskiver", "gulerødder i skiver", "skrællede gulerødder"], density: 1.04)
+        // Bulk densities for cooked food only. FAO/INFOODS Density Database v2,
+        // “Rice, boiled” and “Pasta/ noodles, boiled” (KEN).
+        // https://www.fao.org/fileadmin/templates/food_composition/documents/density_DB_v2_0_01.pdf
+        add(1973, "Kogte ris", 28.5, ["ris kogte", "kogte hvide ris", "hvide kogte ris"],
+            starter: 150, density: 0.73)
+        add(1296, "Kogt pasta", 26.9, ["pasta kogt", "kogt spaghetti", "kogte pastaskruer"],
+            starter: 150, density: 0.59)
+        add(801, "Kogte kartofler", 17.5, ["kartofler kogte", "kogt kartoffel", "kartoffel kogt"], starter: 150)
+        add(59, "Havregryn", 58.9, ["rå havregryn", "tørre havregryn"], starter: 40)
+        add(1671, "Fuldkornsrugbrød", 36.5, ["rugbrød fuldkorn"], starter: 50)
+        add(1670, "Mørkt rugbrød", 35.7, ["rugbrød mørkt"], starter: 50)
+        add(17, "Broccoli, rå", 2.1, ["rå broccoli"])
+        add(914, "Kogt broccoli", 2.8, ["broccoli kogt"])
+        add(14, "Blomkål, rå", 1.9, ["rå blomkål"])
+        add(388, "Agurk, rå", 1.6, ["agurk", "agurker", "agurkeskiver", "agurkestave", "rå agurk"])
+        add(52, "Tomat, rå", 3.2, ["tomat", "tomater", "rå tomat", "rå tomater", "tomatskiver"])
+        add(37, "Grøn peberfrugt, rå", 2.6, ["grøn peberfrugt", "grønne peberfrugter"])
+        add(38, "Rød peberfrugt, rå", 5.2, ["rød peberfrugt", "røde peberfrugter"])
+        add(1721, "Gul peberfrugt, rå", 3.8, ["gul peberfrugt", "gule peberfrugter"])
+        add(1, "Jordbær, rå", 6.1, ["jordbær", "friske jordbær"])
+        add(2, "Æble, råt", 11.3, ["æble", "æbler", "æblebåde", "æbleskiver", "råt æble"])
+        add(3, "Banan, rå", 19.7, ["banan", "bananer", "bananskiver", "rå banan"])
+        add(9, "Pære, rå", 10.6, ["pære", "pærer", "pærebåde", "rå pære"])
+        add(36, "Vandmelon, rå", 6.5, ["vandmelon", "vandmelonstykker", "vandmelonskiver"])
+        add(54, "Vindrue, rå", 15.3, ["vindrue", "vindruer", "druer"])
+        add(70, "Appelsin, rå", 8.2, ["appelsin", "appelsiner", "appelsinbåde"])
+        add(560, "Mandarin, rå", 8.3, ["mandarin", "mandariner", "mandarinbåde"])
+        add(616, "Avocado, rå", 1.1, ["avocado", "avokado", "avocadoskiver"])
+        add(1848, "Blåbær, rå", 10.5, ["blåbær", "friske blåbær"])
+        add(1849, "Brombær, rå", 5.3, ["brombær", "friske brombær"])
+        add(1850, "Hindbær, rå", 4.4, ["hindbær", "friske hindbær"])
+        add(1851, "Abrikos, rå", 6.6, ["abrikos", "abrikoser", "friske abrikoser"])
+        add(1852, "Blomme, rå", 7.8, ["blomme", "blommer"])
+        add(1853, "Fersken, rå", 8.3, ["fersken", "ferskner"])
+        add(1854, "Kirsebær, rå", 11.5, ["kirsebær", "friske kirsebær"])
+        add(1855, "Ananas, rå", 10.1, ["frisk ananas", "friske ananasstykker"])
+        add(1858, "Kiwi, rå", 8.6, ["kiwi", "kiwifrugt", "kiwiskiver"])
+        add(1859, "Mango, rå", 10.6, ["mango", "frisk mango", "mangostykker"])
+        return entries
+    }()
+}

@@ -4,12 +4,13 @@ import ImageIO
 import FoundationModels
 #endif
 
-/// Image recognition can suggest editable labels and counts only. No treatment
+/// Image recognition supplies labels, counts and a veto on depth use. No treatment
 /// context, serving weights, nutritional values or history enter this interface.
 struct FoodPlateItem: Hashable, Sendable {
     var name: String
     var count: Int?
     var matchedName: String?
+    var isolatedOnFlatSurface = false
 }
 
 enum FoodPlateRecognition {
@@ -48,6 +49,8 @@ enum FoodPlateRecognition {
                 For a mixed dish use a single label. Never list inferred ingredients or
                 also list the parts of a named dish. If no food is visible return an empty list.
                 Only use a vocabulary name verbatim if clearly the same visible food.
+                Describe visible preparation when clear, e.g. kogte kartofler or rå gulerødder.
+                Cut pieces are not whole portions. Never count slices as whole foods.
                 Do not guess brands, product variants, weights, nutrition or medical information.
                 """)
             let response = try await session.respond(generating: PlateLabels.self,
@@ -57,7 +60,11 @@ enum FoodPlateRecognition {
             }
             try Task.checkCancellation()
             guard available else { throw Failure.unavailable }
-            return try validated(response.content.foods.map { ($0.name, $0.count) }, names: foods)
+            var items = try validated(response.content.foods.map { ($0.name, $0.count) }, names: foods)
+            if items.count == 1, response.content.foods.first?.isolatedOnFlatSurface == true {
+                items[0].isolatedOnFlatSurface = true
+            }
+            return items
         }
         #endif
         throw Failure.unavailable
@@ -108,5 +115,7 @@ private struct PlateLabel {
     var name: String
     @Guide(description: "Number of clearly separate whole items only. Omit if uncertain, mixed or not countable.")
     var count: Int?
+    @Guide(description: "True only for a single kind of uncovered food lying directly on a flat, bare surface with empty space around it. False for packaging, bags, bowls, plates, hands, extra objects, overlaps or uncertainty.")
+    var isolatedOnFlatSurface: Bool
 }
 #endif

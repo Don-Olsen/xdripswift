@@ -5,11 +5,12 @@ import UIKit
 
 /// Food photos stay in memory. Only the chosen item is requested from Photos.
 @MainActor struct FoodCaptureView: View {
-    let onCapture: (Data) -> Void
+    let onCapture: (Data, Double?) -> Void
     let onCancel: () -> Void
 
     private enum CameraState { case checking, ready, denied, unavailable }
     @State private var state = CameraState.checking
+    @State private var lidar: FoodDepthCamera?
     @State private var shutter = FoodCameraShutter()
     @State private var selection: PhotosPickerItem?
     @State private var takingPhoto = false
@@ -20,8 +21,12 @@ import UIKit
         ZStack {
             Color.black.ignoresSafeArea()
             if state == .ready {
-                FoodCameraPreview(shutter: shutter, receive: receive, cancel: cancel)
-                    .ignoresSafeArea()
+                if let lidar {
+                    FoodDepthPreview(camera: lidar)
+                } else {
+                    FoodCameraPreview(shutter: shutter, receive: { receive($0) }, cancel: cancel)
+                        .ignoresSafeArea()
+                }
             }
             VStack(spacing: 16) {
                 HStack {
@@ -44,14 +49,28 @@ import UIKit
                 case .checking:
                     ProgressView()
                 case .ready:
-                    Text("Stregkode, næringsdeklaration eller måltid")
+                    Text(lidar == nil ? "Stregkode, næringsdeklaration eller måltid" : "Stregkode, etiket eller mad · Tag mad lige oppefra")
                         .font(.subheadline.weight(.medium))
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 14))
                     Button {
-                        guard let camera = shutter.camera, !takingPhoto else { return }
-                        takingPhoto = true
-                        camera.takePicture()
+                        guard !takingPhoto else { return }
+                        if let lidar {
+                            takingPhoto = true
+                            lidar.capture { data, volume in
+                                if data == nil {
+                                    // An unavailable/interrupted depth camera must not block a normal photo.
+                                    lidar.stop()
+                                    self.lidar = nil
+                                    takingPhoto = false
+                                } else {
+                                    receive(data, volume: volume)
+                                }
+                            }
+                        } else if let camera = shutter.camera {
+                            takingPhoto = true
+                            camera.takePicture()
+                        }
                     } label: {
                         Circle().fill(.white).padding(5)
                             .overlay(Circle().stroke(.white, lineWidth: 3))
@@ -85,7 +104,16 @@ import UIKit
                 allowed = await AVCaptureDevice.requestAccess(for: .video)
             }
             guard !Task.isCancelled, !finished else { return }
-            state = allowed ? .ready : .denied
+            guard allowed else { state = .denied; return }
+            let depthCamera = await FoodDepthCamera.open()
+            guard !Task.isCancelled, !finished else { depthCamera?.stop(); return }
+            lidar = depthCamera
+            state = .ready
+        }
+        .onDisappear {
+            lidar?.stop()
+            lidar = nil
+            state = .checking
         }
         .task(id: selection) {
             guard let selection else { return }
@@ -112,7 +140,7 @@ import UIKit
         onCancel()
     }
 
-    private func receive(_ data: Data?) {
+    private func receive(_ data: Data?, volume: Double? = nil) {
         guard !finished else { return }
         guard let data, !data.isEmpty else {
             takingPhoto = false
@@ -121,7 +149,7 @@ import UIKit
             return
         }
         finished = true
-        onCapture(data)
+        onCapture(data, volume)
     }
 }
 
@@ -164,5 +192,219 @@ private struct FoodCameraPreview: UIViewControllerRepresentable {
                 self?.preview.receive(data)
             }
         }
+    }
+}
+
+/// Only the still photo's own depth map is used. Nothing from the preview or
+/// another photo can be reused. The regular picker remains the fallback.
+private final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
+    let session = AVCaptureSession()
+    private let output = AVCapturePhotoOutput()
+    private let queue = DispatchQueue(label: "xDrip.food.depth", qos: .userInitiated)
+    private var completion: (@MainActor (Data?, Double?) -> Void)?
+    private var result: (Data?, Double?) = (nil, nil)
+
+    static func open() async -> FoodDepthCamera? {
+        await Task.detached(priority: .userInitiated) {
+            guard let device = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back),
+                  let input = try? AVCaptureDeviceInput(device: device),
+                  let format = device.formats.last(where: {
+                      $0.formatDescription.dimensions.width == 1920 && !$0.isVideoBinned &&
+                      $0.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange &&
+                      !$0.supportedDepthDataFormats.isEmpty
+                  }),
+                  let depth = format.supportedDepthDataFormats.last(where: {
+                      $0.formatDescription.mediaSubType.rawValue == kCVPixelFormatType_DepthFloat16
+                  }) else { return nil }
+            let camera = FoodDepthCamera()
+            let session = camera.session
+            guard session.canAddInput(input) else { return nil }
+            session.addInput(input)
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                device.activeFormat = format
+                device.activeDepthDataFormat = depth
+            } catch { return nil }
+            guard session.canAddOutput(camera.output) else { return nil }
+            session.addOutput(camera.output)
+            guard camera.output.isDepthDataDeliverySupported,
+                  camera.output.availablePhotoCodecTypes.contains(.jpeg) else { return nil }
+            camera.output.isDepthDataDeliveryEnabled = true
+            session.startRunning()
+            return session.isRunning ? camera : nil
+        }.value
+    }
+
+    func capture(_ receive: @escaping @MainActor (Data?, Double?) -> Void) {
+        queue.async { [self] in
+            guard session.isRunning, !session.isInterrupted, output.isDepthDataDeliveryEnabled,
+                  let connection = output.connection(with: .video), connection.isActive else {
+                DispatchQueue.main.async { receive(nil, nil) }
+                return
+            }
+            completion = receive
+            let settings = AVCapturePhotoSettings()
+            settings.isDepthDataDeliveryEnabled = true
+            settings.embedsDepthDataInPhoto = false
+            settings.isDepthDataFiltered = false
+            output.capturePhoto(with: settings, delegate: self)
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        queue.async { [self] in
+            guard completion != nil, error == nil, let data = photo.fileDataRepresentation() else { return }
+            result = (data, photo.depthData.flatMap(FoodDepthVolume.estimate))
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+                     error: Error?) {
+        queue.async { [self] in
+            guard let receive = completion else { return }
+            let (data, volume) = result
+            result = (nil, nil)
+            completion = nil
+            DispatchQueue.main.async { receive(error == nil ? data : nil, volume) }
+        }
+    }
+
+    func stop() {
+        queue.async { [self] in
+            completion = nil
+            result = (nil, nil)
+            session.stopRunning()
+        }
+    }
+}
+
+private struct FoodDepthPreview: UIViewRepresentable {
+    let camera: FoodDepthCamera
+    final class Preview: UIView {
+        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+        var preview: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard let connection = preview.connection, connection.isVideoOrientationSupported,
+                  let orientation = window?.windowScene?.interfaceOrientation else { return }
+            switch orientation {
+            case .landscapeLeft: connection.videoOrientation = .landscapeLeft
+            case .landscapeRight: connection.videoOrientation = .landscapeRight
+            case .portraitUpsideDown: connection.videoOrientation = .portraitUpsideDown
+            default: connection.videoOrientation = .portrait
+            }
+        }
+    }
+    func makeUIView(context: Context) -> Preview {
+        let view = Preview()
+        view.preview.videoGravity = .resizeAspect
+        view.preview.session = camera.session
+        return view
+    }
+    func updateUIView(_ uiView: Preview, context: Context) {}
+}
+
+/// A geometric estimate of the space above a flat support, never weight or nutrition.
+/// Only one centered, isolated mound is eligible. Bowls, multiple items, holes,
+/// steep camera angles and scenes without a visible flat margin should fall back.
+enum FoodDepthVolume {
+    static func estimate(_ depth: AVDepthData) -> Double? {
+        guard depth.depthDataAccuracy == .absolute, depth.depthDataQuality == .high,
+              let calibration = depth.cameraCalibrationData else { return nil }
+        let map = depth.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32).depthDataMap
+        let width = CVPixelBufferGetWidth(map), height = CVPixelBufferGetHeight(map)
+        let size = calibration.intrinsicMatrixReferenceDimensions
+        guard size.width > 0, size.height > 0,
+              abs(Double(width) / Double(height) - size.width / size.height) < 0.02,
+              CVPixelBufferLockBaseAddress(map, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(map) else { return nil }
+        let matrix = calibration.intrinsicMatrix
+        let fx = Double(matrix[0][0]) * Double(width) / size.width
+        let fy = Double(matrix[1][1]) * Double(height) / size.height
+        let stride = CVPixelBufferGetBytesPerRow(map)
+        // Subsample the original calibrated axes equally for bounded work on large depth maps.
+        let step = max(1, (max(width, height) + 319) / 320)
+        return estimate(width: width / step, height: height / step, fx: fx / Double(step), fy: fy / Double(step)) { x, y in
+            Double(base.advanced(by: y * step * stride).assumingMemoryBound(to: Float.self)[x * step])
+        }
+    }
+
+    static func estimate(width w: Int, height h: Int, fx: Double, fy: Double,
+                         depth: (Int, Int) -> Double) -> Double? {
+        guard (40...320).contains(w), (40...320).contains(h),
+              (0.45...2.5).contains(fx / Double(w)), (0.45...2.5).contains(fy / Double(h)),
+              (0.95...1.05).contains(fx / fy) else { return nil }
+        let total = w * h
+        func ray(_ x: Int, _ y: Int) -> SIMD3<Double> {
+            SIMD3((Double(x) + 0.5 - Double(w) / 2) / fx, (Double(y) + 0.5 - Double(h) / 2) / fy, 1)
+        }
+        func border(_ x: Int, _ y: Int) -> Bool {
+            x < w / 10 || x >= w - w / 10 || y < h / 10 || y >= h - h / 10
+        }
+        // A plane has affine inverse depth in normalized camera coordinates.
+        var matrix = simd_double3x3(diagonal: .zero)
+        var rhs = SIMD3<Double>.zero
+        var valid = 0, rim = 0
+        for y in 0..<h {
+            for x in 0..<w {
+                let z = depth(x, y)
+                guard (0.15...0.85).contains(z) else { continue }
+                valid += 1
+                guard border(x, y) else { continue }
+                let r = ray(x, y)
+                matrix += simd_double3x3(columns: (r * r.x, r * r.y, r))
+                rhs += r / z
+                rim += 1
+            }
+        }
+        guard valid * 100 >= 98 * total, rim > total / 4, matrix.determinant > 0 else { return nil }
+        let plane = matrix.inverse * rhs
+        guard (0.24...0.70).contains(1 / plane.z), hypot(plane.x, plane.y) < plane.z * 0.28 else { return nil }
+        var volumes = [Double](repeating: 0, count: total)
+        var count = 0, badRim = 0, behind = 0, centerHoles = 0
+        var seed = 0, closest = 1.0
+        for y in 0..<h {
+            for x in 0..<w {
+                let z = depth(x, y)
+                let r = ray(x, y)
+                let distance = hypot(r.x, r.y)
+                guard (0.15...0.85).contains(z) else {
+                    if distance < 0.2 { centerHoles += 1 }
+                    continue
+                }
+                let base = 1 / simd_dot(plane, r)
+                let height = base - z
+                if border(x, y) {
+                    if abs(height) > 0.006 { badRim += 1 }
+                    continue
+                }
+                if height < -0.008 { behind += 1 }
+                guard height > 0.010 else { continue }
+                guard height < 0.16 else { return nil }
+                let index = y * w + x
+                // Integrate the frustum between the observed top and the plane, m³ to mL.
+                volumes[index] = (base * base * base - z * z * z) * 1e6 / (3 * fx * fy)
+                count += 1
+                if distance < closest { closest = distance; seed = index }
+            }
+        }
+        guard centerHoles * 500 <= total, badRim * 100 <= rim * 2, behind * 100 <= total,
+              count * 100 >= total * 2, count * 100 <= total * 40, closest < 0.06 else { return nil }
+        var pending = [seed], volume = volumes[seed], connected = 1
+        volumes[seed] = 0
+        while let index = pending.popLast() {
+            let x = index % w, y = index / w
+            guard !border(x - 1, y), !border(x + 1, y), !border(x, y - 1), !border(x, y + 1) else { return nil }
+            for neighbour in [index - w, index + w, index - 1, index + 1] where volumes[neighbour] > 0 {
+                volume += volumes[neighbour]
+                volumes[neighbour] = 0
+                pending.append(neighbour)
+                connected += 1
+            }
+        }
+        guard connected * 100 >= 97 * count, (15...1500).contains(volume) else { return nil }
+        return volume
     }
 }
