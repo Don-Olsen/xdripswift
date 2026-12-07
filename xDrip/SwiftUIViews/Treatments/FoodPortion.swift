@@ -209,6 +209,11 @@ struct FoodReview {
         return FoodLine.portion(lines, code: label.barcode, package: package)
     }
 
+    var missingInputTitle: String {
+        if previousGrams != nil && useCorrection == nil { return "Vælg total" }
+        return portion == nil ? "Kontrollér mængderne" : "Angiv navn"
+    }
+
     func reviewedMeal() -> PenFavoriteMeal? {
         guard let portion, var grams = portion.calculatedGrams else { return nil }
         if let previous = previousGrams {

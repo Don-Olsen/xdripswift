@@ -2376,6 +2376,24 @@ final class RootHomeInteractionTests: XCTestCase {
     }
 
     @MainActor
+    func testHomeCalculatorTapAndHoldSelectDistinctActionsWithoutActingOnCancellation() {
+        var events = [String]()
+        let row = RootHomeLoopView(state: RootHomeLoopState(),
+            actions: RootHomeActions(toolbarLongPressActivated: { events.append("haptic") }),
+            showsCalculatorShortcut: true, onBolusCalculator: { events.append("calculator") },
+            onFoodCamera: { events.append("camera") })
+
+        row.handleCalculatorGesture(.first(false))
+        XCTAssertTrue(events.isEmpty)
+        row.handleCalculatorGesture(.first(true))
+        XCTAssertEqual(events, ["haptic", "camera"])
+        row.handleCalculatorGesture(.second(()))
+        XCTAssertEqual(events, ["haptic", "camera", "calculator"])
+        let host = UIHostingController(rootView: row)
+        XCTAssertEqual(host.sizeThatFits(in: CGSize(width: 320, height: 240)).height, 44, accuracy: 0.5)
+    }
+
+    @MainActor
     func testHomeCalculatorShortcutReservesFullTouchHeightAtAllTextSizes() {
         var state = RootHomeLoopState()
         state.showsIOB = true

@@ -245,6 +245,7 @@ struct RootHomeView: View {
     @State private var showsCartridgeDetails = false
     @State private var showsPenCalculator = false
     @State private var opensCalculatorForCartridgeChange = false
+    @State private var opensCalculatorForFoodScan = false
     @State private var penCalculatorSheetVisible = false
     @State private var calculatorApplicationIsActive = UIApplication.shared.applicationState == .active
     @State private var healthTherapySelectionSignature = ""
@@ -639,12 +640,14 @@ struct RootHomeView: View {
         }
         .sheet(isPresented: $showsPenCalculator, onDismiss: {
             opensCalculatorForCartridgeChange = false
+            opensCalculatorForFoodScan = false
             MealPlanReminderCoordinator.presentationFinished()
         }) {
             PenDoseCalculatorScreen(coreDataManager: coreDataManager,
                 reminderMealUUID: nil,
                 refreshRequestRevision: penCalculatorQuickActionDeliveryRevision,
                 startsCartridgeChange: opensCalculatorForCartridgeChange,
+                startsFoodScan: opensCalculatorForFoodScan,
                 onSave: {
                     showsPenCalculator = false
                     actions.refreshPumpAndLoopStatus()
@@ -849,7 +852,8 @@ struct RootHomeView: View {
                 if showsTherapyRow(loop) {
                     RootHomeLoopView(state: loop, actions: actions,
                         showsCalculatorShortcut: showsCalculatorShortcut(loop),
-                        onBolusCalculator: { showsPenCalculator = true })
+                        onBolusCalculator: { showsPenCalculator = true },
+                        onFoodCamera: openFoodCamera)
                 }
 
                 cartridgeRow
@@ -1039,7 +1043,8 @@ struct RootHomeView: View {
             if showsTherapyRow(loop) {
                 RootHomeLoopView(state: loop, actions: actions,
                     showsCalculatorShortcut: showsCalculatorShortcut(loop),
-                    onBolusCalculator: { showsPenCalculator = true })
+                    onBolusCalculator: { showsPenCalculator = true },
+                    onFoodCamera: openFoodCamera)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -1413,6 +1418,13 @@ struct RootHomeView: View {
 
     private var showsPumpPanel: Bool {
         showTreatments && showTherapySummary && state.visibility.showsPump
+    }
+
+    private func openFoodCamera() {
+        guard !showsPenCalculator, !state.isScreenLocked, !state.usesScreenLockNightLayout,
+              penCalculatorQuickActionRequest == nil else { return }
+        opensCalculatorForFoodScan = true
+        showsPenCalculator = true
     }
 
     private func showsCalculatorShortcut(_ loop: RootHomeLoopState) -> Bool {

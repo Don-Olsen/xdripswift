@@ -1,5 +1,29 @@
 import SwiftUI
 
+/// Load the same local library as “Min mad” once, without presenting the picker.
+struct DirectFoodScan: View {
+    let cancel: () -> Void
+    let select: (PenFavoriteMeal, PenFavoriteMeal?) -> Void
+    @State private var meals: [PenFavoriteMeal]?
+    @State private var readFailed = false
+
+    var body: some View {
+        if let meals {
+            FoodScanView(meals: meals, cancel: cancel, select: select)
+        } else if readFailed {
+            VStack(spacing: 16) {
+                Text("Favoritmåltider kunne ikke læses.")
+                Button("Luk", action: cancel)
+            }
+        } else {
+            ProgressView().task {
+                do { meals = try PenFavoriteMealStore(defaults: .standard).meals() }
+                catch { readFailed = true }
+            }
+        }
+    }
+}
+
 /// The only exit to the calculator is the reviewed draft. No photo is retained on disk.
 struct FoodScanView: View {
     let meals: [PenFavoriteMeal]
@@ -139,7 +163,7 @@ struct FoodReviewView: View {
                     if let meal { select(meal, review.original) }
                 } label: {
                     Text(meal.map { "Brug " + $0.gramsInput + " g i beregneren" }
-                         ?? (review.portion == nil ? "Kontrollér mængderne" : "Angiv navn"))
+                         ?? review.missingInputTitle)
                         .font(.headline).frame(maxWidth: .infinity, minHeight: 36)
                 }
                 .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)

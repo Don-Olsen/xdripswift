@@ -1,6 +1,15 @@
 # Min mad på iPhone
 
-Åbn stjernen ved Kulhydrater i bolusberegneren og vælg **Scan mad eller vælg foto**.
+Hold **+** på Home nede i 0,4 sekunder for at åbne kameraet direkte. Et kort
+tryk åbner som før bolusberegneren. Med VoiceOver vælges handlingen **Scan mad**.
+Annullering fra genvejen fører tilbage til Home. Først efter godkendelse af
+madkladden starter beregneren med aktuelle data.
+
+I den almindelige bolusberegner kan du trykke på kameraet ved tandhjulet
+eller vælge **Scan mad eller vælg foto** under stjernen ved Kulhydrater.
+Annullering her bevarer den åbne kladde. Pizzapåmindelsens genberegning har
+ingen madindtastning. Kameraet anvender fortsat foto uden LiDAR-baseret vægtskøn.
+
 Vælg kamera eller foto. Kontrollér resultatet og tryk **Brug … g i beregneren**.
 Dette erstatter madkladden. Det registrerer ingen behandling. Kontrollér madtype,
 tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan

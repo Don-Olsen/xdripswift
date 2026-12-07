@@ -463,6 +463,8 @@ struct PenDoseCalculatorScreen: View {
     @State private var showsLogConfirmation = false
     @State private var showsReminderWarning = false
     @State private var showsFavoriteMeals = false
+    @State private var startsInCamera: Bool
+    @State private var showsFoodCamera = false
     @State private var didSetInitialFocus = false
     @FocusState private var focusedField: InputField?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -477,11 +479,13 @@ struct PenDoseCalculatorScreen: View {
 
     init(coreDataManager: CoreDataManager, reminderMealUUID: String? = nil,
          refreshRequestRevision: Int = 0, startsCartridgeChange: Bool = false,
+         startsFoodScan: Bool = false,
          viewModel: PenDoseCalculatorViewModel? = nil,
          onSave: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.coreDataManager = coreDataManager
         self.refreshRequestRevision = refreshRequestRevision
         self.startsCartridgeChange = startsCartridgeChange
+        _startsInCamera = State(initialValue: startsFoodScan && reminderMealUUID == nil && !startsCartridgeChange)
         self.onSave = onSave
         self.onCancel = onCancel
         _viewModel = StateObject(wrappedValue: viewModel ?? PenDoseCalculatorViewModel(
@@ -490,6 +494,20 @@ struct PenDoseCalculatorScreen: View {
     }
 
     var body: some View {
+        // A hold on Home opens the scanner as the first page of the same sheet.
+        // The calculator starts with fresh data only after a reviewed draft exists.
+        if startsInCamera {
+            DirectFoodScan(cancel: onCancel) { meal, original in
+                if viewModel.useScannedFood(meal, original: original) {
+                    startsInCamera = false
+                }
+            }
+        } else {
+            calculator
+        }
+    }
+
+    private var calculator: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
@@ -546,6 +564,17 @@ struct PenDoseCalculatorScreen: View {
                     Button("Luk", action: onCancel).disabled(viewModel.isSaving)
                 }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    if viewModel.reminderMealUUID == nil {
+                        Button {
+                            focusedField = nil
+                            showsFoodCamera = true
+                        } label: {
+                            Image(systemName: "camera")
+                        }
+                        .accessibilityLabel("Scan mad")
+                        .accessibilityIdentifier("calculator.foodCamera")
+                        .disabled(viewModel.isSaving)
+                    }
                     NavigationLink {
                         PenDoseSettingsView()
                     } label: {
@@ -557,6 +586,13 @@ struct PenDoseCalculatorScreen: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Færdig") { focusedField = nil }
+                }
+            }
+            .sheet(isPresented: $showsFoodCamera) {
+                DirectFoodScan(cancel: { showsFoodCamera = false }) { meal, original in
+                    if viewModel.useScannedFood(meal, original: original) {
+                        showsFoodCamera = false
+                    }
                 }
             }
             .sheet(isPresented: $showsFavoriteMeals) {

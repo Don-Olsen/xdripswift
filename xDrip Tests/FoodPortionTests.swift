@@ -57,6 +57,33 @@ import SwiftUI
         XCTAssertEqual(manual.portion, meal.food)
     }
 
+    func testHomeScanIsOnlyAReviewedDraftUntilOpeningTheCalculatorAndNeverAddsFoodToAReminder() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let journal = PenDoseLogJournal(directory: folder)
+        let metadata = MealPlanMetadataStore(directory: folder)
+        let calculator = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: journal,
+            metadataStore: metadata, profileProvider: { .prefilledUnconfirmed }, automaticallyFillMealDose: true)
+        var review = FoodReview(label: bottle, meals: [])
+        review.lines[0].quantity = "250"
+        let meal = try XCTUnwrap(review.reviewedMeal())
+        XCTAssertTrue(calculator.useScannedFood(meal, original: nil))
+        XCTAssertFalse(calculator.isCalculating)
+        calculator.start()
+        defer { calculator.stop() }
+        XCTAssertTrue(calculator.isCalculating)
+        XCTAssertEqual(calculator.carbohydratesText, "21,25")
+        XCTAssertEqual(calculator.mealKind, .normal)
+        XCTAssertNil(calculator.confirmationDraft)
+        XCTAssertTrue(try metadata.allMetadata().isEmpty)
+
+        let reminder = PenDoseCalculatorViewModel(coreDataManager: core, reminderMealUUID: UUID().uuidString,
+            logJournal: journal, metadataStore: metadata)
+        XCTAssertFalse(reminder.useScannedFood(meal, original: nil))
+        XCTAssertTrue(reminder.carbohydratesText.isEmpty)
+    }
+
     func testCancelledScanNeverSavesAndLoggedPortionIsRecalledAfterReopening() async throws {
         let id = UUID().uuidString
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(id)
@@ -98,6 +125,7 @@ import SwiftUI
         let saved = try XCTUnwrap(meals.first)
         var next = FoodReview(label: .init(barcode: bottle.barcode), meals: meals)
         XCTAssertNil(next.reviewedMeal())
+        XCTAssertEqual(next.missingInputTitle, "Vælg total")
         next.useCorrection = true
         XCTAssertEqual(next.reviewedMeal()?.grams, 19)
         next.useCorrection = false

@@ -159,14 +159,17 @@ struct RootHomeLoopView: View {
     let actions: RootHomeActions
     let showsCalculatorShortcut: Bool
     let onBolusCalculator: () -> Void
+    let onFoodCamera: (() -> Void)?
 
     init(state: RootHomeLoopState, actions: RootHomeActions,
          showsCalculatorShortcut: Bool = false,
-         onBolusCalculator: @escaping () -> Void = {}) {
+         onBolusCalculator: @escaping () -> Void = {},
+         onFoodCamera: (() -> Void)? = nil) {
         self.state = state
         self.actions = actions
         self.showsCalculatorShortcut = showsCalculatorShortcut
         self.onBolusCalculator = onBolusCalculator
+        self.onFoodCamera = onFoodCamera
     }
 
     private enum Layout {
@@ -174,6 +177,37 @@ struct RootHomeLoopView: View {
         static let inlineMetricWidth: CGFloat = 78
         static let height: CGFloat = 34
         static let calculatorTouchSize: CGFloat = 44
+    }
+
+    @ViewBuilder private var calculatorShortcut: some View {
+        let icon = Image(systemName: "plus.circle.fill")
+            .font(.system(size: 24, weight: .medium))
+            .foregroundStyle(ConstantsAppColors.accent)
+            .frame(width: Layout.calculatorTouchSize, height: Layout.calculatorTouchSize)
+            .contentShape(Rectangle())
+        if let onFoodCamera {
+            // A completed hold consumes the touch, including the subsequent release.
+            icon.gesture(LongPressGesture(minimumDuration: 0.4)
+                .exclusively(before: TapGesture())
+                .onEnded { handleCalculatorGesture($0) })
+                .accessibilityElement()
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { onBolusCalculator() }
+                .accessibilityAction(named: Text("Scan mad")) { onFoodCamera() }
+        } else {
+            Button(action: onBolusCalculator) { icon }
+        }
+    }
+
+    func handleCalculatorGesture(_ result: ExclusiveGesture<LongPressGesture, TapGesture>.Value) {
+        switch result {
+        case .first(let completed):
+            guard completed, let onFoodCamera else { return }
+            actions.toolbarLongPressActivated()
+            onFoodCamera()
+        case .second:
+            onBolusCalculator()
+        }
     }
 
     var body: some View {
@@ -186,19 +220,10 @@ struct RootHomeLoopView: View {
             }
 
             if showsCalculatorShortcut {
-                Button(action: onBolusCalculator) {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 24, weight: .medium))
-                        .foregroundStyle(ConstantsAppColors.accent)
-                        .frame(width: Layout.calculatorTouchSize,
-                               height: Layout.calculatorTouchSize)
-                        .contentShape(Rectangle())
-                }
-                .frame(width: Layout.calculatorTouchSize,
-                       height: Layout.calculatorTouchSize)
-                .accessibilityLabel("Bolusberegner")
-                .accessibilityIdentifier("home.bolusCalculator")
-                .layoutPriority(1)
+                calculatorShortcut
+                    .accessibilityLabel("Bolusberegner")
+                    .accessibilityIdentifier("home.bolusCalculator")
+                    .layoutPriority(1)
             }
 
             if state.showsCOB {
