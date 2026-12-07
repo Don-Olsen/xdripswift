@@ -1,0 +1,52 @@
+# Min mad på iPhone
+
+Åbn stjernen ved Kulhydrater i bolusberegneren og vælg **Scan mad eller vælg foto**.
+Vælg kamera eller foto. Kontrollér resultatet og tryk **Brug … g i beregneren**.
+Dette erstatter madkladden. Det registrerer ingen behandling. Kontrollér madtype,
+tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
+ændre sig, når gram eller madtype ændres. Der er ingen ny dosisregel.
+
+## Vare og tallerken
+
+- Vision læser EAN-8/EAN-13 og tekst lokalt. En entydig stregkode slår kun op i
+  egne gemte varer. Tag evt. et nyt foto af næringsdeklarationen og kontrollér
+  at den hører til samme kode. Kontrollér altid originaletiketten, også ved genkøb.
+  Etiketteksten i appen er selv maskinlæst. Tjek både tal, enhed og kolonne.
+- Ved to tydeligt mærkede kolonner vælges pr. 100 g/ml. En ren portionsangivelse
+  er også mulig. Ingen omregning mellem vægt og volumen. Uden sikker aflæsning
+  indtastes værdier manuelt. Hel og Halv forudsætter en kendt pakkestørrelse.
+- Ved en tallerken kan Apples lokale billedmodel på iOS 27 foreslå navne og antal,
+  hvis modellen er tilgængelig og understøtter billeder og struktureret svar.
+  Kun billedet uden metadata og et begrænset udvalg af navne sendes til den lokale
+  model. Der er ingen cloudmodel. Fotos gemmes ikke af appen. Ved manglende model
+  kan gemte retter og manuel indtastning bruges. Hver del kræver et bekræftet
+  kulhydratgrundlag eller en manuel angivelse. Kontrollér især skjulte ingredienser,
+  antal, portionsstørrelse og manglende mad. En optalt genstand er ikke en vejet portion.
+- Ved valg af en gemt ret erstattes hele madudkastet med de gemte dele.
+  Portionsrettelser i udkastet ændrer summen. Nye varer starter med Normal,
+  gemte retter med deres eksisterende madtype. Kontrollér især Langsom, der fortsat
+  kan være knyttet til pizzafunktionen. Modellen vælger aldrig madtype eller dosis.
+- Den eksisterende favoritliste husker godkendte portioner efter vellykket Log af
+  mad nu. Gamle favoritter beholder identitet og standardportion. En rettelse af
+  totalen i beregneren bliver et særskilt valg ved genkendelse af samme portion.
+  Ved planlagt mad, annullering eller manglende bekræftet lagring læres ingen ny portion.
+  En senere ændring i behandlingshistorikken træner ikke madgenkendelsen.
+  Appen hverken gemmer billeder i favoritlisten eller sender dem til behandlingsintegrationer.
+
+## Prøve på en fysisk iPhone
+
+1. Prøv både kameratilladelse, afvist adgang og fotovalg. Afbryd en scanning og
+   kontrollér, at den gamle kladde er urørt. Ingen prøve kræver fiktiv logning.
+2. Brug varens trykte kulhydratlinje som reference. Prøv to næsten ens varianter
+   og en halv flaske. Sammenlign g med etiketværdi gange valgt mængde divideret
+   med deklarationens reference. Notér tvetydige og manglende svar særskilt.
+3. Test en kendt ret samt en ukendt blandet ret med og uden tilgængelig lokal AI.
+   Sammenlign genkendte ingredienser og antal med det faktiske indhold. Ret tre
+   stykker til to. Brug vejede portioner og kendte opskrifter til at vurdere gramfejl.
+4. Ved næste rigtige måltid kan en portion genfindes efter Log og genstart.
+   Tæl tryk fra åben beregner til overført kladde og kontrollér forkerte varianter.
+
+Simulatorbilleder og syntetiske etiketter dækker layout og udvalgte tilfælde.
+De dokumenterer hverken genkendelsesprocent, gramfejl i praksis eller klinisk præcision.
+Ingen ændring af måltidsprognoser, aktiv insulin, alarmer eller eksisterende
+registreret insulin. Den normale vej til manuel indtastning er fortsat tilgængelig.

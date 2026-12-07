@@ -561,7 +561,8 @@ struct PenDoseCalculatorScreen: View {
             }
             .sheet(isPresented: $showsFavoriteMeals) {
                 PenFavoriteMealPicker(draftGrams: viewModel.carbohydratesText, draftKind: viewModel.mealKind,
-                                      select: viewModel.useFavoriteMeal, favoritesDidChange: viewModel.favoritesDidChange)
+                                      select: viewModel.useFavoriteMeal, selectFood: viewModel.useScannedFood,
+                                      favoritesDidChange: viewModel.favoritesDidChange)
             }
             .sheet(item: $information) { snapshot in
                 PenDoseInformationView(snapshot: snapshot)
@@ -1149,7 +1150,7 @@ struct PenDoseCalculatorScreen: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel("Favoritmåltider")
+        .accessibilityLabel("Min mad, favoritter og kamera")
         .accessibilityValue(Text(verbatim: viewModel.selectedFavorite?.name ?? ""))
         .accessibilityIdentifier("calculator.favoriteMeals")
     }

@@ -5,6 +5,7 @@ struct PenFavoriteMeal: Identifiable, Codable, Hashable {
     var name: String
     var grams: Double
     var kind: TreatmentMealKind
+    var food: FoodPortion? = nil
 
     var gramsInput: String {
         let formatted = PenDoseDisplayFormatter.profileInput(grams)
@@ -62,17 +63,25 @@ struct PenFavoriteMealPicker: View {
     let draftGrams: String
     let draftKind: TreatmentMealKind
     let select: (PenFavoriteMeal) -> Bool
+    let selectFood: (PenFavoriteMeal, PenFavoriteMeal?) -> Bool
     let favoritesDidChange: ([PenFavoriteMeal]) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var meals = [PenFavoriteMeal]()
     @State private var editorPath = [PenFavoriteMeal]()
     @State private var showsError = false
+    @State private var scanning = false
+    @State private var closeAfterScan = false
     private let store = PenFavoriteMealStore(defaults: .standard)
 
     var body: some View {
         NavigationStack(path: $editorPath) {
             List {
+                Button { scanning = true } label: {
+                    Label("Scan mad eller vælg foto", systemImage: "camera")
+                        .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("calculator.scanFood")
                 ForEach(meals) { meal in
                     HStack {
                         Button {
@@ -100,7 +109,7 @@ struct PenFavoriteMealPicker: View {
                     Label("Tilføj favorit", systemImage: "plus")
                 }
             }
-            .navigationTitle("Favoritmåltider")
+            .navigationTitle("Min mad")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
             .navigationDestination(for: PenFavoriteMeal.self) { meal in
@@ -112,6 +121,16 @@ struct PenFavoriteMealPicker: View {
                     }, delete: {
                         update { try store.delete(id: meal.id) }
                     })
+            }
+        }
+        .fullScreenCover(isPresented: $scanning, onDismiss: {
+            if closeAfterScan { dismiss() }
+        }) {
+            FoodScanView(meals: meals, cancel: { scanning = false }) { meal, original in
+                if selectFood(meal, original) {
+                    scanning = false
+                    closeAfterScan = true
+                }
             }
         }
         .onAppear {

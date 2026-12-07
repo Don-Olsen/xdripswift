@@ -1026,6 +1026,7 @@ struct PenDoseScenarioForecast {
         }
     }
     @Published private(set) var selectedFavorite: PenFavoriteMeal?
+    private var scannedFood: (reviewed: PenFavoriteMeal, original: PenFavoriteMeal?)?
     @Published private(set) var yesterdayMeal: YesterdayMealShortcut?
     @Published private(set) var calculation: PenDoseCalculation?
     @Published private(set) var carbohydrateAdvice: CarbohydrateAdviceResult?
@@ -1414,16 +1415,27 @@ struct PenDoseScenarioForecast {
 
     @discardableResult func useFavoriteMeal(_ meal: PenFavoriteMeal) -> Bool {
         guard reminderMealUUID == nil, !isSaving, confirmationDraft == nil, meal.isValid else { return false }
+        scannedFood = nil
         selectedFavorite = meal
         carbohydratesText = meal.gramsInput
         mealKind = meal.kind
         return true
     }
 
+    @discardableResult func useScannedFood(_ meal: PenFavoriteMeal, original: PenFavoriteMeal?) -> Bool {
+        guard meal.food?.calculatedGrams != nil, original == nil || original?.id == meal.id,
+              useFavoriteMeal(meal) else { return false }
+        scannedFood = (meal, original)
+        return true
+    }
+
     /// Edits in the picker can rename or remove the selected favorite while its draft stays open.
     func favoritesDidChange(_ favorites: [PenFavoriteMeal]) {
         guard let selectedFavorite else { return }
-        self.selectedFavorite = favorites.first { $0.id == selectedFavorite.id }
+        let current = favorites.first { $0.id == selectedFavorite.id }
+        if let scannedFood, current == scannedFood.original { return }
+        scannedFood = nil
+        self.selectedFavorite = current
     }
 
     /// Re-read before applying exactly what the user saw. A changed/deleted candidate updates
@@ -1433,6 +1445,7 @@ struct PenDoseScenarioForecast {
               let displayed = yesterdayMeal else { return false }
         refreshYesterdayMeal(now: now, force: true)
         guard yesterdayMeal == displayed else { return false }
+        scannedFood = nil
         selectedFavorite = nil
         carbohydratesText = PenDoseDisplayFormatter.profileInput(displayed.grams)
         mealKind = displayed.kind
@@ -1912,6 +1925,18 @@ struct PenDoseScenarioForecast {
                capture.draft.operation == draft.operation {
                 penObservationLog.observeCommittedPenDose(capture, committedAt: Date())
             }
+            var foodWarning: String?
+            if let scan = scannedFood, draft.favoriteID == scan.reviewed.id,
+               receipt.confirmedMealUUID == draft.operation.mealUUID {
+                do {
+                    try PenFavoriteMealStore(defaults: mealShortcutDefaults).rememberFood(
+                        scan.reviewed, original: scan.original, loggedGrams: draft.carbohydrateGrams,
+                        loggedKind: draft.mealKind)
+                } catch {
+                    foodWarning = "Måltidet er registreret, men portionen kunne ikke gemmes i Min mad."
+                }
+            }
+            scannedFood = nil
             pendingPenObservation = nil
             confirmationDraft = nil
             requiresLogConfirmation = false
@@ -1926,6 +1951,7 @@ struct PenDoseScenarioForecast {
             if postSaveReminderWarning?.isEmpty == true { postSaveReminderWarning = nil }
             statusMessage = postSaveReminderWarning == nil
                 ? "Behandlingen er registreret." : "Registreret – kontrollér den viste besked"
+            if let foodWarning { statusMessage = foodWarning }
             cartridgeSaveWarning = nil
             return true
         case .failure(.invalidInput):
