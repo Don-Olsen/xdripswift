@@ -32,7 +32,28 @@ enum FoodLabelReader {
             let supported = (try? text.supportedRecognitionLanguages()) ?? []
             let preferred = ["da-DK", "en-US"].filter { supported.contains($0) }
             if !preferred.isEmpty { text.recognitionLanguages = preferred }
-            try VNImageRequestHandler(cgImage: image).perform([codes, text])
+            let requests: [VNRequest] = [codes, text]
+            do {
+                try VNImageRequestHandler(cgImage: image).perform(requests)
+            } catch let error as NSError where error.domain == VNErrorDomain &&
+                error.code == VNErrorCode.internalError.rawValue {
+                // A failed Vision inference context can discard valid label text.
+                // Retry both requests once so barcode conflicts still block reuse.
+                try Task.checkCancellation()
+                for request in requests {
+                    if #available(iOS 17, *) {
+                        let devices = try request.supportedComputeStageDevices[.main] ?? []
+                        guard let cpu = devices.first(where: {
+                            if case .cpu = $0 { return true }
+                            return false
+                        }) else { throw error }
+                        request.setComputeDevice(cpu, for: .main)
+                    } else {
+                        request.usesCPUOnly = true
+                    }
+                }
+                try VNImageRequestHandler(cgImage: image).perform(requests)
+            }
             try Task.checkCancellation()
             let fragments = (text.results ?? []).compactMap { row -> Fragment? in
                 guard let best = row.topCandidates(1).first else { return nil }

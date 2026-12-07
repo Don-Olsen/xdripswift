@@ -463,7 +463,6 @@ struct PenDoseCalculatorScreen: View {
     @State private var showsLogConfirmation = false
     @State private var showsReminderWarning = false
     @State private var showsFavoriteMeals = false
-    @State private var startsInCamera: Bool
     @State private var showsFoodCamera = false
     @State private var didSetInitialFocus = false
     @FocusState private var focusedField: InputField?
@@ -472,6 +471,7 @@ struct PenDoseCalculatorScreen: View {
     let coreDataManager: CoreDataManager
     let refreshRequestRevision: Int
     let startsCartridgeChange: Bool
+    private let keepFoodDraft: (PenDoseCalculatorViewModel) -> Void
     let onSave: () -> Void
     let onCancel: () -> Void
 
@@ -479,13 +479,13 @@ struct PenDoseCalculatorScreen: View {
 
     init(coreDataManager: CoreDataManager, reminderMealUUID: String? = nil,
          refreshRequestRevision: Int = 0, startsCartridgeChange: Bool = false,
-         startsFoodScan: Bool = false,
          viewModel: PenDoseCalculatorViewModel? = nil,
+         keepFoodDraft: @escaping (PenDoseCalculatorViewModel) -> Void = { _ in },
          onSave: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.coreDataManager = coreDataManager
         self.refreshRequestRevision = refreshRequestRevision
         self.startsCartridgeChange = startsCartridgeChange
-        _startsInCamera = State(initialValue: startsFoodScan && reminderMealUUID == nil && !startsCartridgeChange)
+        self.keepFoodDraft = keepFoodDraft
         self.onSave = onSave
         self.onCancel = onCancel
         _viewModel = StateObject(wrappedValue: viewModel ?? PenDoseCalculatorViewModel(
@@ -494,16 +494,20 @@ struct PenDoseCalculatorScreen: View {
     }
 
     var body: some View {
-        // A hold on Home opens the scanner as the first page of the same sheet.
-        // The calculator starts with fresh data only after a reviewed draft exists.
-        if startsInCamera {
-            DirectFoodScan(cancel: onCancel) { meal, original in
-                if viewModel.useScannedFood(meal, original: original) {
-                    startsInCamera = false
+        // Keep the calculator and any manual entries mounted while reviewing a
+        // photo. Dismissing a second sheet with the keyboard up can close both.
+        ZStack {
+            calculator
+                .opacity(showsFoodCamera ? 0 : 1)
+                .allowsHitTesting(!showsFoodCamera)
+                .accessibilityHidden(showsFoodCamera)
+            if showsFoodCamera {
+                DirectFoodScan(cancel: { showsFoodCamera = false }) { meal, original in
+                    if viewModel.useScannedFood(meal, original: original) {
+                        showsFoodCamera = false
+                    }
                 }
             }
-        } else {
-            calculator
         }
     }
 
@@ -567,6 +571,7 @@ struct PenDoseCalculatorScreen: View {
                     if viewModel.reminderMealUUID == nil {
                         Button {
                             focusedField = nil
+                            keepFoodDraft(viewModel)
                             showsFoodCamera = true
                         } label: {
                             Image(systemName: "camera")
@@ -586,13 +591,6 @@ struct PenDoseCalculatorScreen: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Færdig") { focusedField = nil }
-                }
-            }
-            .sheet(isPresented: $showsFoodCamera) {
-                DirectFoodScan(cancel: { showsFoodCamera = false }) { meal, original in
-                    if viewModel.useScannedFood(meal, original: original) {
-                        showsFoodCamera = false
-                    }
                 }
             }
             .sheet(isPresented: $showsFavoriteMeals) {

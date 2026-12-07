@@ -1,7 +1,30 @@
 import XCTest
+import UIKit
 @testable import xdrip
 
 final class FoodLabelReaderTests: XCTestCase {
+    @MainActor func testPhotoScanReadsDanishLabelWhenCombinedVisionRequestNeedsCPU() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1200, height: 820), format: format)
+        let data = renderer.pngData { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1200, height: 820))
+            let rows = ["TEST Frugtdrik", "Næringsindhold pr. 100 ml", "Kulhydrat  8,5 g",
+                        "heraf sukkerarter  5,0 g", "Nettoindhold  500 ml"]
+            for (i, row) in rows.enumerated() {
+                (row as NSString).draw(at: CGPoint(x: 74, y: 80 + i * 133), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 66, weight: .medium), .foregroundColor: UIColor.black])
+            }
+        }
+        let label = try await FoodLabelReader.read(data)
+        XCTAssertFalse(label.ambiguous)
+        XCTAssertEqual(label.basis?.unit, .ml)
+        XCTAssertEqual(label.basis?.carbs, 8.5)
+        XCTAssertEqual(label.basis?.amount, 100)
+        XCTAssertEqual(label.packageAmount, 500)
+    }
+
     func testTwoColumnsKeepDanishDecimalAndUseCarbohydrateNotSugar() throws {
         let heading = "Næringsindhold pr. 100 ml | pr. portion (250 ml)"
         let row = "Kulhydrat 8,5 g | 21,25 g"

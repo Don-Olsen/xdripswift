@@ -160,7 +160,10 @@ struct FoodReviewView: View {
             .safeAreaInset(edge: .bottom) {
                 let meal = review.reviewedMeal()
                 Button {
-                    if let meal { select(meal, review.original) }
+                    if let meal {
+                        editing = false
+                        select(meal, review.original)
+                    }
                 } label: {
                     Text(meal.map { "Brug " + $0.gramsInput + " g i beregneren" }
                          ?? review.missingInputTitle)

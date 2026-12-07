@@ -59,3 +59,16 @@ Simulatorbilleder og syntetiske etiketter dækker layout og udvalgte tilfælde.
 De dokumenterer hverken genkendelsesprocent, gramfejl i praksis eller klinisk præcision.
 Ingen ændring af måltidsprognoser, aktiv insulin, alarmer eller eksisterende
 registreret insulin. Den normale vej til manuel indtastning er fortsat tilgængelig.
+
+## Kontrol af kameragenveje
+
+- Fra Home åbnes scanneren med et langt tryk. Afbryd og kontrollér, at kun
+  Home vises. Ved kort tryk skal den almindelige beregner åbne.
+- Afprøv også kameraet fra beregneren. Afbryd med en igangværende kladde.
+  Kontrollér, at mad og manuelt indtastet insulin bevares.
+- Brug en syntetisk etiket med 8,5 g kulhydrat og 5,0 g sukkerarter pr. 100 ml
+  samt 500 ml nettoindhold. Halv giver 21,25 g og hel giver 42,5 g. Skriv et
+  navn og tryk Brug med tastaturet åbent. Kontrollér igen efter tastaturet er
+  væk, at kladden stadig står i beregneren. Luk uden at logge.
+- Ved en intern Vision-fejl prøves tekst og stregkoder samlet én gang på CPU.
+  Kameraoptagelse og vibration skal afprøves på en fysisk enhed.

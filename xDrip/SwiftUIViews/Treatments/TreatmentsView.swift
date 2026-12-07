@@ -19,6 +19,7 @@ struct TreatmentsView: View {
     @State private var isVisible = false
     @State private var treatmentEditorState: TreatmentEditorState?
     @State private var showsPenCalculator = false
+    @State private var foodDraft: PenDoseCalculatorViewModel?
     @State private var calculatorReminderMealUUID: String?
     @State private var mealNotice: String?
     @State private var basalNotice: String?
@@ -78,10 +79,13 @@ struct TreatmentsView: View {
         }
         .sheet(isPresented: $showsPenCalculator, onDismiss: {
             calculatorReminderMealUUID = nil
+            foodDraft = nil
             reminderPresentationFinished()
         }) {
             PenDoseCalculatorScreen(coreDataManager: viewModel.coreDataManager,
                 reminderMealUUID: calculatorReminderMealUUID,
+                viewModel: calculatorReminderMealUUID == nil ? foodDraft : nil,
+                keepFoodDraft: { foodDraft = $0 },
                 onSave: {
                     viewModel.reloadTreatments()
                     showsPenCalculator = false

@@ -245,7 +245,13 @@ struct RootHomeView: View {
     @State private var showsCartridgeDetails = false
     @State private var showsPenCalculator = false
     @State private var opensCalculatorForCartridgeChange = false
-    @State private var opensCalculatorForFoodScan = false
+    // The sheet can rebuild its content as the review keyboard closes. Keep the
+    // accepted draft and the one-shot camera intent at the presentation owner.
+    private enum FoodLaunch {
+        case scan
+        case reviewed(PenDoseCalculatorViewModel)
+    }
+    @State private var foodLaunch: FoodLaunch?
     @State private var penCalculatorSheetVisible = false
     @State private var calculatorApplicationIsActive = UIApplication.shared.applicationState == .active
     @State private var healthTherapySelectionSignature = ""
@@ -640,19 +646,10 @@ struct RootHomeView: View {
         }
         .sheet(isPresented: $showsPenCalculator, onDismiss: {
             opensCalculatorForCartridgeChange = false
-            opensCalculatorForFoodScan = false
+            foodLaunch = nil
             MealPlanReminderCoordinator.presentationFinished()
         }) {
-            PenDoseCalculatorScreen(coreDataManager: coreDataManager,
-                reminderMealUUID: nil,
-                refreshRequestRevision: penCalculatorQuickActionDeliveryRevision,
-                startsCartridgeChange: opensCalculatorForCartridgeChange,
-                startsFoodScan: opensCalculatorForFoodScan,
-                onSave: {
-                    showsPenCalculator = false
-                    actions.refreshPumpAndLoopStatus()
-                },
-                onCancel: { showsPenCalculator = false })
+            calculatorSheet
                 .onAppear {
                     penCalculatorSheetVisible = true
                     if let request = penCalculatorQuickActionRequest {
@@ -1420,10 +1417,39 @@ struct RootHomeView: View {
         showTreatments && showTherapySummary && state.visibility.showsPump
     }
 
+    @ViewBuilder private var calculatorSheet: some View {
+        if case .scan = foodLaunch {
+            DirectFoodScan(cancel: { showsPenCalculator = false }) { meal, original in
+                guard showsPenCalculator, case .scan = foodLaunch else { return }
+                let model = PenDoseCalculatorViewModel(coreDataManager: coreDataManager,
+                    automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true)
+                if model.useScannedFood(meal, original: original) {
+                    foodLaunch = .reviewed(model)
+                }
+            }
+        } else {
+            PenDoseCalculatorScreen(coreDataManager: coreDataManager,
+                refreshRequestRevision: penCalculatorQuickActionDeliveryRevision,
+                startsCartridgeChange: opensCalculatorForCartridgeChange,
+                viewModel: reviewedFoodCalculator,
+                keepFoodDraft: { foodLaunch = .reviewed($0) },
+                onSave: {
+                    showsPenCalculator = false
+                    actions.refreshPumpAndLoopStatus()
+                },
+                onCancel: { showsPenCalculator = false })
+        }
+    }
+
+    private var reviewedFoodCalculator: PenDoseCalculatorViewModel? {
+        if case .reviewed(let model) = foodLaunch { return model }
+        return nil
+    }
+
     private func openFoodCamera() {
         guard !showsPenCalculator, !state.isScreenLocked, !state.usesScreenLockNightLayout,
               penCalculatorQuickActionRequest == nil else { return }
-        opensCalculatorForFoodScan = true
+        foodLaunch = .scan
         showsPenCalculator = true
     }
 
