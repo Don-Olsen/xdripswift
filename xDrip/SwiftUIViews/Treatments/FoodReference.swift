@@ -11,6 +11,10 @@ struct FoodReference: Hashable, Sendable {
     let foodID: Int
     var catalogOnly = false
 
+    var usesPeeledCitrusWeight: Bool {
+        [70, 560, 1856, 1585, 21, 464].contains(foodID)
+    }
+
     /// Only compare against the existing single-slice / single-roll defaults.
     /// A count must never multiply an estimated total, or pieces of a cut food.
     func breadComparison(_ count: Int?) -> (label: String, grams: Double)? {
@@ -77,6 +81,11 @@ struct FoodReference: Hashable, Sendable {
             return []
         }
         guard names.count == 1, let first = names.first else { return [] }
+        // The model may give only the family. Require a choice before using any basis.
+        if ["citrusfrugt", "citrusfrugter", "citrus", "citrus fruit", "citrus fruits"].contains(first) {
+            return ["Appelsin, rå", "Mandarin, rå", "Grapefrugt, rå", "Citron, rå",
+                    "Lime, rå", "Pomelo, rå"].compactMap(lookup)
+        }
         if bread.contains(first) { return rye.compactMap(lookup) }
         if ["bolle", "boller", "kernebolle"].contains(first) { return rolls.compactMap(lookup) }
         if ["pizza", "pizzastykke", "pizzaslice"].contains(first) {
@@ -158,7 +167,9 @@ struct FoodReference: Hashable, Sendable {
         add(9, "Pære, rå", 10.6, ["pære", "pærer", "pærebåde", "rå pære"])
         add(36, "Vandmelon, rå", 6.5, ["vandmelon", "vandmelonstykker", "vandmelonskiver"])
         add(54, "Vindrue, rå", 15.3, ["vindrue", "vindruer", "druer"])
-        add(70, "Appelsin, rå", 8.2, ["appelsin", "appelsiner", "appelsinbåde"])
+        add(70, "Appelsin, rå", 8.2, ["appelsin", "appelsiner", "appelsinbåde", "appelsinskiver",
+            "en appelsin", "rå appelsin", "skrællet appelsin", "orange", "oranges",
+            "an orange", "raw orange", "peeled orange", "orange slices", "orange segments"])
         add(560, "Mandarin, rå", 8.3, ["mandarin", "mandariner", "mandarinbåde"])
         add(616, "Avocado, rå", 1.1, ["avocado", "avokado", "avocadoskiver"])
         add(1848, "Blåbær, rå", 10.5, ["blåbær", "friske blåbær"])

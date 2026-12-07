@@ -312,6 +312,46 @@ import SwiftUI
         XCTAssertEqual(draft.reviewedMeal()?.grams, 21)
     }
 
+    func testOrangePhotoMatchesOnlyTheFruitAndKeepsEditableEdibleWeight() throws {
+        let reference = try XCTUnwrap(FoodReference.lookup("Appelsin"))
+        XCTAssertTrue(reference.usesPeeledCitrusWeight)
+        for label in ["Orange", " ORANGES ", "Orange slices", "rå appelsin"] {
+            var items = try FoodPlateRecognition.validated([(label, 1)], names: [])
+            items[0].estimatedGrams = 150
+            var draft = FoodReview(label: .init(), meals: [], items: items)
+            XCTAssertEqual(draft.lines.first?.name, "Appelsin, rå")
+            XCTAssertEqual(draft.lines.first?.proposal?.source, .photo)
+            XCTAssertEqual(draft.lines.first?.quantity, "150")
+            XCTAssertEqual(draft.reviewedMeal()?.grams, 12.3)
+            draft.lines[0].chooseFraction(0.5)
+            XCTAssertEqual(draft.reviewedMeal()?.grams, 6.15)
+            draft.lines[0].quantity = "125"
+            XCTAssertEqual(draft.reviewedMeal()?.grams, 10.25)
+        }
+        for label in ["Orange juice", "orange squash", "orange cake", "orange peel", "orange marmalade"] {
+            XCTAssertNil(FoodReference.lookup(label), label)
+        }
+        let duplicate = FoodReview(label: .init(), meals: [], items: [
+            .init(name: "Orange", estimatedGrams: 150), .init(name: "Appelsin", estimatedGrams: 150)])
+        XCTAssertNil(duplicate.reviewedMeal())
+        let saved = PenFavoriteMeal(name: "Orange", grams: 80, kind: .normal)
+        let existing = FoodReview(label: .init(), meals: [saved], items: [
+            .init(name: "Orange", matchedName: saved.name, estimatedGrams: 150)])
+        XCTAssertNil(existing.original)
+        XCTAssertEqual(existing.reviewedMeal()?.grams, 12.3)
+    }
+
+    func testGenericCitrusRequiresChoiceAndPreservesPhotoWeight() throws {
+        var draft = FoodReview(label: .init(), meals: [], items: [
+            .init(name: "citrusfrugt", count: 1, estimatedGrams: 195)])
+        XCTAssertNil(draft.reviewedMeal())
+        let choices = draft.photoAlternatives
+        XCTAssertEqual(choices.map(\.foodID), [70, 560, 1856, 21, 464, 1585])
+        draft.choosePhotoAlternative(try XCTUnwrap(choices.first), meals: [])
+        XCTAssertEqual(draft.lines.first?.quantity, "195")
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 15.99)
+    }
+
     func testBreadCountChecksOnlyTheAlternativeAndLeavesPhotoTotalIntact() throws {
         let bread = FoodPlateItem(name: "Rugbrød med kerner", count: 2, estimatedGrams: 210)
         let scan = FoodReview(label: .init(), meals: [], items: [bread])
@@ -447,7 +487,11 @@ import SwiftUI
         let ambiguous = FoodReview(label: .init(), meals: [], items: [.init(name: "Brød"), .init(name: "Nødder")])
         let rye = FoodReview(label: .init(), meals: [], items: [.init(name: "Rugbrød med frø og kerner", estimatedGrams: 120)])
         let generic = FoodReview(label: .init(), meals: [], items: [.init(name: "Rugbrød", estimatedGrams: 65)])
+        let orange = FoodReview(label: .init(), meals: [], items: [.init(name: "Orange", estimatedGrams: 150)])
+        let citrus = FoodReview(label: .init(), meals: [], items: [.init(name: "citrusfrugt", estimatedGrams: 195)])
         for (name, draft, size, text) in [("Etiket", drink, CGSize(width: 390, height: 844), DynamicTypeSize.large),
+                                          ("Appelsin", orange, CGSize(width: 390, height: 844), .large),
+                                          ("Citrus", citrus, CGSize(width: 390, height: 844), .large),
                                           ("BrodValg", ambiguous, CGSize(width: 375, height: 812), .large),
                                           ("Rugbrod", rye, CGSize(width: 390, height: 844), .large),
                                           ("RugValg", generic, CGSize(width: 375, height: 812), .large),

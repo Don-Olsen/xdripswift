@@ -296,7 +296,8 @@ private struct FoodPartFields: View {
             Text(proposal.source.rawValue + (proposal.source == .photo ? line.pieceLabel.map { " · " + $0 } ?? "" : "") +
                  " · " + PenDoseDisplayFormatter.carbs(proposal.fullGrams) + " g mad")
                 .font(.subheadline).foregroundStyle(.secondary)
-            field("Jeg spiser", $line.quantity, "g")
+            let peeled = line.usesReference && FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true
+            field(peeled ? "Uden skræl" : "Jeg spiser", $line.quantity, "g")
             if let weight = line.comparison {
                 let label = line.comparisonIsPrior ? "Gemt portion" :
                     line.pieceLabel.map { "Standard for " + $0 } ?? "Standardportion"
