@@ -1,6 +1,8 @@
 import Foundation
 import CoreGraphics
 import ImageIO
+import Vision
+import UniformTypeIdentifiers
 #if canImport(FoundationModels) && compiler(>=6.4)
 import FoundationModels
 #endif
@@ -13,6 +15,8 @@ struct FoodPlateItem: Hashable, Sendable {
     var matchedName: String?
     var isolatedOnFlatSurface = false
     var estimatedGrams: Double? = nil
+    var alternativeNames: [String] = []
+    var thumbnail: Data? = nil
 }
 
 enum FoodPlateRecognition {
@@ -31,16 +35,58 @@ enum FoodPlateRecognition {
 
     static func recognize(_ data: Data, names: [String]) async throws -> [FoodPlateItem] {
         try Task.checkCancellation()
+        // All local image models see upright pixels only.
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1024
+              ] as CFDictionary) else { throw Failure.unreadableImage }
+        guard hasVisibleDetail(image) else { return [] }
+        let frame = visualLabels(image)
+        guard !isDocument(frame) else { return [] }
+        let primary: [FoodPlateItem]?
+        do {
+            primary = try await plateLabels(image, names: names)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            primary = nil
+        }
+        try Task.checkCancellation()
+        // An explicitly empty response is a valid no-food result. Only model
+        // failure or an unavailable model uses the independent recovery path.
+        if let primary, primary.isEmpty { return [] }
+        if let primary, primary.allSatisfy({ FoodReference.lookup($0.name) != nil }),
+           primary.count != 1 || !canHaveSeparateSide(primary[0]) { return primary }
+
+        let regions = distinctRegions(in: image)
+        if let primary, primary.count == 1, FoodReference.lookup(primary[0].name) != nil,
+           regions.count < 2 { return primary }
+        let ranker = FoodImageRanker()
+        var evidence = [RegionEvidence]()
+        for region in regions {
+            try Task.checkCancellation()
+            guard let crop = image.cropping(to: region) else { continue }
+            let labels = visualLabels(crop)
+            let hint = await visualEvidence(crop, labels: labels, primarySawFood: primary != nil,
+                                            ranker: ranker, includeThumbnail: true)
+            if !hint.names.isEmpty || hint.foodScore >= 0.5 { evidence.append(hint) }
+        }
+        // Apply whole-image candidates to at most one food. A whole-image
+        // classification cannot tell which part of a mixed plate it describes.
+        if evidence.isEmpty, (primary?.count ?? 0) <= 1, regions.count <= 1 {
+            let hint = await visualEvidence(image, labels: frame, primarySawFood: primary?.count == 1,
+                                            ranker: ranker, includeThumbnail: false)
+            if !hint.names.isEmpty || hint.foodScore >= 0.5 { evidence.append(hint) }
+        }
+        try Task.checkCancellation()
+        return reviewedItems(primary: primary, regions: evidence, spatialCount: regions.count)
+    }
+
+    private static func plateLabels(_ image: CGImage, names: [String]) async throws -> [FoodPlateItem] {
         #if canImport(FoundationModels) && compiler(>=6.4)
         if #available(iOS 27.0, *), available {
-            // Downsample with orientation applied. Never pass original EXIF/GPS or a file URL.
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 1024
-                  ] as CFDictionary) else { throw Failure.unreadableImage }
-            guard hasVisibleDetail(image) else { return [] }
 
             let foods = candidates(names)
             let vocabulary = String(decoding: try JSONEncoder().encode(foods), as: UTF8.self)
@@ -81,6 +127,171 @@ enum FoodPlateRecognition {
         }
         #endif
         throw Failure.unavailable
+    }
+
+    struct RegionEvidence {
+        let names: [String]
+        let foodScore: Float
+        let specificProduce: String?
+        var thumbnail: Data? = nil
+    }
+
+    private static let produceLabels = [
+        "oranges": "Appelsin, rå", "mandarine": "Mandarin, rå", "grapefruit": "Grapefrugt, rå",
+        "lemon": "Citron, rå", "lime": "Lime, rå", "apple": "Æble, råt", "banana": "Banan, rå",
+        "pear": "Pære, rå", "watermelon": "Vandmelon, rå", "carrot": "Gulerod, rå",
+        "strawberry": "Jordbær, rå", "grape": "Vindrue, rå", "tomato": "Tomat, rå",
+        "cucumber": "Agurk, rå", "mango": "Mango, rå", "kiwi": "Kiwi, rå"
+    ]
+
+    private static func visualLabels(_ image: CGImage) -> [String: Float] {
+        let request = VNClassifyImageRequest()
+        do {
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            return Dictionary(uniqueKeysWithValues: (request.results ?? []).map { ($0.identifier, $0.confidence) })
+        } catch { return [:] }
+    }
+
+    private static func isDocument(_ labels: [String: Float]) -> Bool {
+        max(labels["screenshot"] ?? 0, labels["document"] ?? 0) > 0.8
+    }
+
+    /// Vision rectangles have their origin at the lower left. Keep substantial,
+    /// non-overlapping objects so two crops cannot explain the same food twice.
+    private static func distinctRegions(in image: CGImage) -> [CGRect] {
+        let request = VNGenerateObjectnessBasedSaliencyImageRequest()
+        do { try VNImageRequestHandler(cgImage: image).perform([request]) } catch { return [] }
+        let boxes = (request.results?.first?.salientObjects ?? []).map(\.boundingBox)
+        return cropRects(boxes, width: image.width, height: image.height)
+    }
+
+    static func cropRects(_ boxes: [CGRect], width: Int, height: Int) -> [CGRect] {
+        let frame = CGRect(x: 0, y: 0, width: width, height: height)
+        let valid = boxes.filter {
+            $0.width * $0.height >= 0.035 && $0.width >= 0.10 && $0.height >= 0.10
+        }.prefix(3).map { box in
+            let upright = CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height)
+            let rect = VNImageRectForNormalizedRect(upright, width, height)
+            return rect.insetBy(dx: -0.06 * rect.width, dy: -0.06 * rect.height).integral.intersection(frame)
+        }.filter { !$0.isNull && !$0.isEmpty }
+        return valid.enumerated().filter { index, rect in
+            !valid.enumerated().contains { otherIndex, other in
+                guard index != otherIndex else { return false }
+                let overlap = rect.intersection(other)
+                return !overlap.isNull && overlap.width * overlap.height >
+                    0.20 * min(rect.width * rect.height, other.width * other.height)
+            }
+        }.map(\.element)
+    }
+
+    private static func visualEvidence(_ image: CGImage, labels: [String: Float], primarySawFood: Bool,
+                                       ranker: FoodImageRanker, includeThumbnail: Bool) async -> RegionEvidence {
+        let score = labels["food"] ?? 0
+        guard !isDocument(labels), score >= 0.35 || primarySawFood && score >= 0.025 else {
+            return RegionEvidence(names: [], foodScore: 0, specificProduce: nil)
+        }
+        let produce = produceLabels.filter { (labels[$0.key] ?? 0) >= 0.4 }
+            .sorted { (labels[$0.key] ?? 0) > (labels[$1.key] ?? 0) }.map(\.value)
+        let visual = await ranker.candidates(for: image)
+        var choices = [String]()
+        for name in produce + visual {
+            if let ref = FoodReference.lookup(name), !choices.contains(ref.name) { choices.append(ref.name) }
+        }
+        return RegionEvidence(names: Array(choices.prefix(2)), foodScore: score, specificProduce: produce.first,
+                              thumbnail: includeThumbnail && (!choices.isEmpty || score >= 0.5) ? thumbnail(image) : nil)
+    }
+
+    /// Encode rendered pixels only. These small images live with the editable draft.
+    private static func thumbnail(_ image: CGImage) -> Data? {
+        let scale = min(1.0, 96.0 / Double(max(image.width, image.height)))
+        let width = max(1, Int(scale * Double(image.width))), height = max(1, Int(scale * Double(image.height)))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let data = NSMutableData()
+        guard let pixels = context.makeImage(), let destination = CGImageDestinationCreateWithData(
+            data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, pixels, [kCGImageDestinationLossyCompressionQuality: 0.68] as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
+
+    private static func family(_ ref: FoodReference) -> Int {
+        if ref.usesPeeledCitrusWeight { return 70 }
+        if [646, 1670, 1671, 413].contains(ref.foodID) { return 646 }
+        return ref.foodID
+    }
+
+    private static func families(_ names: [String]) -> Set<Int> {
+        Set(names.compactMap(FoodReference.lookup).map(family))
+    }
+
+    private static func canHaveSeparateSide(_ item: FoodPlateItem) -> Bool {
+        // A separate piece of fruit can sit beside a bread slice. Do not turn
+        // the toppings of a prepared dish into additional meal components.
+        guard let ref = FoodReference.lookup(item.name) else { return false }
+        return family(ref) == 646 || produceLabels.values.contains(ref.name)
+    }
+
+    static func reviewedItems(primary: [FoodPlateItem]?, regions: [RegionEvidence], spatialCount: Int) -> [FoodPlateItem] {
+        guard var items = primary else {
+            var seen = Set<Int>()
+            var result = [FoodPlateItem]()
+            for region in regions where region.foodScore >= 0.35 {
+                // A strongly food-like area without a catalog match still needs a row.
+                // Identical candidates from repeated pieces share one editable portion.
+                let keys = Set(region.names.compactMap(FoodReference.lookup).map(\.foodID))
+                guard (!keys.isEmpty || region.foodScore >= 0.5), keys.isDisjoint(with: seen) else { continue }
+                seen.formUnion(keys)
+                result.append(FoodPlateItem(name: "Vælg madvare", alternativeNames: region.names, thumbnail: region.thumbnail))
+            }
+            return result
+        }
+        guard !items.isEmpty else { return [] }
+        let options: [Set<Int>] = items.map { item in
+            if let ref = FoodReference.lookup(item.name) { return [family(ref)] }
+            return Set(FoodReference.ingredientChoices(item.name).map(family))
+        }
+        for index in items.indices where FoodReference.lookup(items[index].name) == nil {
+            let unnamed = ["mad", "mad på tallerken", "madvare", "ukendt mad", "ukendt madvare"]
+                .contains(items[index].name.lowercased())
+            let candidates = regions.filter { region in
+                let keys = families(region.names)
+                // A regional topping or a similar texture must not inherit the
+                // estimated weight of an unrelated, named dish.
+                if unnamed && items.count == 1 && spatialCount <= 1 && regions.count == 1 { return true }
+                // Only attach a crop to a row when no other listed food can claim it.
+                return !keys.isDisjoint(with: options[index]) && !options.indices.contains {
+                    $0 != index && !keys.isDisjoint(with: options[$0])
+                }
+            }
+            if candidates.count == 1, let region = candidates.first {
+                items[index].alternativeNames = region.names.filter { name in
+                    unnamed || !families([name]).isDisjoint(with: options[index])
+                }
+                if !items[index].alternativeNames.isEmpty { items[index].thumbnail = region.thumbnail }
+            }
+        }
+        guard items.count == 1, canHaveSeparateSide(items[0]), regions.count >= 2 else { return items }
+        let anchor = options[0]
+        // First locate the main food in its own region. Only a *different*
+        // non-overlapping region with independent produce evidence may add a row.
+        guard regions.contains(where: { region in
+            region.names.first.map { !families([$0]).isDisjoint(with: anchor) } == true
+        }) else { return items }
+        var seen = anchor
+        for region in regions where region.foodScore >= 0.5 {
+            guard let produce = region.specificProduce, let ref = FoodReference.lookup(produce),
+                  families(region.names).isDisjoint(with: seen) else { continue }
+            seen.insert(family(ref))
+            items.append(FoodPlateItem(name: "Vælg madvare", alternativeNames: region.names, thumbnail: region.thumbnail))
+        }
+        if items.count > 1 {
+            items[0].isolatedOnFlatSurface = false
+            items[0].estimatedGrams = nil
+        }
+        return items
     }
 
     /// A blank frame can elicit a plausible food from the vocabulary. Reject

@@ -1,0 +1,25 @@
+Food photo suggestions use Google's SigLIP 2 Base Patch16 256 model
+(https://huggingface.co/google/siglip2-base-patch16-256) and Palmier's
+8-bit Core ML conversion, distributed under Apache License 2.0:
+https://huggingface.co/palmier-io/siglip2-base-coreml/tree/753b68cedb8061dde4ca3d5fb90dff1e382642a0
+The unmodified image encoder is packaged as FoodRegionEncoder. The source
+image encoder ZIP has SHA-256 426115f240ead5faf69b073e08dd1b959d850ca5c592537cd81886992283b2fb.
+The model is used for user-confirmed food name suggestions. It does not
+estimate weight, carbohydrate concentration or insulin.
+
+The project added a fixed vocabulary of text embeddings from the same
+release's text encoder, so the app does not load a text model.
+Danish names are adapted from the Danish Food Composition Database, Frida
+5.5 (2025), M. Langwagen, J. Jakobsen, T. Christensen and A. Poulsen, DTU
+National Food Institute, CC BY 4.0, https://doi.org/10.11583/DTU.29500682.
+Additional comparison terms include dish names from Food-101, Bossard,
+Guillaumin and Van Gool, https://data.vision.ee.ethz.ch/cvl/datasets_extra/food-101/.
+
+For reproducibility, FoodVisualVocabulary.json includes the exact prompt for
+each label. An empty label is a rejection control. In prompt order, encode
+with the matching tokenizer.json (tokenizer ZIP SHA-256
+c37f2a8e8555d8561109564c4f60ee962b0072abddcfcfd599d321469d6d1ef5), run
+the resulting 1x64 Int32 "tokens" tensor through Palmier's TextEncoder
+(ZIP SHA-256 48f80e35ce40a9dcdc55bef986a104d3153e1cfa78229bb45c4724f3f3427368),
+concatenate the 768-element normalized "embedding" outputs, and encode as
+little-endian float16 in base64. Only the image model executes in the app.

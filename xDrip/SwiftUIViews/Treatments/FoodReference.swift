@@ -44,6 +44,28 @@ struct FoodReference: Hashable, Sendable {
         return catalog[k] ?? FoodReferenceCatalog.lookup(aliases[k] ?? name)
     }
 
+    static func search(_ query: String) -> [FoodReference] {
+        let term = searchTerm(query)
+        guard (2...90).contains(term.count) else { return [] }
+        let exact = lookup(term).map { [$0] } ?? []
+        let words = term.split(separator: " ")
+        let shortNames = catalog.filter { entry in
+            let tokens = entry.key.split(separator: " ")
+            return words.allSatisfy { word in tokens.contains { $0.hasPrefix(word) } }
+        }.values.sorted { ($0.name.count, $0.foodID) < ($1.name.count, $1.foodID) }
+        let catalogMatches = FoodReferenceCatalog.search(term).compactMap { row -> FoodReference? in
+            guard let reference = lookup(row.name), reference.foodID == row.foodID else { return nil }
+            return reference
+        }
+        var seen = Set<Int>()
+        var matches = [FoodReference]()
+        for ref in exact + shortNames + catalogMatches where seen.insert(ref.foodID).inserted {
+            matches.append(ref)
+            if matches.count == 24 { break }
+        }
+        return matches
+    }
+
     // Spellings used in photos for the same preparation in the Danish table.
     private static let aliases = [
         "rå spinat": "Spinat, rå", "rå grønne bønner": "Grønne bønner, rå", "hørfrø": "Hørfrø, rå",
@@ -61,6 +83,11 @@ struct FoodReference: Hashable, Sendable {
 
     private static func key(_ name: String) -> String {
         name.lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "," }).joined(separator: " ")
+    }
+
+    private static func searchTerm(_ name: String) -> String {
+        let term = key(name)
+        return ["frits", "fries", "french fries", "pomfritter"].contains(term) ? "pommes frites" : term
     }
 
     /// A suggestion is a choice, never evidence that separate food can be dropped.
@@ -96,7 +123,7 @@ struct FoodReference: Hashable, Sendable {
         if ["pasta", "spaghetti"].contains(first) { return ["Kogt pasta"].compactMap(lookup) }
         if ["kartoffel", "kartofler"].contains(first) { return ["Kogte kartofler"].compactMap(lookup) }
         guard lookup(first) == nil else { return [] }
-        return FoodReferenceCatalog.choices(first)
+        return FoodReferenceCatalog.choices(searchTerm(first))
     }
 
     /// No single nut is a proxy for an entire serving of unspecified nuts.

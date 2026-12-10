@@ -467,6 +467,61 @@ import SwiftUI
         XCTAssertNil(label.reviewedMeal())
     }
 
+    func testMixedPhotoReviewAndFoodChoiceScreens() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        func capture<V: View>(_ screen: V, size: CGSize, name: String) async throws {
+            let appeared = expectation(description: name)
+            window.frame = CGRect(origin: .zero, size: size)
+            let host = UIHostingController(rootView: screen.environment(\.locale, Locale(identifier: "da_DK"))
+                .onAppear { appeared.fulfill() })
+            host.overrideUserInterfaceStyle = .dark
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            await fulfillment(of: [appeared], timeout: 4)
+            try await Task.sleep(nanoseconds: 260_000_000)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in
+                XCTAssertTrue(host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true))
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "MinMad-" + name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        var citrus = FoodPlateItem(name: "Vælg madvare", alternativeNames: ["Appelsin, rå", "Mandarin, rå"])
+        let crop = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48)).image { context in
+            UIColor.darkGray.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+            UIColor.systemOrange.setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 4, y: 6, width: 40, height: 35))
+        }
+        citrus.thumbnail = crop.jpegData(compressionQuality: 0.8)
+        var draft = FoodReview(label: .init(), meals: [], items: [
+            .init(name: "Rugbrød med frø og kerner", estimatedGrams: 65), citrus])
+        let unknown = try XCTUnwrap(draft.lines.last)
+        XCTAssertNil(draft.reviewedMeal())
+        func reviewScreen(_ draft: FoodReview) -> some View {
+            FoodReviewView(review: draft, dishes: [], cancel: {}, retake: { _ in },
+                           select: { _, _ in XCTFail("Opening the photo review must not select a meal") })
+        }
+        try await capture(reviewScreen(draft), size: CGSize(width: 375, height: 812), name: "ToMadvarer")
+        let picker = FoodSearchSheet(line: unknown, suggestions: unknown.visualChoices, addManually: nil,
+                                     select: { _ in XCTFail("Opening food search must not select a result") })
+        try await capture(picker, size: CGSize(width: 375, height: 812), name: "RetMadvare")
+        let orange = try XCTUnwrap(unknown.visualChoices.first)
+        draft.replaceFood(lineID: unknown.id, with: orange)
+        draft.lines[1].quantity = "150"
+        XCTAssertNotNil(draft.reviewedMeal())
+        try await capture(reviewScreen(draft), size: CGSize(width: 430, height: 932), name: "BlandetKlar")
+    }
+
     func testPortionReviewOnSmallAndLargeTextScreens() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })

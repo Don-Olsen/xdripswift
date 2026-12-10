@@ -2,6 +2,68 @@ import XCTest
 @testable import xdrip
 
 final class FoodReferenceCatalogTests: XCTestCase {
+    func testManualSearchFindsFoodByPrefixAliasAndUnorderedWords() throws {
+        XCTAssertTrue(FoodReference.search(" ").isEmpty)
+        XCTAssertTrue(FoodReference.search("å").isEmpty)
+        XCTAssertEqual(FoodReference.search("  ORANGE ").first?.foodID, 70)
+        XCTAssertTrue(FoodReference.search("chok mør").contains { $0.foodID == 1022 })
+        XCTAssertTrue(FoodReference.search("mør chok").contains { $0.foodID == 1022 })
+        XCTAssertTrue(FoodReference.search("gulerød").contains { $0.foodID == 24 })
+        XCTAssertTrue(FoodReference.lookup("frits") == nil)
+        XCTAssertTrue(FoodReference.search("pomfritter").contains { $0.foodID == 1209 })
+        XCTAssertTrue(FoodReference.alternatives(for: ["frits"]).contains { $0.foodID == 1209 })
+        let matches = FoodReference.search("rug")
+        XCTAssertFalse(matches.isEmpty)
+        XCTAssertEqual(matches, FoodReference.search("RUG"))
+        XCTAssertEqual(Set(matches.map(\.foodID)).count, matches.count)
+        XCTAssertLessThanOrEqual(matches.count, 24)
+        for ref in matches { XCTAssertEqual(FoodReference.lookup(ref.name), ref) }
+    }
+
+    func testCorrectOnePhotoItemKeepsEditedGramsAndOtherItem() throws {
+        var review = FoodReview(label: .init(), meals: [], items: [
+            .init(name: "ukendt frugt", estimatedGrams: 150, alternativeNames: ["Appelsin", "Mandarin", "Orange"]),
+            .init(name: "Gulerod", estimatedGrams: 30)
+        ])
+        let first = review.lines[0].id
+        let other = review.lines[1]
+        XCTAssertEqual(review.lines[0].visualChoices.map(\.foodID), [70, 560])
+        XCTAssertNil(review.reviewedMeal())
+        review.lines[0].quantity = "125"
+        review.replaceFood(lineID: first, with: try XCTUnwrap(FoodReference.lookup("Appelsin")))
+        XCTAssertEqual(review.lines[0].id, first)
+        XCTAssertEqual(review.lines[0].quantity, "125")
+        XCTAssertEqual(review.lines[1], other)
+        XCTAssertTrue(review.lines[0].visualChoices.isEmpty)
+        XCTAssertEqual(review.reviewedMeal()?.grams, 12.11)
+    }
+
+    func testCorrectionDoesNotReuseAnotherFoodsDensityOrFavoriteIdentity() throws {
+        let carrot = try XCTUnwrap(FoodReference.lookup("Gulerødder"))
+        let orange = try XCTUnwrap(FoodReference.lookup("Appelsin"))
+        var line = FoodLine(reference: carrot, volumeML: 200)
+        XCTAssertEqual(line.proposal?.source, .depth)
+        line.useReference(orange)
+        XCTAssertEqual(line.proposal?.source, .standard)
+        let original = PenFavoriteMeal(name: "Min portion", grams: 20, kind: .normal)
+        var review = FoodReview(label: .init(), meals: [])
+        review.restore(original)
+        review.replaceFood(lineID: review.lines[0].id, with: orange)
+        XCTAssertNil(review.original)
+        XCTAssertNotEqual(review.reviewedMeal()?.id, original.id)
+    }
+
+    func testManuallyRenamingARestoredPhotoFoodNeedsANewDeclaration() throws {
+        let oldMeal = PenFavoriteMeal(name: "Min gamle ret", grams: 20, kind: .normal)
+        var review = FoodReview(label: .init(), meals: [oldMeal])
+        review.restore(oldMeal)
+        review.lines[0].editName("En anden ret")
+        review.checkIdentity()
+        XCTAssertNil(review.original)
+        XCTAssertNil(review.reviewedMeal())
+        XCTAssertTrue(review.lines[0].carbs.isEmpty)
+    }
+
     func testFridaDeclarationValuesAndCanonicalNames() throws {
         for (name, id, carbs) in [("Croissant", 223, 41.7), (" CHOKOLADE,  mørk ", 1022, 59.6),
                                   ("Spinat rå", 50, 0.2), ("Tunsalat", 1945, 2.9),

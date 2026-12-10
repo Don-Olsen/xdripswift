@@ -8,7 +8,8 @@ madkladden starter beregneren med aktuelle data.
 I den almindelige bolusberegner kan du trykke på kameraet ved tandhjulet
 eller vælge **Scan mad eller vælg foto** under stjernen ved Kulhydrater.
 Annullering her bevarer den åbne kladde. Pizzapåmindelsens genberegning har
-ingen madindtastning. Kameraet anvender fortsat foto uden LiDAR-baseret vægtskøn.
+ingen madindtastning. Ved et kamerafoto kan brugbar LiDAR-dybde og en kendt
+fødevaretæthed give et portionsskøn for én madvare. Portionslinjen viser kilden.
 
 Vælg kamera eller foto. Kontrollér resultatet og tryk **Brug … g i beregneren**.
 Dette erstatter madkladden. Det registrerer ingen behandling. Kontrollér madtype,
@@ -27,8 +28,12 @@ tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
 - Ved en tallerken kan Apples lokale billedmodel på iOS 27 foreslå navne og antal,
   hvis modellen er tilgængelig og understøtter billeder og struktureret svar.
   Kun billedet uden metadata og et begrænset udvalg af navne sendes til den lokale
-  model. Der er ingen cloudmodel. Fotos gemmes ikke af appen. Ved manglende model
-  kan gemte retter og manuel indtastning bruges. Hver del kræver et bekræftet
+  model. Ved tvivl kan Vision afgrænse dele af tallerkenen, og en lokal
+  SigLIP 2-billedmodel kan foreslå madvarer til et udsnit. Forslagene vises til
+  valg. Tryk på varen for at rette den, eller søg fx efter »appelsin« i
+  fødevarelisten. De øvrige dele af måltidet beholder deres portioner.
+  Fotos og udsnit bruges kun under gennemgangen. Gemte retter og manuel
+  indtastning kan også bruges. Hver del kræver et bekræftet
   kulhydratgrundlag eller en manuel angivelse. Kontrollér især skjulte ingredienser,
   antal, portionsstørrelse og manglende mad. En optalt genstand er ikke en vejet portion.
 - Ved valg af en gemt ret erstattes hele madudkastet med de gemte dele.
@@ -52,11 +57,19 @@ tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
 3. Test en kendt ret samt en ukendt blandet ret med og uden tilgængelig lokal AI.
    Sammenlign genkendte ingredienser og antal med det faktiske indhold. Ret tre
    stykker til to. Brug vejede portioner og kendte opskrifter til at vurdere gramfejl.
+   Prøv også et foto med brød og en frugt ved siden af. Ret kun frugten,
+   kontrollér at brødets portion er den samme, og annullér eller overfør kladden.
 4. Ved næste rigtige måltid kan en portion genfindes efter Log og genstart.
    Tæl tryk fra åben beregner til overført kladde og kontrollér forkerte varianter.
 
 Simulatorbilleder og syntetiske etiketter dækker layout og udvalgte tilfælde.
 De dokumenterer hverken genkendelsesprocent, gramfejl i praksis eller klinisk præcision.
+Ved afprøvning på Mac gav den lokale arbejdsgang en genkendelig rugbrødsskive
+og gulerødder. Til en hel citrusfrugt tilbød den appelsin og mandarin. På
+offentlige Food-101-billeder kunne den stadig kalde nachos for tacos og foreslå
+en forkert ekstra del til en dessert. Gennemgå derfor delene, også når summen er
+udfyldt. Vægten af en hel citrusfrugt på en køkkenvægt omfatter skrællen.
+Feltet **Uden skræl** gælder den del, man spiser.
 Ingen ændring af måltidsprognoser, aktiv insulin, alarmer eller eksisterende
 registreret insulin. Den normale vej til manuel indtastning er fortsat tilgængelig.
 

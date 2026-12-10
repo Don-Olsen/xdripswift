@@ -11,6 +11,17 @@ enum FoodReferenceCatalog {
 
     static func isCatalogOnly(_ ref: FoodReference) -> Bool { ref.catalogOnly }
 
+    // Interactive, user-confirmed search. Allow a partial word at any position
+    // so "kogt ris" also finds a name written as "Ris, ... kogt".
+    static func search(_ query: String) -> [FoodReference] {
+        let key = normalize(query)
+        guard key.count >= 2, key.count <= 90 else { return [] }
+        let words = key.split(separator: " ")
+        return index.searchRows.lazy.filter { row in
+            words.allSatisfy { word in row.words.contains { $0.hasPrefix(word) } }
+        }.prefix(24).map(\.reference)
+    }
+
     static func choices(_ name: String) -> [FoodReference] {
         let key = normalize(name)
         guard key.count >= 2, key.count <= 90, let first = key.split(separator: " ").first else { return [] }
@@ -41,6 +52,7 @@ enum FoodReferenceCatalog {
     private struct Index {
         var exact = [String: [FoodReference]]()
         var byFirstWord = [String: [(key: String, ref: FoodReference)]]()
+        var searchRows = [(words: [Substring], reference: FoodReference)]()
     }
 
     private static let index: Index = {
@@ -60,7 +72,9 @@ enum FoodReferenceCatalog {
         for (key, refs) in result.exact where refs.count == 1 {
             guard let first = key.split(separator: " ").first, let ref = refs.first else { continue }
             result.byFirstWord[String(first), default: []].append((key, ref))
+            result.searchRows.append((key.split(separator: " "), ref))
         }
+        result.searchRows.sort { ($0.reference.name.count, $0.reference.foodID) < ($1.reference.name.count, $1.reference.foodID) }
         for key in Array(result.byFirstWord.keys) {
             result.byFirstWord[key]?.sort {
                 let a = $0.ref, b = $1.ref

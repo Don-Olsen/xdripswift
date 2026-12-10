@@ -56,18 +56,90 @@ final class FoodPlateRecognitionTests: XCTestCase {
         XCTAssertEqual(candidates.count, 32)
     }
 
-    func testNoModelOrInvalidImageNeedsNoInference() async {
-        let available = FoodPlateRecognition.available
+    func testInvalidImageNeedsNoInferenceEvenWithAnIndependentClassifier() async {
         do {
             _ = try await FoodPlateRecognition.recognize(Data(), names: [])
             XCTFail("Empty input produced suggestions")
-        } catch FoodPlateRecognition.Failure.unavailable {
-            XCTAssertFalse(available)
         } catch FoodPlateRecognition.Failure.unreadableImage {
-            XCTAssertTrue(available)
+            // Checked before either model receives an image.
         } catch {
             XCTFail("Unexpected failure for empty input")
         }
+    }
+
+    func testNoFoodResponseWinsAndIndependentRegionsRequireConfirmation() {
+        let orange = FoodPlateRecognition.RegionEvidence(names: ["Appelsin, rå"], foodScore: 0.8,
+                                                         specificProduce: "Appelsin, rå", thumbnail: Data([1]))
+        let anotherOrange = FoodPlateRecognition.RegionEvidence(names: ["Appelsin, rå"], foodScore: 0.6,
+                                                                 specificProduce: "Appelsin, rå")
+        let carrot = FoodPlateRecognition.RegionEvidence(names: ["Gulerod, rå"], foodScore: 0.8,
+                                                         specificProduce: "Gulerod, rå", thumbnail: Data([2]))
+        let weak = FoodPlateRecognition.RegionEvidence(names: ["Æble, råt"], foodScore: 0.1, specificProduce: nil)
+        let regions = [orange, anotherOrange, carrot, weak]
+        XCTAssertTrue(FoodPlateRecognition.reviewedItems(primary: [], regions: regions, spatialCount: 4).isEmpty)
+        let result = FoodPlateRecognition.reviewedItems(primary: nil, regions: regions, spatialCount: 4)
+        XCTAssertEqual(result.map(\.alternativeNames), [orange.names, carrot.names])
+        XCTAssertEqual(result.compactMap(\.thumbnail), [Data([1]), Data([2])])
+        XCTAssertTrue(result.allSatisfy {
+            FoodReference.lookup($0.name) == nil && $0.estimatedGrams == nil && $0.count == nil && !$0.isolatedOnFlatSurface
+        })
+        let unknown = FoodPlateRecognition.RegionEvidence(names: [], foodScore: 0.8, specificProduce: nil,
+                                                         thumbnail: Data([3]))
+        let partlyRecognized = FoodPlateRecognition.reviewedItems(primary: nil, regions: [carrot, unknown], spatialCount: 2)
+        XCTAssertEqual(partlyRecognized.count, 2)
+        XCTAssertEqual(partlyRecognized.last?.alternativeNames, [])
+        XCTAssertNil(partlyRecognized.last?.estimatedGrams)
+        XCTAssertEqual(partlyRecognized.last?.thumbnail, unknown.thumbnail)
+    }
+
+    func testExtraFoodRequiresTwoDistinctSupportedFoodsAndClearsWholePlateWeight() {
+        let bread = FoodPlateItem(name: "rugbrød med kerner", count: 1, isolatedOnFlatSurface: true, estimatedGrams: 75)
+        let typedBread = FoodPlateRecognition.RegionEvidence(names: ["Mørkt rugbrød"], foodScore: 0.1, specificProduce: nil)
+        let orange = FoodPlateRecognition.RegionEvidence(names: ["Appelsin, rå", "Mandarin, rå"], foodScore: 0.7,
+                                                         specificProduce: "Appelsin, rå")
+        let regions = [typedBread, orange]
+        XCTAssertEqual(FoodPlateRecognition.reviewedItems(primary: [bread], regions: [orange], spatialCount: 1), [bread])
+        let split = FoodPlateRecognition.reviewedItems(primary: [bread], regions: regions, spatialCount: 2)
+        XCTAssertEqual(split.count, 2)
+        XCTAssertNil(split.first?.estimatedGrams)
+        XCTAssertFalse(split[0].isolatedOnFlatSurface)
+        XCTAssertEqual(split[1].alternativeNames, orange.names)
+        XCTAssertNil(split[1].estimatedGrams)
+        let pizza = FoodPlateItem(name: "Pizza med tomat og ost", estimatedGrams: 350)
+        XCTAssertEqual(FoodPlateRecognition.reviewedItems(primary: [pizza], regions: regions, spatialCount: 2), [pizza])
+        let complete = [bread, FoodPlateItem(name: "Appelsin", estimatedGrams: 110)]
+        XCTAssertEqual(FoodPlateRecognition.reviewedItems(primary: complete, regions: regions, spatialCount: 2), complete)
+    }
+
+    func testAmbiguousPartOnlyReceivesItsOwnRegionalAlternatives() {
+        let citrus = FoodPlateItem(name: "citrusfrugt", estimatedGrams: 150)
+        let bread = FoodPlateItem(name: "rugbrød med kerner", estimatedGrams: 60)
+        let orange = FoodPlateRecognition.RegionEvidence(names: ["Appelsin, rå", "Mandarin, rå"], foodScore: 0.7,
+                                                         specificProduce: "Appelsin, rå")
+        let darkBread = FoodPlateRecognition.RegionEvidence(names: ["Mørkt rugbrød"], foodScore: 0.2, specificProduce: nil)
+        let parts = FoodPlateRecognition.reviewedItems(primary: [bread, citrus], regions: [orange, darkBread], spatialCount: 2)
+        XCTAssertEqual(parts.first, bread)
+        XCTAssertEqual(parts.last?.alternativeNames, orange.names)
+        XCTAssertEqual(parts.last?.estimatedGrams, citrus.estimatedGrams)
+        let ambiguous = [FoodPlateItem(name: "brunch"), FoodPlateItem(name: "snack")]
+        XCTAssertEqual(FoodPlateRecognition.reviewedItems(primary: ambiguous, regions: [orange], spatialCount: 2), ambiguous)
+        let taco = FoodPlateItem(name: "tacos", estimatedGrams: 250)
+        let topping = FoodPlateRecognition.RegionEvidence(names: ["Tomat, rå"], foodScore: 0.9,
+                                                           specificProduce: "Tomat, rå")
+        XCTAssertEqual(FoodPlateRecognition.reviewedItems(primary: [taco], regions: [topping], spatialCount: 1), [taco])
+        let cake = FoodPlateItem(name: "dansk kage", estimatedGrams: 90)
+        XCTAssertEqual(FoodPlateRecognition.reviewedItems(primary: [cake], regions: [darkBread], spatialCount: 1), [cake])
+    }
+
+    func testCropsRespectVisionOrientationAndDiscardOverlapsAndTinyObjects() {
+        let left = CGRect(x: 0.05, y: 0.65, width: 0.25, height: 0.25)
+        let overlapping = left.offsetBy(dx: 0.01, dy: 0.01)
+        let right = CGRect(x: 0.6, y: 0.05, width: 0.3, height: 0.3)
+        XCTAssertEqual(FoodPlateRecognition.cropRects([left, overlapping, right], width: 1000, height: 1000).count, 1)
+        let boxes = FoodPlateRecognition.cropRects([left, right, .zero], width: 1000, height: 1000)
+        XCTAssertEqual(boxes.count, 2)
+        XCTAssertLessThan(boxes[0].maxY, boxes[1].minY)
+        XCTAssertLessThan(boxes[0].maxX, boxes[1].minX)
     }
 
     func testCancellationBeforeDecoding() async {

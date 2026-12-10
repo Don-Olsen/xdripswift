@@ -51,7 +51,7 @@ struct FoodPortion: Codable, Hashable, Sendable {
 
 /// Keep incomplete text as-is until the user has checked the whole draft.
 struct FoodLine: Identifiable, Equatable {
-    let id = UUID()
+    private(set) var id = UUID()
     var name = ""
     var quantity = ""
     var carbs = ""
@@ -75,6 +75,8 @@ struct FoodLine: Identifiable, Equatable {
     private(set) var comparisonIsPrior = false
     private(set) var pieceLabel: String?
     private(set) var usesReference = false
+    fileprivate(set) var visualChoices = [FoodReference]()
+    fileprivate(set) var thumbnail: Data?
 
     init(reference: FoodReference, prior: FoodPortion.Part? = nil, volumeML: Double? = nil,
          estimatedGrams: Double? = nil, count: Int? = nil, savedAlternative: Double? = nil) {
@@ -147,14 +149,24 @@ struct FoodLine: Identifiable, Equatable {
         comparisonIsPrior = false
         pieceLabel = nil
         usesReference = false
+        visualChoices = []
     }
 
     /// Only replace the selected ingredient. Keep any portion the user edited.
     mutating func useReference(_ reference: FoodReference) {
-        let current = unit == .g ? quantity : ""
+        let lineID = id
+        let photographedArea = thumbnail
+        // A depth estimate uses the original food's density. A standard or
+        // recalled serving also belongs to that food. Keep a photo portion or
+        // a separately entered mass when the user corrects this same item.
+        let edited = unit == .g && !quantity.isEmpty &&
+            (source == .photo || FoodLine.number(quantity) != fullGrams)
+        let current = edited ? quantity : nil
         let estimate = proposal?.source == .photo ? proposal?.fullGrams : nil
         self = FoodLine(reference: reference, estimatedGrams: estimate)
-        if !current.isEmpty { quantity = current }
+        id = lineID
+        thumbnail = photographedArea
+        if let current { quantity = current }
     }
 
     mutating func chooseFraction(_ fraction: Double) {
@@ -163,7 +175,8 @@ struct FoodLine: Identifiable, Equatable {
     }
 
     mutating func editName(_ newName: String) {
-        if (source != nil || usesReference) && name != newName {
+        if name != newName { visualChoices = [] }
+        if (source != nil || usesReference || savedBasis && !name.isEmpty) && name != newName {
             // A new food must not retain the old declaration or geometry.
             clearEstimate()
             savedBasis = false
@@ -270,6 +283,20 @@ struct FoodReview {
         return FoodReference.alternatives(for: lines.map(\.name))
     }
 
+    mutating func replaceFood(lineID: UUID, with reference: FoodReference) {
+        guard !isPackage, let index = lines.firstIndex(where: { $0.id == lineID }) else { return }
+        let before = lines[index]
+        lines[index].useReference(reference)
+        if before.name != lines[index].name || before.part?.basis != lines[index].part?.basis {
+            if let original, original.name == title { title = "" }
+            original = nil
+            autoMatchedNames = nil
+            lastCorrection = nil
+            useCorrection = nil
+            suggestions.removeAll()
+        }
+    }
+
     /// Reuse the same matching and portion recall as a correctly recognized photo.
     /// A user's clarification is never a new measurement or a log operation.
     mutating func choosePhotoAlternative(_ reference: FoodReference, meals: [PenFavoriteMeal]) {
@@ -360,6 +387,13 @@ struct FoodReview {
                                 estimatedGrams: item.estimatedGrams, count: item.count,
                                 savedAlternative: weights?.count == 1 ? weights?.first : nil)
             }
+            for (index, item) in items.enumerated() {
+                lines[index].thumbnail = item.thumbnail
+                var ids = Set<Int>()
+                lines[index].visualChoices = item.alternativeNames.compactMap(FoodReference.lookup).filter {
+                    ids.insert($0.foodID).inserted && $0.foodID != references[index]?.foodID
+                }
+            }
             if lines.isEmpty { lines = [FoodLine()] }
             if fromPhoto && items.count <= 2 { originalPhotoLines = lines }
         }
@@ -381,6 +415,7 @@ struct FoodReview {
         } else {
             lines = [FoodLine(name: meal.name, basis: .init(carbs: meal.grams, amount: 1, unit: .portion), quantity: 1)]
         }
+        if !isPackage { autoMatchedNames = lines.map(\.name).sorted() }
         suggestions = []
     }
 
