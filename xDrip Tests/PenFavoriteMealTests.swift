@@ -2,6 +2,71 @@ import XCTest
 @testable import xdrip
 
 @MainActor final class PenFavoriteMealTests: XCTestCase {
+    func testFavoriteSplitMigratesByMealTypeAndPersistsOnlyWhenLogged() async throws {
+        let suite = "MealSplit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let master = UserDefaults.standard.object(forKey: PizzaSplitSettings.enabledKey)
+        UserDefaults.standard.set(true, forKey: PizzaSplitSettings.enabledKey)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            UserDefaults.standard.set(master, forKey: PizzaSplitSettings.enabledKey)
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let metadata = MealPlanMetadataStore(directory: directory)
+        let store = PenFavoriteMealStore(defaults: defaults)
+        let id = UUID()
+        let legacy = [["id": id.uuidString, "name": "Pizza", "grams": 45, "kind": "slow"]] as [[String: Any]]
+        defaults.set(try JSONSerialization.data(withJSONObject: legacy), forKey: "penDose.favoriteMeals.v1")
+        let favorite = try XCTUnwrap(store.meals().first)
+        let vm = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: .init(directory: directory),
+            metadataStore: metadata, sourceReadyOverride: { true }, mealShortcutDefaults: defaults)
+        defer { vm.stop() }
+        XCTAssertFalse(vm.showsSplitChoice)
+        vm.mealKind = .slow
+        XCTAssertTrue(vm.showsSplitChoice)
+        XCTAssertFalse(vm.splitRequested, "A new slow meal does not implicitly opt into the pizza flow")
+        XCTAssertTrue(vm.useFavoriteMeal(favorite))
+        XCTAssertTrue(vm.splitRequested, "The old favorite keeps its prior pizza choice")
+        vm.insulinToLogText = "0"
+        vm.chooseMealSplit(false)
+        XCTAssertEqual(vm.insulinToLogText, "0")
+        XCTAssertFalse(vm.requestLog())
+        let draft = try XCTUnwrap(vm.confirmationDraft)
+        XCTAssertFalse(draft.pizzaSettings.isEnabled)
+        XCTAssertEqual(draft.mealKind.durationMinutes, 300)
+        vm.cancelLogConfirmation()
+        XCTAssertTrue(try XCTUnwrap(store.meals().first).prefersMealSplit)
+        XCTAssertTrue(try metadata.allMetadata().isEmpty)
+
+        XCTAssertFalse(vm.requestLog())
+        let mealID = try XCTUnwrap(vm.confirmationDraft?.operation.mealUUID)
+        let saved = await vm.confirmLog()
+        XCTAssertTrue(saved)
+        let reopened = PenFavoriteMealStore(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let edited = try XCTUnwrap(reopened.meals().first)
+        XCTAssertEqual(edited.id, id)
+        XCTAssertEqual(edited.kind, .slow)
+        XCTAssertEqual(edited.splitPreference, false)
+        XCTAssertTrue(vm.useFavoriteMeal(edited))
+        XCTAssertFalse(vm.splitRequested)
+        let logged = try XCTUnwrap(metadata.metadata(for: mealID))
+        XCTAssertEqual(logged.pizzaReminderEligible, false)
+        XCTAssertNil(logged.pizzaReminderAt)
+        XCTAssertNil(logged.bolusUUID)
+        XCTAssertEqual(logged.lastStoredMealGrams, 45)
+        vm.chooseMealSplit(true)
+        vm.insulinToLogText = "0"
+        XCTAssertFalse(vm.requestLog())
+        XCTAssertTrue(try XCTUnwrap(vm.confirmationDraft).pizzaSettings.isEnabled)
+        vm.cancelLogConfirmation()
+        UserDefaults.standard.set(false, forKey: PizzaSplitSettings.enabledKey)
+        XCTAssertFalse(vm.showsSplitChoice)
+        XCTAssertFalse(vm.requestLog())
+        XCTAssertFalse(try XCTUnwrap(vm.confirmationDraft).pizzaSettings.isEnabled)
+    }
+
     func testFavoriteMealPersistsEditsAndDeletionAcrossStoreInstances() throws {
         let suite = "PenFavoriteMealTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

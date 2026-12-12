@@ -250,7 +250,8 @@ struct FoodLine: Identifiable, Equatable {
 extension PenFavoriteMealStore {
     /// Called only after the normal treatment transaction succeeded. A concurrent edit
     /// or deletion wins. Updating a portion must never rewrite a favorite's default.
-    func rememberFood(_ reviewed: PenFavoriteMeal, original: PenFavoriteMeal?, loggedGrams: Double, loggedKind: TreatmentMealKind) throws {
+    func rememberFood(_ reviewed: PenFavoriteMeal, original: PenFavoriteMeal?, loggedGrams: Double, loggedKind: TreatmentMealKind,
+                      splitPreference: Bool? = nil) throws {
         guard var food = reviewed.food, let calculated = food.calculatedGrams,
               loggedGrams.isFinite, loggedGrams > 0, loggedGrams <= 500 else { return }
         let library = try meals()
@@ -269,6 +270,7 @@ extension PenFavoriteMealStore {
         }
         var saved = original ?? reviewed
         if original == nil { saved.grams = loggedGrams; saved.kind = loggedKind }
+        if saved.kind == .slow, let splitPreference { saved.splitPreference = splitPreference }
         saved.food = food
         try save(saved)
     }
@@ -522,6 +524,7 @@ struct FoodReview {
         let fallback = label.barcode.map { "Vare · " + $0 } ?? names
         let name = String((custom.isEmpty ? fallback : custom).prefix(90))
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return PenFavoriteMeal(id: original?.id ?? UUID(), name: name, grams: grams, kind: original?.kind ?? .normal, food: portion)
+        return PenFavoriteMeal(id: original?.id ?? UUID(), name: name, grams: grams, kind: original?.kind ?? .normal,
+                               food: portion, splitPreference: original?.splitPreference)
     }
 }

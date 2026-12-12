@@ -2206,6 +2206,7 @@ private actor DelayedPenDoseSnapshotFeed {
         defer { model.stop(); fixture.cleanup() }
         model.carbohydratesText = "45"
         model.mealKind = .slow
+        model.chooseMealSplit(true)
         model.isPlannedMeal = true
         model.plannedDate = fixture.now.addingTimeInterval(23 * 60)
         model.start()
@@ -2695,6 +2696,11 @@ private actor DelayedPenDoseSnapshotFeed {
             automaticallyFillMealDose: true)
         viewModel.carbohydratesText = "45"
         viewModel.mealKind = .slow
+        await viewModel.calculate()
+        XCTAssertNil(viewModel.calculationDetails?.pizzaPercentageNow)
+        XCTAssertEqual(viewModel.suggestedUnits, viewModel.calculation?.suggestedUnits)
+        XCTAssertEqual(viewModel.insulinToLogText, "", "The full unsplit suggestion needs explicit selection")
+        viewModel.chooseMealSplit(true)
         viewModel.isPlannedMeal = true
         viewModel.plannedDate = planned
         await viewModel.calculate()
@@ -2707,6 +2713,11 @@ private actor DelayedPenDoseSnapshotFeed {
         XCTAssertEqual(viewModel.plannedDate, planned)
         XCTAssertTrue(viewModel.canLog)
         XCTAssertTrue(viewModel.logButtonTitle.contains("planlæg"))
+        viewModel.insulinToLogText = "1"
+        viewModel.chooseMealSplit(false)
+        await viewModel.calculate()
+        XCTAssertEqual(viewModel.insulinToLogText, "1")
+        XCTAssertNil(viewModel.calculationDetails?.pizzaReminderMinutes)
         XCTAssertTrue(TreatmentEntryAccessor(coreDataManager: core).getLatestTreatments(howOld: nil).isEmpty)
     }
 
@@ -2983,6 +2994,7 @@ private actor DelayedPenDoseSnapshotFeed {
             snapshotProvider: { date, _ in await feed.snapshot(at: date) })
         viewModel.carbohydratesText = "30"
         viewModel.mealKind = .slow
+        viewModel.chooseMealSplit(true)
         await viewModel.calculate()
         let details = try XCTUnwrap(viewModel.calculationDetails)
         let response = viewModel.watchResponse(requestID: request.requestID,
@@ -3961,7 +3973,8 @@ final class TreatmentListRefreshTests: XCTestCase {
             XCTAssertTrue(profile.confirm())
             let confirmed = profile
             return PenDoseCalculatorViewModel(coreDataManager: core, reminderMealUUID: reminder,
-                logJournal: PenDoseLogJournal(directory: directory), profileProvider: { confirmed },
+                logJournal: PenDoseLogJournal(directory: directory), metadataStore: .init(directory: directory),
+                profileProvider: { confirmed },
                 sourceReadyOverride: { true }, snapshotProvider: { now, _ in
                     let samples = stride(from: -30, through: 0, by: 5).map {
                         GlucoseForecastSample(date: now.addingTimeInterval(Double($0) * 60),
@@ -4175,6 +4188,30 @@ final class TreatmentListRefreshTests: XCTestCase {
         XCTAssertEqual(vm.calculationDetails?.newCarbsGrams, 45.25)
         XCTAssertNil(vm.confirmationDraft)
         XCTAssertEqual(f.count, 2)
+    }
+
+    func testYesterdaySlowMealKeepsItsRecordedUnsplitChoice() async throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        let meal = f.meal(45, kind: .slow)
+        f.save()
+        let uuid = try XCTUnwrap(meal.localTreatmentUUID)
+        let store = MealPlanMetadataStore(directory: f.directory)
+        try store.stage(.init(mealUUID: uuid, bolusUUID: nil, loggedAt: meal.date,
+            plannedAt: nil, grams: meal.value,
+            pizzaSettings: .init(isEnabled: false), mealKind: .slow))
+        let master = UserDefaults.standard.object(forKey: PizzaSplitSettings.enabledKey)
+        UserDefaults.standard.set(true, forKey: PizzaSplitSettings.enabledKey)
+        defer { UserDefaults.standard.set(master, forKey: PizzaSplitSettings.enabledKey) }
+        let vm = f.calculator(); defer { vm.stop() }
+        vm.start(now: f.now)
+        XCTAssertTrue(vm.useYesterdayMeal(now: f.now))
+        await vm.calculate()
+        XCTAssertFalse(vm.splitRequested)
+        XCTAssertEqual(vm.mealKind, .slow)
+        XCTAssertEqual(vm.insulinToLogText, "")
+        XCTAssertNotNil(vm.suggestedUnits)
+        XCTAssertNil(vm.calculationDetails?.pizzaReminderMinutes)
+        XCTAssertEqual(f.count, 1)
     }
 
     func testTapPreservesManualInsulinIncludingZeroOrClearingAndCurrentPlannedTime() async throws {

@@ -283,7 +283,7 @@ struct PenDoseSettingsView: View {
                 NavigationLink("Ampul · hurtigvirkende insulin") { PenCartridgeDetailView() }
             }
             Section("🍕 Fed/langsom mad") {
-                Toggle("Del forslaget og mind mig om en ny beregning", isOn: $pizza.isEnabled)
+                Toggle("Tillad delt forslag og påmindelse", isOn: $pizza.isEnabled)
                 if pizza.isEnabled {
                     decimalField("Andel nu · %", text: $percentageText)
                     decimalField("Påmindelse efter · minutter", text: $reminderText)

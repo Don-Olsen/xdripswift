@@ -57,15 +57,17 @@ import XCTest
                 plannedAt: nil, grams: 60, pizzaSettings: .init(isEnabled: true, percentageNow: 70, reminderMinutes: 90),
                 mealKind: .slow, favoriteID: favoriteID))
         }
-        func load(_ minute: Int = 90, favoriteID: UUID? = nil) async throws -> MealCourseHistory? {
+        func load(_ minute: Int = 90, favoriteID: UUID? = nil,
+                  period: MealCourseHistory.ComparisonPeriod? = nil) async throws -> MealCourseHistory? {
             try await MealCourseHistory.load(mealUUID: mealID, coreDataManager: core,
-                                             favoriteID: favoriteID, store: store,
+                                             favoriteID: favoriteID, comparisonPeriod: period, store: store,
                                              now: self.minute(minute), log: log, defaults: defaults)
         }
 
         func snapshot(mealUUID: String?, sensorID: String, referenceMinute: Int = 1,
                       computedMinute: Int = 1, additionalSnack: Bool = false,
-                      duplicateMeal: Bool = false, build: String = "synthetic") throws -> GlucoseForecastLogSnapshot {
+                      duplicateMeal: Bool = false, build: String = "synthetic",
+                      savedRisePerMinute: Double? = nil) throws -> GlucoseForecastLogSnapshot {
             let reference = minute(referenceMinute)
             let samples = stride(from: -30, through: 0, by: 1).map {
                 GlucoseForecastSample(date: reference.addingTimeInterval(Double($0) * 60),
@@ -83,7 +85,16 @@ import XCTest
             let input = GlucoseForecastInput(glucose: samples, treatments: treatments,
                 settings: TherapyModelSettings(), sensitivityMgdlPerUnit: 30, carbohydrateRatioGramsPerUnit: 10,
                 horizonMinutes: 120, now: reference)
-            let result = GlucoseForecastEngine.predict(input)
+            let result: GlucoseForecastResult
+            if let savedRisePerMinute {
+                let points = stride(from: 0, through: 120, by: 5).map { offset in
+                    GlucoseForecastPoint(date: reference.addingTimeInterval(Double(offset) * 60),
+                                         glucoseMgdl: 120 + savedRisePerMinute * Double(offset))
+                }
+                result = .init(points: points, referenceDate: reference, reason: nil)
+            } else {
+                result = GlucoseForecastEngine.predict(input)
+            }
             XCTAssertNil(result.reason)
             return try .make(input: input, result: result,
                 context: .init(appVersion: "7.1.1", appBuild: build, sourceIdentity: "sensor:" + sensorID,
@@ -340,6 +351,97 @@ import XCTest
             let course = try XCTUnwrap(result)
             XCTAssertEqual(course.forecast.isEmpty, failure != "none", failure)
             XCTAssertEqual(course.events.filter { $0.kind == .meal }.count, 1, failure)
+        }
+    }
+
+    func testFavoriteTimingUsesOriginalWindowAndTreatmentStartDate() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let favorite = UUID()
+        try f.pizza(favoriteID: favorite)
+        let rise = PenBolusCalculator.mgdlPerMmol
+        let saved = try f.snapshot(mealUUID: f.mealID, sensorID: f.sensor.id, savedRisePerMinute: rise / 30)
+        f.log.enqueue(saved); f.log.waitUntilIdle()
+        for minute in stride(from: 1, through: 126, by: 5) {
+            f.reading(120 + rise * Double(minute - 1) / 60, minute: minute)
+        }
+        f.row(.Carbs, 15, at: f.minute(122)) // After the original two-hour curve.
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let value = try await f.load(300, favoriteID: favorite, period: .since(f.mealDate))
+        let summary = try XCTUnwrap(value?.timingSummary)
+        XCTAssertEqual(summary.reviewed, 1)
+        XCTAssertEqual(summary.pairedMinutes.count, 1)
+        XCTAssertEqual(summary.medianMinutesEarly, 30)
+        let laterStart = try await f.load(300, favoriteID: favorite, period: .since(f.minute(1)))
+        XCTAssertEqual(laterStart?.timingSummary?.reviewed, 0)
+        let original = try await f.load(300, favoriteID: favorite)
+        XCTAssertNil(original?.timingSummary)
+        XCTAssertEqual(original?.forecast, value?.forecast)
+        let reminder = try await f.load(300, period: .all)
+        XCTAssertNil(reminder?.timingSummary)
+    }
+
+    func testFavoriteTimingIncludesOlderDocumentedPairsWhenLatestHasNoForecast() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let favorite = UUID()
+        try f.pizza(favoriteID: favorite)
+        let rise = PenBolusCalculator.mgdlPerMmol
+        let saved = try f.snapshot(mealUUID: f.mealID, sensorID: f.sensor.id, savedRisePerMinute: rise / 30)
+        f.log.enqueue(saved); f.log.waitUntilIdle()
+        for minute in stride(from: 1, through: 126, by: 5) {
+            f.reading(120 + rise * Double(minute - 1) / 30, minute: minute)
+        }
+        let id = UUID().uuidString
+        let meal = f.row(.Carbs, 60, at: f.minute(1440), id: id)
+        meal.mealKindRaw = TreatmentMealKind.slow.rawValue
+        meal.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+        try f.store.stage(.init(mealUUID: id, bolusUUID: nil, loggedAt: meal.date,
+            plannedAt: nil, grams: 60, pizzaSettings: nil, mealKind: .slow, favoriteID: favorite))
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        func load(_ period: MealCourseHistory.ComparisonPeriod) async throws -> MealCourseHistory.TimingSummary? {
+            try await MealCourseHistory.load(mealUUID: id, coreDataManager: f.core, favoriteID: favorite,
+                previousMealIDs: [f.mealID, f.mealID, id], comparisonPeriod: period, store: f.store,
+                now: f.minute(1450), log: f.log, defaults: f.defaults)?.timingSummary
+        }
+        let all = try await load(.all)
+        XCTAssertEqual(all?.reviewed, 2)
+        XCTAssertEqual(all?.pairedMinutes.count, 1)
+        XCTAssertEqual(all?.missing, 1)
+        XCTAssertEqual(all?.medianMinutesEarly, 0)
+        let newer = try await load(.since(f.minute(10)))
+        XCTAssertEqual(newer?.reviewed, 1)
+        XCTAssertEqual(newer?.pairedMinutes.count, 0)
+    }
+
+    func testFavoriteTimingSeparatesUnpairedRisesGapsAndLaterTreatments() async throws {
+        let rise = PenBolusCalculator.mgdlPerMmol
+        for condition in ["food", "insulin", "gap", "missingForecast", "forecastOnly", "sensorOnly", "neither", "late"] {
+            let f = Fixture()
+            defer { f.cleanup() }
+            let favorite = UUID()
+            try f.pizza(favoriteID: favorite)
+            if condition != "missingForecast" {
+                let slope = ["neither", "sensorOnly"].contains(condition) ? 0 : rise / 60
+                let saved = try f.snapshot(mealUUID: f.mealID, sensorID: f.sensor.id, savedRisePerMinute: slope)
+                f.log.enqueue(saved); f.log.waitUntilIdle()
+            }
+            for minute in stride(from: 1, through: 126, by: 5) where !(condition == "gap" && minute == 46) {
+                let slope = ["neither", "forecastOnly"].contains(condition) ? 0 : rise / 30
+                f.reading(120 + slope * Double(minute - 1), minute: minute)
+            }
+            if condition == "food" { f.row(.Carbs, 12, at: f.minute(45)) }
+            if condition == "insulin" { f.row(.Insulin, 1, at: f.minute(45)) }
+            XCTAssertTrue(f.core.saveChangesSynchronously())
+            let value = try await f.load(180, favoriteID: favorite, period: .all)
+            let summary = try XCTUnwrap(value?.timingSummary)
+            XCTAssertEqual(summary.reviewed, 1, condition)
+            XCTAssertEqual(summary.laterTreatment, ["food", "insulin"].contains(condition) ? 1 : 0, condition)
+            XCTAssertEqual(summary.missing, ["gap", "missingForecast"].contains(condition) ? 1 : 0, condition)
+            XCTAssertEqual(summary.forecastOnly, condition == "forecastOnly" ? 1 : 0, condition)
+            XCTAssertEqual(summary.sensorOnly, condition == "sensorOnly" ? 1 : 0, condition)
+            XCTAssertEqual(summary.neither, condition == "neither" ? 1 : 0, condition)
+            XCTAssertEqual(summary.medianMinutesEarly, condition == "late" ? -30 : nil, condition)
         }
     }
 

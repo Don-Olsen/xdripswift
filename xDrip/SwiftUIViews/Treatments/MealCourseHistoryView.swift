@@ -20,27 +20,93 @@ struct MealCourseHistoryView: View {
     @State private var history: MealCourseHistory?
     @State private var failed = false
     @State private var revision = TherapyMetricsManager.shared.treatmentChangeRevision
+    @State private var comparesForecasts = false
+    @AppStorage("favoriteMealForecastComparisonStart") private var comparisonStart = 0.0
+
+    @State private var loaded: Request?
+
+    private struct Request: Equatable {
+        let source: Source
+        let revision: Int
+        let period: MealCourseHistory.ComparisonPeriod?
+    }
+
+    private var period: MealCourseHistory.ComparisonPeriod? {
+        guard case .favorite = source, comparesForecasts else { return nil }
+        return comparisonStart > 0 ? .since(Date(timeIntervalSince1970: comparisonStart)) : .all
+    }
 
     var body: some View {
+        let request = Request(source: source, revision: revision, period: period)
         VStack(alignment: .leading, spacing: 0) {
-            if let history {
+            if let history, loaded?.source == source {
                 MealCourseHistoryChart(title: source.title, history: history, usesMgdl: usesMgdl)
-            } else if failed {
+                if case .favorite = source {
+                    DisclosureGroup("Prognosens timing", isExpanded: $comparesForecasts) {
+                        comparison(loaded == request ? history.timingSummary : nil)
+                    }
+                    .padding(.top, 8)
+                }
+            } else if failed, loaded?.source == source {
                 Text("Måltidshistorikken kunne ikke læses.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
-        .task(id: revision) { await load() }
+        .task(id: request) { await load(request) }
         .onReceive(NotificationCenter.default.publisher(for: TherapyMetricsManager.changed)) { _ in
             revision = TherapyMetricsManager.shared.treatmentChangeRevision
         }
     }
 
-    @MainActor private func load() async {
+    @ViewBuilder private func comparison(_ summary: MealCourseHistory.TimingSummary?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("Fra behandlingsskift", isOn: Binding(get: { comparisonStart > 0 }, set: {
+                comparisonStart = $0 ? Date.now.timeIntervalSince1970 : 0
+            }))
+            if comparisonStart > 0 {
+                DatePicker("Fra", selection: Binding(
+                    get: { Date(timeIntervalSince1970: comparisonStart) },
+                    set: { comparisonStart = $0.timeIntervalSince1970 }
+                ), in: ...Date.now, displayedComponents: [.date, .hourAndMinute])
+            }
+            if let summary, summary.period == period {
+                if let median = summary.medianMinutesEarly {
+                    let timing = median == 0 ? "samtidig med sensorens" : "\(abs(median)) min. \(median > 0 ? "før" : "efter") sensorens"
+                    Text(summary.pairedMinutes.count == 1
+                         ? "Ved dette måltid kom prognosens stigning \(timing)."
+                         : "Prognosens stigning kom \(timing) (median).")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Stigning i begge kurver ved \(summary.pairedMinutes.count) af \(summary.reviewed) måltider i perioden.")
+                } else if summary.reviewed == 0 {
+                    Text("Ingen registrerede måltider med denne portion i perioden.")
+                } else {
+                    Text("Ingen sammenlignelige stigninger blandt \(summary.reviewed) måltider i perioden.")
+                }
+                if summary.forecastOnly + summary.sensorOnly > 0 {
+                    Text("Kun stigning i prognosen: \(summary.forecastOnly) · Kun i målingerne: \(summary.sensorOnly)")
+                }
+                if summary.neither > 0 {
+                    Text("Ingen af kurverne nåede stigningen ved \(summary.neither) måltider.")
+                }
+                if summary.laterTreatment + summary.missing > 0 {
+                    Text("Udeladt med senere mad eller insulin: \(summary.laterTreatment) · Mangelfulde data: \(summary.missing)")
+                }
+                let rise = usesMgdl ? "18 mg/dL" : "1 mmol/L"
+                Text("Første stigning på \(rise) inden for den gemte prognoses 1–2 timer. Op til ti seneste portioner af samme størrelse og madtype.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+        }
+        .font(.footnote)
+        .padding(.top, 4)
+    }
+
+    @MainActor private func load(_ request: Request) async {
         do {
             let uuids: [String]
             let favoriteID: UUID?
-            switch source {
+            switch request.source {
             case .reminder(let id):
                 uuids = [id]
                 favoriteID = nil
@@ -51,13 +117,16 @@ struct MealCourseHistoryView: View {
             var result: MealCourseHistory?
             if let uuid = uuids.first {
                 result = try await MealCourseHistory.load(mealUUID: uuid, coreDataManager: coreDataManager,
-                                                          favoriteID: favoriteID, previousMealIDs: Array(uuids.dropFirst()))
+                                                          favoriteID: favoriteID, previousMealIDs: Array(uuids.dropFirst()),
+                                                          comparisonPeriod: request.period)
             }
             try Task.checkCancellation()
+            loaded = request
             history = result
             failed = false
         } catch {
             guard !Task.isCancelled else { return }
+            loaded = request
             history = nil
             failed = true
         }

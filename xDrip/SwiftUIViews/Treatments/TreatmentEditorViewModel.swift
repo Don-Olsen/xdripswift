@@ -926,6 +926,7 @@ struct PenDoseLogDraft {
     let operation: PenDoseLogOperation
     let pizzaSettings: PizzaSplitSettings
     let favoriteID: UUID?
+    let favoriteSplitPreference: Bool?
 }
 
 /// Values captured with the calculation; an open explanation never mixes newer inputs in.
@@ -956,6 +957,7 @@ struct PenDoseCalculationDetails {
 /// an imported/custom historical duration is never installed as a new calculator setting.
 struct YesterdayMealShortcut: Equatable {
     let objectID: NSManagedObjectID
+    let originalMealUUID: String?
     let date: Date
     let grams: Double
     let kind: TreatmentMealKind
@@ -1011,7 +1013,35 @@ struct PenDoseScenarioForecast {
 /// UI state for a read-only pen suggestion and an independent local treatment log.
 @MainActor final class PenDoseCalculatorViewModel: ObservableObject {
     @Published var carbohydratesText = "" { didSet { scheduleCalculation() } }
-    @Published var mealKind: TreatmentMealKind = .normal { didSet { scheduleCalculation() } }
+    @Published var mealKind: TreatmentMealKind = .normal {
+        didSet {
+            if oldValue != mealKind {
+                splitRequested = false
+                favoriteSplitWasEdited = false
+            }
+            scheduleCalculation()
+        }
+    }
+    @Published private(set) var splitRequested = false
+    private var favoriteSplitWasEdited = false
+
+    var showsSplitChoice: Bool {
+        mealKind == .slow && reminderMealUUID == nil && PizzaSplitSettings.load().isEnabled
+    }
+
+    private var effectivePizzaSettings: PizzaSplitSettings {
+        var settings = PizzaSplitSettings.load()
+        settings.isEnabled = settings.isEnabled && mealKind == .slow && splitRequested && reminderMealUUID == nil
+        return settings
+    }
+
+    func chooseMealSplit(_ enabled: Bool) {
+        guard showsSplitChoice, !isSaving, confirmationDraft == nil, enabled != splitRequested else { return }
+        splitRequested = enabled
+        favoriteSplitWasEdited = selectedFavorite?.kind == .slow
+        scheduleCalculation()
+    }
+
     @Published var isPlannedMeal = false { didSet { scheduleCalculation() } }
     @Published var plannedDate = Date().addingTimeInterval(15 * 60) { didSet { scheduleCalculation() } }
     @Published var glucoseChoice: PenDoseGlucoseChoice = .currentCGM { didSet { scheduleCalculation() } }
@@ -1150,10 +1180,13 @@ struct PenDoseScenarioForecast {
         guard isReviewCurrent else { return nil }
         return calculationDetails?.suggestedNowUnits
     }
-    var usesAutomaticMealDose: Bool {
-        automaticallyFillMealDose && !requiresExplicitPizzaDose && !hasManualInsulinEntry && reminderMealUUID == nil
-            && (parsedCarbs ?? 0) > 0
+    private var allowsMealAutofill: Bool {
+        guard automaticallyFillMealDose, !requiresExplicitPizzaDose, reminderMealUUID == nil,
+              (parsedCarbs ?? 0) > 0 else { return false }
+        // Opting out of a split must not silently place the larger full proposal in the insulin field.
+        return !showsSplitChoice || splitRequested
     }
+    var usesAutomaticMealDose: Bool { allowsMealAutofill && !hasManualInsulinEntry }
     var latestGlucoseAgeMinutes: Int? {
         latestGlucoseDate.map { max(0, Int(currentTime.timeIntervalSince($0) / 60)) }
     }
@@ -1395,8 +1428,8 @@ struct PenDoseScenarioForecast {
                 calendar.isDate($0.date, inSameDayAs: yesterday) &&
                 abs(YesterdayMealShortcut.clockSeconds($0.date, calendar: calendar) - target) <= 3600
         }.map {
-            YesterdayMealShortcut(objectID: $0.objectID, date: $0.date, grams: $0.value,
-                kind: $0.mealKind, originalDurationMinutes: $0.effectiveCarbohydrateDurationMinutes)
+            YesterdayMealShortcut(objectID: $0.objectID, originalMealUUID: $0.localTreatmentUUID,
+                date: $0.date, grams: $0.value, kind: $0.mealKind, originalDurationMinutes: $0.effectiveCarbohydrateDurationMinutes)
         }
         let candidate = candidates.min { lhs, rhs in
             let left = abs(YesterdayMealShortcut.clockSeconds(lhs.date, calendar: calendar) - target)
@@ -1419,6 +1452,8 @@ struct PenDoseScenarioForecast {
         selectedFavorite = meal
         carbohydratesText = meal.gramsInput
         mealKind = meal.kind
+        splitRequested = meal.prefersMealSplit
+        favoriteSplitWasEdited = false
         return true
     }
 
@@ -1435,6 +1470,7 @@ struct PenDoseScenarioForecast {
         let current = favorites.first { $0.id == selectedFavorite.id }
         if let scannedFood, current == scannedFood.original { return }
         scannedFood = nil
+        if current?.splitPreference != selectedFavorite.splitPreference { favoriteSplitWasEdited = false }
         self.selectedFavorite = current
     }
 
@@ -1445,10 +1481,25 @@ struct PenDoseScenarioForecast {
               let displayed = yesterdayMeal else { return false }
         refreshYesterdayMeal(now: now, force: true)
         guard yesterdayMeal == displayed else { return false }
+        // The pre-choice shortcut used the current pizza settings for a slow meal.
+        // A saved choice on this exact meal takes precedence; never reuse its dose.
+        var repeatSplit = displayed.kind == .slow
+        if repeatSplit, let uuid = displayed.originalMealUUID {
+            do {
+                if let saved = try metadataStore.metadata(for: uuid) {
+                    repeatSplit = saved.pizzaReminderEligible ?? (saved.pizzaPercentageNow != nil)
+                }
+            } catch {
+                statusMessage = "Måltidets tidligere valg kunne ikke læses."
+                return false
+            }
+        }
         scannedFood = nil
         selectedFavorite = nil
         carbohydratesText = PenDoseDisplayFormatter.profileInput(displayed.grams)
         mealKind = displayed.kind
+        splitRequested = repeatSplit
+        favoriteSplitWasEdited = false
         return true
     }
 
@@ -1579,9 +1630,8 @@ struct PenDoseScenarioForecast {
         let result = PenBolusCalculator.calculate(snapshot: snapshot, profile: chosenProfile,
             glucose: glucose, newCarbs: newCarbs, safetyForecast: safety, at: now)
         guard generation == calculationGeneration, signature == draftSignature else { return }
-        let pizza = PizzaSplitSettings.load()
-        let pizzaApplies = pizza.isEnabled && mealKind == .slow && reminderMealUUID == nil &&
-            (parsedCarbs ?? 0) > 0
+        let pizza = effectivePizzaSettings
+        let pizzaApplies = pizza.isEnabled && (parsedCarbs ?? 0) > 0
         let suggestionNow = result.suggestedUnits.map { suggestion in
             pizzaApplies ? floor((suggestion * Double(pizza.percentageNow) / 100) /
                 chosenProfile.settings.penStepUnits + 1e-10) * chosenProfile.settings.penStepUnits
@@ -1777,8 +1827,7 @@ struct PenDoseScenarioForecast {
     /// A user edit owns the field until an explicit selection of the current suggestion.
     func copySuggestion() {
         guard !isSaving, confirmationDraft == nil, let units = suggestedUnits else { return }
-        if automaticallyFillMealDose, !requiresExplicitPizzaDose, cartridgeAllocation == nil,
-           reminderMealUUID == nil, (parsedCarbs ?? 0) > 0 {
+        if allowsMealAutofill, cartridgeAllocation == nil {
             hasManualInsulinEntry = false
             setAutomaticInsulin(PenDoseDisplayFormatter.insulinInput(units))
             updateScenarioDraft(at: .now)
@@ -1848,11 +1897,14 @@ struct PenDoseScenarioForecast {
         let operation = logOperation ?? PenDoseLogOperation()
         logOperation = operation
         updateCartridgeAllocationBeforeLog(total: units)
+        let newScannedFavorite = scannedFood.map { $0.original == nil } ?? false
+        let rememberSplit = mealKind == .slow && (favoriteSplitWasEdited || newScannedFavorite)
         let draft = PenDoseLogDraft(loggedAt: Date(), insulinUnits: units,
             carbohydrateGrams: reminderMealUUID == nil ? carbs : 0,
             mealKind: mealKind, plannedDate: isPlannedMeal ? plannedDate : nil,
-            operation: operation, pizzaSettings: PizzaSplitSettings.load(),
-            favoriteID: reminderMealUUID == nil && carbs > 0 ? selectedFavorite?.id : nil)
+            operation: operation, pizzaSettings: effectivePizzaSettings,
+            favoriteID: reminderMealUUID == nil && carbs > 0 ? selectedFavorite?.id : nil,
+            favoriteSplitPreference: rememberSplit ? splitRequested : nil)
         let reviewCurrent = isReviewCurrent
         pendingPenObservation = penObservation(for: draft, reviewCurrent: reviewCurrent)
         confirmationDraft = draft
@@ -1926,15 +1978,22 @@ struct PenDoseScenarioForecast {
                 penObservationLog.observeCommittedPenDose(capture, committedAt: Date())
             }
             var foodWarning: String?
-            if let scan = scannedFood, draft.favoriteID == scan.reviewed.id,
-               receipt.confirmedMealUUID == draft.operation.mealUUID {
-                do {
-                    try PenFavoriteMealStore(defaults: mealShortcutDefaults).rememberFood(
-                        scan.reviewed, original: scan.original, loggedGrams: draft.carbohydrateGrams,
-                        loggedKind: draft.mealKind)
-                } catch {
-                    foodWarning = "Måltidet er registreret, men portionen kunne ikke gemmes i Min mad."
+            let favoriteStore = PenFavoriteMealStore(defaults: mealShortcutDefaults)
+            do {
+                if let scan = scannedFood, draft.favoriteID == scan.reviewed.id,
+                   receipt.confirmedMealUUID == draft.operation.mealUUID {
+                    try favoriteStore.rememberFood(scan.reviewed, original: scan.original,
+                        loggedGrams: draft.carbohydrateGrams, loggedKind: draft.mealKind,
+                        splitPreference: draft.favoriteSplitPreference)
+                } else if let preference = draft.favoriteSplitPreference, let selectedFavorite,
+                          draft.favoriteID == selectedFavorite.id, selectedFavorite.kind == .slow,
+                          try favoriteStore.meals().first(where: { $0.id == selectedFavorite.id }) == selectedFavorite {
+                    var updated = selectedFavorite
+                    updated.splitPreference = preference
+                    try favoriteStore.save(updated)
                 }
+            } catch {
+                foodWarning = "Måltidet er registreret, men favoritten kunne ikke opdateres i Min mad."
             }
             scannedFood = nil
             pendingPenObservation = nil
@@ -1946,6 +2005,8 @@ struct PenDoseScenarioForecast {
             hasManualInsulinEntry = false
             setAutomaticInsulin("")
             selectedFavorite = nil
+            splitRequested = false
+            favoriteSplitWasEdited = false
             carbohydratesText = ""
             postSaveReminderWarning = [receipt.reminderWarning, cartridgeSaveWarning].compactMap { $0 }.joined(separator: "\n")
             if postSaveReminderWarning?.isEmpty == true { postSaveReminderWarning = nil }
@@ -2054,7 +2115,7 @@ struct PenDoseScenarioForecast {
     }
     private var draftSignature: String {
         let profile = profileProvider()
-        let pizza = PizzaSplitSettings.load()
+        let pizza = effectivePizzaSettings
         let forecastInputSignature = GlucoseForecastDataAdapter.presentationInputSignature(
             horizonMinutes: 120)
         return [carbohydratesText, mealKind.rawValue, String(isPlannedMeal),

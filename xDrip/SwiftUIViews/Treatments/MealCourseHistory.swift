@@ -25,6 +25,35 @@ struct MealCourseHistory: Sendable {
     }
     var favoriteSummary: FavoriteSummary? = nil
 
+    enum ComparisonPeriod: Hashable, Sendable {
+        case all
+        case since(Date)
+
+        func includes(_ meal: Date) -> Bool {
+            if case .since(let date) = self { return meal >= date }
+            return true
+        }
+    }
+
+    struct TimingSummary: Sendable {
+        let period: ComparisonPeriod
+        var pairedMinutes = [Double]()
+        var forecastOnly = 0
+        var sensorOnly = 0
+        var neither = 0
+        var laterTreatment = 0
+        var missing = 0
+
+        var reviewed: Int { pairedMinutes.count + forecastOnly + sensorOnly + neither + laterTreatment + missing }
+        var medianMinutesEarly: Int? {
+            guard !pairedMinutes.isEmpty else { return nil }
+            let sorted = pairedMinutes.sorted()
+            return Int(((sorted[(sorted.count - 1) / 2] + sorted[sorted.count / 2]) / 2).rounded())
+        }
+    }
+
+    var timingSummary: TimingSummary?
+
     var hasGlucoseGaps: Bool {
         guard glucoseSegments.count == 1, let first = glucoseSegments.first?.first,
               let last = glucoseSegments.first?.last else { return true }
@@ -35,6 +64,7 @@ struct MealCourseHistory: Sendable {
     /// The store and the log stay independent. A missing prediction cannot hide the meal.
     @MainActor static func load(mealUUID: String, coreDataManager: CoreDataManager,
                                 favoriteID: UUID? = nil, previousMealIDs: [String] = [],
+                                comparisonPeriod: ComparisonPeriod? = nil,
                                 store: MealPlanMetadataStore? = nil, now: Date = .now,
                                 log: GlucoseForecastLog = .shared,
                                 defaults: UserDefaults = .standard) async throws -> Self? {
@@ -64,7 +94,8 @@ struct MealCourseHistory: Sendable {
         let insulinEnabled = importer.isEnabled(.insulin)
         let carbsEnabled = importer.isEnabled(.carbohydrates)
 
-        let read: CourseRead? = try await context.perform {
+        let period = favoriteID == nil ? nil : comparisonPeriod
+        let result: (CourseRead, [(String, CourseRead)])? = try await context.perform {
             if coordinator.persistentStores.allSatisfy({ $0.type == NSSQLiteStoreType }) {
                 try context.setQueryGenerationFrom(.current)
             }
@@ -128,33 +159,43 @@ struct MealCourseHistory: Sendable {
                     events: events, segments: segments)
             }
             guard var current = try course(mealUUID, metadata) else { return nil }
-            if !previous.isEmpty, let reference = current.observation {
-                var peaks = [reference.peakMinutes]
+            let reference = current.observation
+            var peaks = reference.map { [$0.peakMinutes] } ?? []
+            var priorCourses = [(String, CourseRead)]()
+            if reference != nil || period != nil {
                 for plan in previous {
                     try Task.checkCancellation()
                     guard let old = try? course(plan.mealUUID, plan), old.mealDate < current.mealDate,
-                          old.grams == current.grams, old.mealKind == current.mealKind, old.duration == current.duration,
-                          let observed = old.observation, observed.isComparable(to: reference) else { continue }
-                    peaks.append(observed.peakMinutes)
-                }
-                if peaks.count >= 2 {
-                    peaks.sort()
-                    let median = (peaks[(peaks.count - 1) / 2] + peaks[peaks.count / 2]) / 2
-                    current.summary = FavoriteSummary(count: peaks.count, medianPeakMinutes: Int(median.rounded()))
+                          old.grams == current.grams, old.mealKind == current.mealKind, old.duration == current.duration
+                    else { continue }
+                    if let reference, let observed = old.observation, observed.isComparable(to: reference) {
+                        peaks.append(observed.peakMinutes)
+                    }
+                    if period?.includes(old.mealDate) == true {
+                        priorCourses.append((plan.mealUUID, old))
+                    }
                 }
             }
-            return current
+            if peaks.count >= 2 {
+                peaks.sort()
+                let median = (peaks[(peaks.count - 1) / 2] + peaks[peaks.count / 2]) / 2
+                current.summary = FavoriteSummary(count: peaks.count, medianPeakMinutes: Int(median.rounded()))
+            }
+            return (current, priorCourses)
         }
-        guard let read else { return nil }
+        guard let (read, priorCourses) = result else { return nil }
         try Task.checkCancellation()
-        // The first valid CGM after logging can arrive several minutes after the meal.
-        let latest = min(read.end, read.mealDate.addingTimeInterval(GlucoseForecastEngine.maximumGlucoseAge))
-        let legacyAnchors = read.legacyDate == nil ? [] : read.segments.flatMap { segment in
-            segment.filter { $0.date >= read.mealDate && $0.date <= latest }.map(\.date)
-        }
-        let snapshot = await log.mealCourseSnapshot(uuid: mealUUID, from: read.mealDate, through: latest,
-                                                   legacyAnchors: legacyAnchors) {
-            read.matches($0, mealUUID: mealUUID, latest: latest)
+        let snapshot = await read.savedForecast(mealUUID: mealUUID, log: log)
+        var timingSummary: TimingSummary?
+        if let period {
+            var summary = TimingSummary(period: period)
+            if period.includes(read.mealDate) { read.compare(snapshot, through: now, into: &summary) }
+            for (id, prior) in priorCourses {
+                try Task.checkCancellation()
+                let saved = await prior.savedForecast(mealUUID: id, log: log)
+                prior.compare(saved, through: now, into: &summary)
+            }
+            timingSummary = summary
         }
         try Task.checkCancellation()
         var end = read.end
@@ -171,7 +212,8 @@ struct MealCourseHistory: Sendable {
         }.filter { !$0.isEmpty }
         return Self(mealDate: read.mealDate, startDate: read.start, endDate: end,
                     events: read.events.filter { $0.date <= end }, glucoseSegments: segments,
-                    forecast: forecast, showsElapsedTime: favoriteID != nil, favoriteSummary: read.summary)
+                    forecast: forecast, showsElapsedTime: favoriteID != nil, favoriteSummary: read.summary,
+                    timingSummary: timingSummary)
     }
 
     /// Legacy snapshots lack treatment IDs. Only the original, unedited, simultaneous
@@ -241,6 +283,59 @@ struct MealCourseHistory: Sendable {
                 peakMinutes: peak.date.timeIntervalSince(mealDate) / 60)
         }
 
+        func savedForecast(mealUUID: String, log: GlucoseForecastLog) async -> GlucoseForecastLogSnapshot? {
+            // The first valid CGM after logging can arrive several minutes after eating.
+            let latest = min(end, mealDate.addingTimeInterval(GlucoseForecastEngine.maximumGlucoseAge))
+            let legacyAnchors = legacyDate == nil ? [] : segments.flatMap { segment in
+                segment.filter { $0.date >= mealDate && $0.date <= latest }.map(\.date)
+            }
+            return await log.mealCourseSnapshot(uuid: mealUUID, from: mealDate, through: latest,
+                                                legacyAnchors: legacyAnchors) {
+                matches($0, mealUUID: mealUUID, latest: latest)
+            }
+        }
+
+        func compare(_ snapshot: GlucoseForecastLogSnapshot?, through now: Date, into summary: inout TimingSummary) {
+            guard let snapshot, let anchor = snapshot.referenceDate, let baseline = snapshot.referenceGlucoseMgdl,
+                  expectsBolus == (linked != nil) else {
+                summary.missing += 1
+                return
+            }
+            let end = anchor.addingTimeInterval(Double(snapshot.horizonMinutes) * 60)
+            if events.contains(where: {
+                $0.kind != .meal && $0.date <= end && ($0.id != linked?.id || $0.date.timeIntervalSince(anchor) > 0.001)
+            }) {
+                summary.laterTreatment += 1
+                return
+            }
+            // Both curves must cover the original window on the same uninterrupted sensor.
+            guard now >= end, let line = segments.first(where: { segment in
+                segment.contains { abs($0.date.timeIntervalSince(anchor)) < 0.001 && $0.sensorID == snapshot.sensorIdentity } &&
+                    (segment.last?.date.timeIntervalSince(end) ?? -.infinity) >= -0.001
+            }) else {
+                summary.missing += 1
+                return
+            }
+            let target = baseline + PenBolusCalculator.mgdlPerMmol
+            let observed = line.filter { $0.date.timeIntervalSince(anchor) >= -0.001 }
+                .map { Point(date: $0.date, glucoseMgdl: $0.glucoseMgdl) }
+            let predicted = snapshot.points.map {
+                Point(date: anchor.addingTimeInterval(Double($0.offsetMinutes) * 60), glucoseMgdl: $0.glucoseMgdl)
+            }
+            let actual = MealCourseHistory.firstRise(in: observed, to: target, through: end)
+            let forecast = MealCourseHistory.firstRise(in: predicted, to: target, through: end)
+            if [actual, forecast].compactMap({ $0 }).contains(where: { $0 <= snapshot.computedAt }) {
+                summary.missing += 1
+                return
+            }
+            switch (actual, forecast) {
+            case let (a?, f?): summary.pairedMinutes.append(a.timeIntervalSince(f) / 60)
+            case (nil, .some): summary.forecastOnly += 1
+            case (.some, nil): summary.sensorOnly += 1
+            case (nil, nil): summary.neither += 1
+            }
+        }
+
         func matches(_ s: GlucoseForecastLogSnapshot, mealUUID: String, latest: Date) -> Bool {
             // JSONL uses millisecond UTC timestamps. Only a genuinely contemporaneous,
             // recorded engine curve can qualify, including on an edited/backdated meal.
@@ -286,6 +381,19 @@ struct MealCourseHistory: Sendable {
             }
             return true
         }
+    }
+
+    /// Linear crossing time between two adjacent points of an already continuous series.
+    private static func firstRise(in points: [Point], to target: Double, through end: Date) -> Date? {
+        for (previous, next) in zip(points, points.dropFirst()) {
+            guard previous.date < end else { break }
+            if previous.glucoseMgdl < target, next.glucoseMgdl >= target {
+                let fraction = (target - previous.glucoseMgdl) / (next.glucoseMgdl - previous.glucoseMgdl)
+                let crossing = previous.date.addingTimeInterval(next.date.timeIntervalSince(previous.date) * fraction)
+                return crossing <= end ? crossing : nil
+            }
+        }
+        return nil
     }
 
     /// A conflicting duplicate, an unusable reading, a new sensor or a CGM gap

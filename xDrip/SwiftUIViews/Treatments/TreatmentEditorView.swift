@@ -595,7 +595,7 @@ struct PenDoseCalculatorScreen: View {
             }
             .sheet(isPresented: $showsFavoriteMeals) {
                 PenFavoriteMealPicker(draftGrams: viewModel.carbohydratesText, draftKind: viewModel.mealKind,
-                                      select: viewModel.useFavoriteMeal, selectFood: viewModel.useScannedFood,
+                                      draftSplit: viewModel.splitRequested, select: viewModel.useFavoriteMeal, selectFood: viewModel.useScannedFood,
                                       favoritesDidChange: viewModel.favoritesDidChange)
             }
             .sheet(item: $information) { snapshot in
@@ -810,6 +810,11 @@ struct PenDoseCalculatorScreen: View {
                 chip("🍭 Hurtig", selected: viewModel.mealKind == .fast) { viewModel.mealKind = .fast }
                 chip("🌮 Normal", selected: viewModel.mealKind == .normal) { viewModel.mealKind = .normal }
                 chip("🍕 Langsom", selected: viewModel.mealKind == .slow) { viewModel.mealKind = .slow }
+            }
+            if viewModel.showsSplitChoice {
+                Toggle("Delt forslag og påmindelse", isOn: Binding(
+                    get: { viewModel.splitRequested }, set: viewModel.chooseMealSplit))
+                    .accessibilityIdentifier("calculator.mealSplit")
             }
             Text("Optagelsestid · \(Int(viewModel.mealKind.durationMinutes)) min")
                 .font(.footnote).foregroundStyle(.secondary)

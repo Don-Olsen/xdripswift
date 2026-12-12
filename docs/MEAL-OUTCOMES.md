@@ -17,6 +17,33 @@ tidligere doser, aktivitet, manglende registreringer og andre forhold kan
 påvirke det. En top i slutningen af perioden kan være efterfulgt af en
 yderligere stigning.
 
+## Langsom mad og pizzapåmindelse
+
+På iPhone vælger man først måltidets optagelse. For et nyt langsomt måltid
+kan man dernæst vælge **Delt forslag og påmindelse**, når pizzafunktionen
+er tilladt i indstillingerne. Uden deling kan man registrere mad alene,
+indtaste sin dosis eller selv overføre det aktuelle forslag. Ved en
+pizzapåmindelse åbner beregneren med et nyt beregningsgrundlag.
+
+En gemt langsom favorit husker valget. Ældre langsomme favoritter uden et
+gemt valg følger den hidtidige pizzaindstilling. En ændring i kladden huskes
+ved registrering. Man kan også ændre valget i favorittens redigering.
+
+## Prognosens timing
+
+Under en favorits historik kan man folde **Prognosens timing** ud og vælge
+et fælles lokalt starttidspunkt for sammenligningen. Hvert måltid sammenlignes
+med sin egen gemte grundprognose. Appen ser efter den første stigning på
+1 mmol/L (18 mg/dL) fra prognosens start i både prognosen og de efterfølgende
+sensormålinger. Forskellen vises i minutter for stigninger inden for den
+oprindelige prognoses 60 eller 120 minutter.
+
+Visningen bruger op til ti seneste registreringer med favoritens ID og
+sammenligner portioner med samme gram, madtype og optagelsestid. Senere mad
+eller insulin, manglende prognoser og ufuldstændig sensordækning fremgår af
+optællingen. Et behandlingsskift kan bruges til at afgrænse perioden. Andre
+forhold kan samtidig påvirke forløbene.
+
 ## Hvad der opsamles
 
 Før lagring fastholder iPhone-beregneren beregningsgrundlaget i hukommelsen.

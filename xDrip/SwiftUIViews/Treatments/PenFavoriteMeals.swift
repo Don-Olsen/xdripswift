@@ -6,6 +6,10 @@ struct PenFavoriteMeal: Identifiable, Codable, Hashable {
     var grams: Double
     var kind: TreatmentMealKind
     var food: FoodPortion? = nil
+    // Older slow favorites used the global pizza setting; keep that choice on upgrade.
+    var splitPreference: Bool? = nil
+
+    var prefersMealSplit: Bool { kind == .slow && (splitPreference ?? true) }
 
     var gramsInput: String {
         let formatted = PenDoseDisplayFormatter.profileInput(grams)
@@ -62,6 +66,7 @@ private extension TreatmentMealKind {
 struct PenFavoriteMealPicker: View {
     let draftGrams: String
     let draftKind: TreatmentMealKind
+    let draftSplit: Bool
     let select: (PenFavoriteMeal) -> Bool
     let selectFood: (PenFavoriteMeal, PenFavoriteMeal?) -> Bool
     let favoritesDidChange: ([PenFavoriteMeal]) -> Void
@@ -104,7 +109,7 @@ struct PenFavoriteMealPicker: View {
                     }
                 }
                 Button {
-                    editorPath.append(PenFavoriteMeal(name: "", grams: 0, kind: draftKind))
+                    editorPath.append(PenFavoriteMeal(name: "", grams: 0, kind: draftKind, splitPreference: draftSplit))
                 } label: {
                     Label("Tilføj favorit", systemImage: "plus")
                 }
@@ -185,8 +190,15 @@ private struct PenFavoriteMealEditor: View {
                     .keyboardType(.decimalPad).accessibilityLabel("Kulhydrater, gram")
                 Text("g").foregroundStyle(.secondary)
             }
-            Picker("Madtype", selection: $meal.kind) {
+            Picker("Madtype", selection: Binding(get: { meal.kind }, set: { newKind in
+                if meal.kind != newKind { meal.splitPreference = false }
+                meal.kind = newKind
+            })) {
                 ForEach(TreatmentMealKind.allCases, id: \.self) { Text($0.favoriteLabel).tag($0) }
+            }
+            if meal.kind == .slow && PizzaSplitSettings.load().isEnabled {
+                Toggle("Delt forslag og påmindelse", isOn: Binding(
+                    get: { meal.prefersMealSplit }, set: { meal.splitPreference = $0 }))
             }
             if existing { Button("Slet favorit", role: .destructive, action: delete) }
         }

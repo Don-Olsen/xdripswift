@@ -381,6 +381,8 @@ enum WatchManualTreatmentStore {
             snapshotProvider: snapshotProvider)
         calculator.carbohydratesText = String(request.carbohydrateGrams)
         calculator.mealKind = mealKind
+        // The current Watch request uses its existing slow-meal pizza workflow.
+        if mealKind == .slow { calculator.chooseMealSplit(true) }
         await calculator.calculate()
         let after = signature()
         guard before == after,
