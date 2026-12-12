@@ -4,3 +4,10 @@
 "batteryLevel" = "Battery Level";
 "noBluetoothPeripheralsConfigured" = "Ingen Bluetooth-enheder konfigureret";
 "noMultipleActiveCGMsAllowed" = "You already have one CGM transmitter connected.\n\nVerify your other CGM transmitters and click 'Stop Scanning', 'Disconnect' or just delete them if needed.";
+
+"devices.summary.noReceiver" = "Ingen aktiv modtager";
+"devices.summary.toWatch" = "Overdrager til Apple Watch";
+"devices.summary.toPhone" = "Overdrager til iPhone";
+"devices.summary.unconfirmed" = "Modtager ubekræftet";
+"devices.summary.receiver" = "Sensormodtager";
+"devices.summary.last" = "Seneste måling på iPhone";

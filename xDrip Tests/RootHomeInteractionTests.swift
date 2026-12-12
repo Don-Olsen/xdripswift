@@ -2375,6 +2375,37 @@ final class RootHomeInteractionTests: XCTestCase {
         }
     }
 
+    func testHomeAlarmPauseShowsOnlyActualPausedKindsAndRevealsTheirLaterExpiry() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let low = RootHomeAlarmPause(scope: .individual(.low), until: start.addingTimeInterval(1200))
+        let high = RootHomeAlarmPause(scope: .individual(.high), until: start.addingTimeInterval(300))
+        let all = RootHomeAlarmPause(scope: .all, until: start.addingTimeInterval(60))
+        let group = RootHomeAlarmPause(scope: .selective, until: start.addingTimeInterval(600))
+        let pauses = [all, low, high, group]
+        XCTAssertEqual(RootHomeAlarmPause.visible(pauses, at: start), [all])
+        XCTAssertEqual(RootHomeAlarmPause.visible(pauses, at: all.until), [low, group])
+        XCTAssertEqual(RootHomeAlarmPause.visible(pauses, at: group.until), [low])
+        XCTAssertEqual(RootHomeAlarmPause.visible(pauses, at: low.until), [])
+        let longerHigh = RootHomeAlarmPause(scope: .individual(.high), until: low.until)
+        XCTAssertEqual(RootHomeAlarmPause.visible([longerHigh, group], at: start), [longerHigh, group])
+    }
+
+    @MainActor
+    func testHomeFoodPhotoAndCalculatorKeepDistinctTouchTargetsAtLargeTextSizes() {
+        let actions = RootHomeEntryActions(openCalculator: {}, openFoodCamera: {}, longPressFeedback: {})
+        for textSize in [DynamicTypeSize.large, .accessibility3] {
+            let host = UIHostingController(rootView: actions.frame(width: 320)
+                .environment(\.dynamicTypeSize, textSize))
+            let size = host.sizeThatFits(in: CGSize(width: 320, height: 800))
+            XCTAssertEqual(size.width, 320, accuracy: 1)
+            if textSize.isAccessibilitySize {
+                XCTAssertGreaterThanOrEqual(size.height, 88)
+            } else {
+                XCTAssertEqual(size.height, 44, accuracy: 1)
+            }
+        }
+    }
+
     @MainActor
     func testHomeCalculatorTapAndHoldSelectDistinctActionsWithoutActingOnCancellation() {
         var events = [String]()

@@ -4,6 +4,12 @@ import Foundation
 enum Texts_TreatmentsView {
 	static private let filename = "Treatments"
 
+    static let yesterday = NSLocalizedString("treatments_yesterday", tableName: filename, bundle: .main, value: "Yesterday", comment: "History day shortcut")
+    static let linkedMeal = NSLocalizedString("treatments_linkedMeal", tableName: filename, bundle: .main, value: "Same meal", comment: "Linked meal and bolus at the same time")
+    static let smallBolus = NSLocalizedString("treatments_smallBolus", tableName: filename, bundle: .main, value: "Small bolus", comment: "History filter")
+    static let recordsCount = NSLocalizedString("treatments_recordsCount", tableName: filename, bundle: .main, value: "%ld entries", comment: "Number of visible treatments")
+
+
 	static let treatmentsTitle:String = {
 		return NSLocalizedString("treatments_title", tableName: filename, bundle: Bundle.main, value: "Treatments", comment: "Title of treatments view.")
 	}()

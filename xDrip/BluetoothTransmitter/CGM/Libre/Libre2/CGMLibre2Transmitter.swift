@@ -59,6 +59,13 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     /// Non-nil only while this exact sensor is deliberately owned by Apple Watch.
     private var watchOwnershipSessionID: UUID?
 
+    /// Read-only presentation of the collector assigned to this transmitter.
+    var displayedCollectorOwnership: LibreWatchOwnership {
+        guard watchOwnershipSessionID != nil else { return .iphone }
+        let owner = LibreWatchSessionStore.loadOwnership()
+        return owner == .iphone ? .recovery : owner
+    }
+
     /// The latest session identity generated from this transmitter's NFC data.
     private var preparedWatchSessionID: UUID?
     

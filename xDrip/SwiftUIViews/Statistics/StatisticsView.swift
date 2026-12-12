@@ -113,12 +113,12 @@ struct StatisticsView: View {
                 if selectedPage == .cgmData {
                     HStack(alignment: .top, spacing: 14) {
                         StatisticsSection(title: Texts_Common.statisticsTimeInRange, detail: "TIR") {
-                            StatisticsRangeCard(buckets: analytics.rangeDistribution.timeInRangeBuckets(usesMgDl: analytics.usesMgDl))
+                            StatisticsRangeCard(usesMgDl: analytics.usesMgDl, buckets: analytics.rangeDistribution.timeInRangeBuckets(usesMgDl: analytics.usesMgDl))
                         }
                         .frame(maxWidth: .infinity)
 
                         StatisticsSection(title: Texts_Common.statisticsTimeInTightRange, detail: "TITR") {
-                            StatisticsRangeCard(buckets: analytics.tightRangeDistribution.tightRangeBuckets(usesMgDl: analytics.usesMgDl))
+                            StatisticsRangeCard(usesMgDl: analytics.usesMgDl, buckets: analytics.tightRangeDistribution.tightRangeBuckets(usesMgDl: analytics.usesMgDl))
                         }
                         .frame(maxWidth: .infinity)
                     }
@@ -168,14 +168,21 @@ struct StatisticsView: View {
         .pickerStyle(.segmented)
     }
 
-    private var periodPicker: some View {
+    @ViewBuilder private var periodPicker: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            periodControl.pickerStyle(.menu)
+        } else {
+            periodControl.pickerStyle(.segmented)
+        }
+    }
+
+    private var periodControl: some View {
         Picker(Texts_Common.statisticsPeriod, selection: $viewModel.selectedPeriod) {
             ForEach(viewModel.selectablePeriods.isEmpty ? [viewModel.selectedPeriod] : viewModel.selectablePeriods) { period in
                 Text(period.title)
                     .tag(period)
             }
         }
-        .pickerStyle(.segmented)
     }
 
     private var periodHeader: some View {
@@ -285,10 +292,10 @@ private struct StatisticsCGMDataPage: View {
 
     var body: some View {
         StatisticsSection(title: Texts_Common.statisticsTimeInRange, detail: "TIR") {
-            StatisticsRangeCard(buckets: analytics.rangeDistribution.timeInRangeBuckets(usesMgDl: analytics.usesMgDl))
+            StatisticsRangeCard(usesMgDl: analytics.usesMgDl, buckets: analytics.rangeDistribution.timeInRangeBuckets(usesMgDl: analytics.usesMgDl))
         }
         StatisticsSection(title: Texts_Common.statisticsTimeInTightRange, detail: "TITR") {
-            StatisticsRangeCard(buckets: analytics.tightRangeDistribution.tightRangeBuckets(usesMgDl: analytics.usesMgDl))
+            StatisticsRangeCard(usesMgDl: analytics.usesMgDl, buckets: analytics.tightRangeDistribution.tightRangeBuckets(usesMgDl: analytics.usesMgDl))
         }
         StatisticsSummaryView(analytics: analytics)
     }
@@ -306,13 +313,14 @@ private struct StatisticsCGMStatisticsPage: View {
 }
 
 private struct StatisticsSummaryView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage("useIFCCA1C") private var usesIFCC = false
     let analytics: GlucoseReportAnalytics
     var columnCount = 2
 
     private let tileSpacing: CGFloat = 10
     private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: tileSpacing), count: columnCount)
+        Array(repeating: GridItem(.flexible(), spacing: tileSpacing), count: dynamicTypeSize.isAccessibilitySize ? 1 : columnCount)
     }
 
     var body: some View {
@@ -428,10 +436,25 @@ private struct StatisticsTargetGauge: View {
 }
 
 private struct StatisticsRangeCard: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let usesMgDl: Bool
     let buckets: [GlucoseReportRangeBucket]
 
     var body: some View {
         StatisticsCard {
+            if let primary = buckets.first(where: { $0.key == .inRange || $0.key == .tightRange }) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(GlucoseReportFormatting.percentage(primary.wholePercentage))
+                        .font(.largeTitle.weight(.semibold))
+                        .monospacedDigit()
+                    Text("\(primary.detail) \(usesMgDl ? "mg/dL" : "mmol/L")")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(title(for: primary))
+                .accessibilityValue(GlucoseReportFormatting.percentage(primary.wholePercentage) + ", " + primary.detail + (usesMgDl ? " mg/dL" : " mmol/L"))
+            }
             GeometryReader { geometry in
                 // Exact normalized widths already fill the complete bar. Adding inter-segment
                 // spacing would make the rendered distribution wider than 100%.
@@ -446,30 +469,23 @@ private struct StatisticsRangeCard: View {
             .frame(height: 14)
             .clipShape(RoundedRectangle(cornerRadius: 4))
 
-            HStack(alignment: .top, spacing: 6) {
-                ForEach(buckets) { bucket in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Circle()
-                                .fill(bucket.color)
-                                .frame(width: 7, height: 7)
-                            Text(title(for: bucket))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Color(.colorPrimary))
-                                .lineLimit(1)
-                            if shouldShowRangeDetail(for: bucket) {
-                                Text("(\(bucket.detail))")
-                                    .font(.caption2)
-                                    .foregroundStyle(Color(.colorSecondary))
-                                    .lineLimit(1)
-                            }
+            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                                                            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            layout {
+                ForEach(buckets.filter { $0.key != .inRange && $0.key != .tightRange }) { bucket in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Circle().fill(bucket.color).frame(width: 7, height: 7)
+                            Text(title(for: bucket)).font(.subheadline)
+                            Text(GlucoseReportFormatting.percentage(bucket.wholePercentage))
+                                .font(.subheadline.weight(.semibold)).monospacedDigit()
                         }
-                        Text(GlucoseReportFormatting.percentage(bucket.wholePercentage))
-                            .font(.callout.weight(.bold))
-                            .foregroundStyle(Color(.colorPrimary))
-                            .monospacedDigit()
+                        if shouldShowRangeDetail(for: bucket) {
+                            Text(bucket.detail).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
                 }
             }
         }

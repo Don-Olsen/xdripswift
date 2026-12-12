@@ -6,6 +6,7 @@
 //  Copyright © 2026 Johan Degraeve. All rights reserved.
 //
 
+import CoreData
 import SwiftUI
 
 // MARK: - Navigation
@@ -48,7 +49,7 @@ struct BluetoothPeripheralsNavigationView: View {
     @ViewBuilder private var navigationContent: some View {
         if UIDevice.current.userInterfaceIdiom == .pad {
             NavigationSplitView {
-                BluetoothPeripheralsView(viewModel: viewModel, router: router)
+                BluetoothPeripheralsView(viewModel: viewModel, router: router, coreDataManager: coreDataManager)
                     .navigationSplitViewColumnWidth(min: 300, ideal: 350, max: 430)
             } detail: {
                 NavigationStack(path: $router.path) {
@@ -59,7 +60,7 @@ struct BluetoothPeripheralsNavigationView: View {
             .navigationSplitViewStyle(.balanced)
         } else {
             NavigationStack(path: $router.path) {
-                BluetoothPeripheralsView(viewModel: viewModel, router: router)
+                BluetoothPeripheralsView(viewModel: viewModel, router: router, coreDataManager: coreDataManager)
                     .navigationDestination(for: BluetoothPeripheralsRoute.self, destination: destination)
             }
         }
@@ -239,8 +240,29 @@ struct BluetoothPeripheralsView: View {
     @ObservedObject var viewModel: BluetoothPeripheralsViewModel
     @ObservedObject var router: BluetoothPeripheralsRouter
 
+    let coreDataManager: CoreDataManager
+    @State private var lastReading: Date?
+
+    private func refreshLastReading() {
+        lastReading = BgReadingsAccessor(coreDataManager: coreDataManager)
+            .getLatestBgReadings(limit: 1, howOld: nil, forSensor: nil, ignoreRawData: true,
+                                 ignoreCalculatedValue: false).first?.timeStamp
+    }
+
     var body: some View {
         List {
+            Section {
+                LabeledContent(BluetoothPeripheralsViewModel.text("receiver", fallback: "Sensor receiver"),
+                               value: viewModel.receiverTitle)
+                LabeledContent(BluetoothPeripheralsViewModel.text("last", fallback: "Latest reading on iPhone")) {
+                    if let lastReading {
+                        Text(lastReading.formatted(date: .abbreviated, time: .shortened))
+                    } else {
+                        Text("—")
+                    }
+                }
+                .foregroundStyle(.secondary)
+            }
             if viewModel.sections.isEmpty {
                 Text(Texts_BluetoothPeripheralsView.noBluetoothPeripheralsConfigured)
                     .foregroundStyle(Color(.colorSecondary))
@@ -288,7 +310,17 @@ struct BluetoothPeripheralsView: View {
                 dismissButton: .default(Text(Texts_Common.Ok))
             )
         }
-        .onAppear(perform: startStatusUpdates)
+        .onAppear {
+            refreshLastReading()
+            startStatusUpdates()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSManagedObjectContextDidSave,
+                                                        object: coreDataManager.mainManagedObjectContext)) { note in
+            let changed = [NSInsertedObjectsKey, NSUpdatedObjectsKey, NSDeletedObjectsKey].contains { key in
+                (note.userInfo?[key] as? Set<NSManagedObject>)?.contains { $0 is BgReading } == true
+            }
+            if changed { refreshLastReading() }
+        }
         .onDisappear(perform: stopStatusUpdates)
     }
 

@@ -678,10 +678,30 @@ struct SettingsListView: View {
     var showsSectionHeaders = true
     var headerView: (() -> AnyView)? = nil
     var introduction: (() -> String)? = nil
+    var showsRootSearch = false
+    @State private var query = ""
+    @Environment(\.settingsNavigationActions) private var navigation
+
+    private var terms: [Substring] {
+        query.split(whereSeparator: \.isWhitespace)
+    }
 
     var body: some View {
         List {
-            if let headerView {
+            if showsRootSearch {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField(SettingsRootSearch.text("prompt", fallback: "Search settings"), text: $query)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel(SettingsRootSearch.text("clear", fallback: "Clear search"))
+                    }
+                }
+            }
+            if terms.isEmpty, let headerView {
                 Section {
                     headerView()
                 }
@@ -696,14 +716,18 @@ struct SettingsListView: View {
                     .listRowSeparator(.hidden)
             }
 
-            ForEach(listModel.sections) { section in
-                SettingsSectionView(
-                    section: section,
-                    reloadToken: listModel.reloadToken,
-                    presenter: presenter,
-                    reload: listModel.reload,
-                    showsSectionHeader: showsSectionHeaders
-                )
+            if terms.isEmpty {
+                ForEach(listModel.sections) { section in
+                    SettingsSectionView(
+                        section: section,
+                        reloadToken: listModel.reloadToken,
+                        presenter: presenter,
+                        reload: listModel.reload,
+                        showsSectionHeader: showsSectionHeaders
+                    )
+                }
+            } else {
+                searchResults
             }
         }
         .settingsListStyle(title: title, titleDisplayMode: titleDisplayMode)
@@ -717,6 +741,55 @@ struct SettingsListView: View {
             refresh: { listModel.reload(.all) }
         ))
     }
+    @ViewBuilder private var searchResults: some View {
+        let sections = listModel.sections.compactMap { model -> (Int, SettingsSection)? in
+            let section = model.section()
+            let rows = section.rows.filter {
+                $0.isVisible && SettingsRootSearch.matches($0, sectionTitle: section.title, terms: terms)
+            }
+            guard !rows.isEmpty else { return nil }
+            return (model.id, SettingsSection(title: section.title, iconSymbolName: section.iconSymbolName, rows: rows))
+        }
+        let cartridgeTitle = SettingsRootSearch.text("cartridge", fallback: "Insulin cartridge")
+        let cartridge = SettingsRootSearch.matches(SettingsRow(id: "cartridge", title: cartridgeTitle),
+                                                   sectionTitle: nil, terms: terms) && navigation != nil
+        if cartridge {
+            Button {
+                navigation?.push(cartridgeTitle) { _ in AnyView(PenCartridgeDetailView()) }
+            } label: {
+                Label(cartridgeTitle, systemImage: "syringe")
+            }
+        }
+        ForEach(sections, id: \.0) { item in
+            SettingsNativeSectionView(sectionID: item.0, section: item.1, presenter: presenter,
+                                      reload: listModel.reload, showsSectionHeader: showsSectionHeaders)
+        }
+        if sections.isEmpty && !cartridge {
+            Text(SettingsRootSearch.text("empty", fallback: "No matching settings"))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+enum SettingsRootSearch {
+    static func text(_ key: String, fallback: String) -> String {
+        NSLocalizedString("settings.search." + key, tableName: "SettingsViews", value: fallback, comment: "")
+    }
+
+    static func matches(_ row: SettingsRow, sectionTitle: String?, terms: [Substring]) -> Bool {
+        let aliases: String
+        switch row.id {
+        case "alertsAndNotifications.alerts": aliases = "lyd sound alarm snooze sensor"
+        case "dataSource.masterFollower": aliases = "sensor modtager receiver"
+        case "general.treatmentSettings": aliases = "insulin kulhydrat carbs bolus pen pizza"
+        case "glucoseDisplay.homeScreen": aliases = "graf graph prognose forecast"
+        case "cartridge": aliases = "ampul patron cartridge"
+        default: aliases = ""
+        }
+        let words = [row.title, sectionTitle ?? "", aliases].joined(separator: " ")
+        return terms.allSatisfy { words.range(of: String($0), options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+    }
+
 }
 
 struct SettingsStaticRowView: View {

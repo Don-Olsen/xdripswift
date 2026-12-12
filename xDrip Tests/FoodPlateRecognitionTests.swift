@@ -92,6 +92,27 @@ final class FoodPlateRecognitionTests: XCTestCase {
         XCTAssertEqual(partlyRecognized.last?.thumbnail, unknown.thumbnail)
     }
 
+    func testConfusableSingleFoodRequiresVisibleAgreementOrExplicitChoice() throws {
+        let primary = FoodPlateItem(name: "Appelsin", count: 1, matchedName: "Min appelsin", estimatedGrams: 135)
+        let second = FoodPlateRecognition.RegionEvidence(names: ["Mandarin, rå"], foodScore: 0.8,
+                                                          specificProduce: "Mandarin, rå", thumbnail: Data([1]))
+        let result = FoodPlateRecognition.reviewedItems(primary: [primary], regions: [second], spatialCount: 1)
+        let item = try XCTUnwrap(result.first)
+        XCTAssertTrue(item.needsIdentityChoice)
+        XCTAssertNil(item.matchedName)
+        XCTAssertEqual(item.estimatedGrams, 135)
+        XCTAssertEqual(item.alternativeNames, ["Appelsin, rå", "Mandarin, rå"])
+        XCTAssertEqual(item.thumbnail, second.thumbnail)
+        let agree = FoodPlateRecognition.RegionEvidence(names: ["Appelsin, rå"], foodScore: 0.8, specificProduce: nil)
+        XCTAssertEqual(FoodPlateRecognition.reviewedItems(primary: [primary], regions: [agree], spatialCount: 1), [primary])
+        let tied = FoodPlateRecognition.RegionEvidence(names: ["Appelsin, rå", "Mandarin, rå"],
+                                                        foodScore: 0.6, specificProduce: nil)
+        XCTAssertTrue(FoodPlateRecognition.reviewedItems(primary: [primary], regions: [tied], spatialCount: 1)[0].needsIdentityChoice)
+        let corroborated = FoodPlateRecognition.RegionEvidence(names: tied.names, foodScore: 0.8, specificProduce: "Appelsin, rå")
+        XCTAssertEqual(FoodPlateRecognition.reviewedItems(primary: [primary], regions: [corroborated], spatialCount: 1), [primary])
+        XCTAssertEqual(FoodPlateRecognition.reviewedItems(primary: [primary], regions: [second], spatialCount: 2), [primary])
+    }
+
     func testExtraFoodRequiresTwoDistinctSupportedFoodsAndClearsWholePlateWeight() {
         let bread = FoodPlateItem(name: "rugbrød med kerner", count: 1, isolatedOnFlatSurface: true, estimatedGrams: 75)
         let typedBread = FoodPlateRecognition.RegionEvidence(names: ["Mørkt rugbrød"], foodScore: 0.1, specificProduce: nil)

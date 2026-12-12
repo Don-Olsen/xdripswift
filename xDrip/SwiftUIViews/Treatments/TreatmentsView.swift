@@ -272,7 +272,7 @@ struct TreatmentsListView: View {
                 if showScrollToTopButton {
                     Button {
                         withAnimation {
-                            if let firstTreatment = viewModel.filteredTreatments.first {
+                            if !dynamicTypeSize.isAccessibilitySize, let firstTreatment = viewModel.filteredTreatments.first {
                                 scrollProxy.scrollTo(firstTreatment.objectID, anchor: .top)
                             } else {
                                 scrollProxy.scrollTo(topScrollAnchorID, anchor: .top)
@@ -339,17 +339,28 @@ struct TreatmentsListView: View {
 
     private var phoneContent: some View {
         VStack(spacing: 8) {
-            controlsCard
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-
-            quickCarbohydrateButton
-                .padding(.horizontal, 16)
-
-            penCalculatorButton
-                .padding(.horizontal, 16)
-
+            if !dynamicTypeSize.isAccessibilitySize {
+                historyHeader
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+            }
             treatmentList(horizontalPadding: 16)
+        }
+    }
+
+    private var historyHeader: some View {
+        VStack(spacing: 6) {
+            controlsCard
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    quickCarbohydrateButton.fixedSize(horizontal: true, vertical: false)
+                    penCalculatorButton.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(spacing: 6) {
+                    quickCarbohydrateButton
+                    penCalculatorButton
+                }
+            }
         }
     }
 
@@ -367,7 +378,7 @@ struct TreatmentsListView: View {
                     )
                     .font(.headline)
 
-                    Text("\(viewModel.filteredTreatments.count) \(Texts_TreatmentsView.treatmentsTitle.lowercased())")
+                    Text(String(format: Texts_TreatmentsView.recordsCount, viewModel.filteredTreatments.count))
                         .font(.subheadline)
                         .foregroundStyle(Color(.colorSecondary))
                 }
@@ -394,23 +405,32 @@ struct TreatmentsListView: View {
             .onAppear { showScrollToTopButton = false }
     }
 
-    private var quickCarbohydrateButton: some View {
-        let amount = UserDefaults.standard.quickCarbohydrateGrams
-        return Button {
-            if let amount { onQuickCarbs(amount) }
-        } label: {
-            HStack {
-                Text("🍭 Hurtige kulhydrater")
-                Spacer()
-                Text(amount.map { "\(GlucoseForecastSettingsInput.displayNumber($0)) g" } ?? "Indstil antal gram")
-                    .foregroundStyle(Color(.colorSecondary))
+    @ViewBuilder private var quickCarbohydrateButton: some View {
+        if let amount = UserDefaults.standard.quickCarbohydrateGrams {
+            Button { onQuickCarbs(amount) } label: {
+                quickCarbohydrateLabel(detail: "\(GlucoseForecastSettingsInput.displayNumber(amount)) g")
             }
-            .padding(14)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            .buttonStyle(.plain)
+            .accessibilityHint("Åbner en registrering, som du kan rette før gemning")
+        } else {
+            NavigationLink {
+                TreatmentSettingsView()
+            } label: {
+                quickCarbohydrateLabel(detail: "Indstil antal gram")
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
-        .disabled(amount == nil)
-        .accessibilityHint(amount == nil ? "Vælg først antal gram under Indstillinger → Behandling og pen" : "Åbner en forudfyldt registrering, som du kan kontrollere før gemning")
+    }
+
+    private func quickCarbohydrateLabel(detail: String) -> some View {
+        HStack {
+            Text("🍭 Hurtige kulhydrater")
+            Spacer(minLength: 4)
+            Text(detail).foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(minHeight: 44)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var penCalculatorButton: some View {
@@ -429,6 +449,12 @@ struct TreatmentsListView: View {
 
     private func treatmentList(horizontalPadding: CGFloat) -> some View {
         List {
+            if dynamicTypeSize.isAccessibilitySize {
+                historyHeader
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
             if !viewModel.filteredTreatments.isEmpty {
                 ForEach(Array(viewModel.filteredTreatments.enumerated()), id: \.element.objectID) { index, treatment in
                     treatmentRow(for: treatment)
@@ -494,120 +520,82 @@ struct TreatmentsListView: View {
             Button {
                 onSelectTreatment(treatment)
             } label: {
-                TreatmentRowView(treatment: treatment)
+                TreatmentRowView(treatment: treatment, continuesMeal: viewModel.mealContinuations.contains(treatment.objectID))
             }
             .buttonStyle(.plain)
         } else {
-            TreatmentRowView(treatment: treatment)
+            TreatmentRowView(treatment: treatment, continuesMeal: viewModel.mealContinuations.contains(treatment.objectID))
         }
     }
 }
 
-/// Persistent top controls for date selection and treatment filters.
+/// Day shortcuts and the calendar share one selection. Filters remain active when switching days.
 private struct TreatmentsControlsCard: View {
     @ObservedObject var viewModel: TreatmentsViewModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        VStack(spacing: 0) {
-            DatePicker(selection: Binding(get: {
-                viewModel.selectedDate
-            }, set: { newDate in
-                viewModel.selectedDateChanged(newDate)
-            }), in: ...latestSelectableDate, displayedComponents: .date) {
-                HStack {
-                    Text(Texts_BgReadings.date)
-                    Spacer()
-                    Text(viewModel.selectedDateDayName)
-                        .foregroundStyle(Color(.colorSecondary))
-                }
+        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                                        : AnyLayout(HStackLayout(spacing: 6))
+        layout {
+            HStack(spacing: 4) {
+                dayButton(Texts_Common.today, date: viewModel.recentDay(daysAgo: 0))
+                dayButton(Texts_TreatmentsView.yesterday, date: viewModel.recentDay(daysAgo: 1))
             }
-            .id(viewModel.datePickerReset)
-            .tint(ConstantsAppColors.navigationTint)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            HStack(spacing: 4) {
+                DatePicker(Texts_BgReadings.date, selection: Binding(
+                    get: { viewModel.selectedDate }, set: viewModel.selectedDateChanged
+                ), in: ...latestSelectableDate, displayedComponents: .date)
+                .labelsHidden()
+                .accessibilityLabel(Texts_BgReadings.date)
+                .id(viewModel.datePickerReset)
+                .frame(maxWidth: .infinity, alignment: .trailing)
 
-            Divider()
-                .overlay(Color(.separator))
-                .padding(.horizontal, 16)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: TreatmentFilterLayout.spacing) {
-                    TreatmentFilterChip(
-                        systemImage: GlucoseChartTreatmentStyle.bolusSymbol,
-                        tintColor: ConstantsGlucoseChart.bolusTreatmentColor,
-                        isSelected: viewModel.showBolusTreatments
-                    ) {
-                        viewModel.toggleBolusFilter()
-                    }
-
-                    TreatmentFilterChip(
-                        systemImage: GlucoseChartTreatmentStyle.bolusSymbol,
-                        tintColor: ConstantsGlucoseChart.bolusTreatmentColor,
-                        isSelected: viewModel.showSmallBolusTreatments,
-                        isEnabled: viewModel.showBolusTreatments,
-                        symbolScale: .medium,
-                        symbolFont: .system(size: TreatmentFilterLayout.symbolSize * GlucoseChartTreatmentStyle.smallBolusScale, weight: .regular)
-                    ) {
-                        viewModel.toggleSmallBolusFilter()
-                    }
-
-                    TreatmentFilterChip(
-                        systemImage: GlucoseChartTreatmentStyle.carbsSymbol,
-                        tintColor: ConstantsGlucoseChart.carbsTreatmentColor,
-                        isSelected: viewModel.showCarbsTreatments
-                    ) {
-                        viewModel.toggleCarbsFilter()
-                    }
-
-                    TreatmentFilterChip(
-                        systemImage: GlucoseChartTreatmentStyle.bgCheckSymbol,
-                        tintColor: ConstantsGlucoseChart.bgCheckTreatmentColorInner,
-                        isSelected: viewModel.showBgCheckTreatments
-                    ) {
-                        viewModel.toggleBgCheckFilter()
-                    }
-
-                    TreatmentFilterChip(
-                        systemImage: GlucoseChartTreatmentStyle.noteSymbol,
-                        tintColor: ConstantsGlucoseChart.noteTreatmentColor,
-                        isSelected: viewModel.showNoteTreatments
-                    ) {
-                        viewModel.toggleNoteFilter()
-                    }
-
-                    TreatmentFilterChip(
-                        systemImage: TreatmentType.BasalInjection.iconSystemName,
-                        tintColor: ConstantsGlucoseChart.basalInjectionTreatmentColor,
-                        isSelected: viewModel.showBasalInjectionTreatments
-                    ) {
-                        viewModel.toggleBasalInjectionFilter()
-                    }
-                    .accessibilityLabel(Texts_TreatmentsView.basalInjection)
-
+                Menu {
+                    filter(Texts_TreatmentsView.insulin, selected: viewModel.showBolusTreatments, action: viewModel.toggleBolusFilter)
+                    filter(Texts_TreatmentsView.smallBolus, selected: viewModel.showSmallBolusTreatments, action: viewModel.toggleSmallBolusFilter)
+                        .disabled(!viewModel.showBolusTreatments)
+                    filter(Texts_TreatmentsView.carbs, selected: viewModel.showCarbsTreatments, action: viewModel.toggleCarbsFilter)
+                    filter(Texts_TreatmentsView.bgCheck, selected: viewModel.showBgCheckTreatments, action: viewModel.toggleBgCheckFilter)
+                    filter(Texts_TreatmentsView.notes, selected: viewModel.showNoteTreatments, action: viewModel.toggleNoteFilter)
+                    filter(Texts_TreatmentsView.basalInjection, selected: viewModel.showBasalInjectionTreatments, action: viewModel.toggleBasalInjectionFilter)
                     if viewModel.showBasalFilter {
-                        TreatmentFilterChip(
-                            systemImage: "chart.bar.fill",
-                            tintColor: ConstantsGlucoseChart.basalTreatmentColor,
-                            isSelected: viewModel.showBasalTreatments
-                        ) {
-                            viewModel.toggleBasalFilter()
-                        }
+                        filter(Texts_TreatmentsView.basalRate, selected: viewModel.showBasalTreatments, action: viewModel.toggleBasalFilter)
                     }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                        .font(.title3)
+                        .frame(minWidth: 44, minHeight: 44)
                 }
-                .padding(.vertical, 4)
+                .accessibilityLabel(Texts_TreatmentsView.filterTreatmentsLabel)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 12)
         }
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    /// Last selectable timestamp for the date-only picker.
-    /// This keeps tomorrow disabled without making today's selected value invalid by a few milliseconds.
+    private func dayButton(_ title: String, date: Date) -> some View {
+        let selected = viewModel.selectedDate == date
+        return Button {
+            if !selected { viewModel.selectedDateChanged(date) }
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(selected ? .bold : .regular))
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(selected ? Color.accentColor.opacity(0.18) : Color.clear, in: Capsule())
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func filter(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Toggle(title, isOn: Binding(get: { selected }, set: { _ in action() }))
+    }
+
     private var latestSelectableDate: Date {
         Calendar.current.date(byAdding: DateComponents(day: 1, second: -1), to: Date().toMidnight()) ?? Date()
     }
@@ -616,44 +604,49 @@ private struct TreatmentsControlsCard: View {
 /// One treatment row using the same symbols and units as the glucose chart.
 private struct TreatmentRowView: View {
     let treatment: TreatmentSnapshot
+    let continuesMeal: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 12) {
-            // Keep equal gaps around the symbol without hidden padding from a fixed time width.
-            HStack(spacing: 8) {
-                Text(treatment.timeString)
-                    .font(.body)
-                    .foregroundStyle(treatment.primaryTextColor)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                treatment.treatmentType.iconView(size: treatment.iconSize)
-                    .opacity(treatment.date > Date() ? 0.5 : 1)
-                    .frame(width: 16)
-
-                treatmentTitleView
-                    .lineLimit(treatment.treatmentType == .Note ? 2 : 1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .layoutPriority(1)
-
-            if let valueText = treatment.valueText, let unitText = treatment.unitText {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(valueText)
-                        .foregroundStyle(Color(.colorSecondary))
-
-                    Text(unitText)
-                        .foregroundStyle(Color(.colorTertiary))
+        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                                        : AnyLayout(HStackLayout(spacing: 8))
+        HStack(spacing: 8) {
+            layout {
+                HStack(spacing: 8) {
+                    if continuesMeal {
+                        Image(systemName: "link")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(Texts_TreatmentsView.linkedMeal + ", " + treatment.timeString)
+                            .padding(.horizontal, 8)
+                    } else {
+                        Text(treatment.timeString)
+                            .foregroundStyle(treatment.primaryTextColor)
+                    }
+                    treatment.treatmentType.iconView(size: treatment.iconSize)
+                        .opacity(treatment.date > Date() ? 0.5 : 1)
+                        .frame(width: 16)
                 }
-                .fixedSize(horizontal: true, vertical: false)
-            }
+                .font(.subheadline.monospacedDigit())
+                treatmentTitleView
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
+                if let value = treatment.valueText, let unit = treatment.unitText {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(value).fontWeight(.semibold).monospacedDigit()
+                        Text(unit).foregroundStyle(.secondary)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
             if treatment.isEditable {
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Color(.colorTertiary))
             }
         }
+        .frame(minHeight: 44)
+        .accessibilityElement(children: .combine)
     }
 
     private var treatmentTitleView: Text {
@@ -668,101 +661,5 @@ private struct TreatmentRowView: View {
         }
 
         return title
-    }
-}
-
-/// Filter sizing for the horizontally scrolling treatment controls.
-private enum TreatmentFilterLayout {
-    static let diameter: CGFloat = 36
-    static let symbolSize: CGFloat = 16
-    static let spacing: CGFloat = 6
-    static let tapWidth: CGFloat = 40
-}
-
-/// Compact circular button used to enable or disable one treatment category.
-private struct TreatmentFilterChip: View {
-    let systemImage: String
-    let tintColor: Color
-    let isSelected: Bool
-    let isEnabled: Bool
-    let symbolScale: Image.Scale
-    let symbolFont: Font?
-    let action: () -> Void
-
-    init(
-        systemImage: String,
-        tintColor: Color,
-        isSelected: Bool,
-        isEnabled: Bool = true,
-        symbolScale: Image.Scale = .medium,
-        symbolFont: Font? = nil,
-        action: @escaping () -> Void
-    ) {
-        self.systemImage = systemImage
-        self.tintColor = tintColor
-        self.isSelected = isSelected
-        self.isEnabled = isEnabled
-        self.symbolScale = symbolScale
-        self.symbolFont = symbolFont
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: displayAsSelected ? systemImage : systemImage.replacingOccurrences(of: ".fill", with: ""))
-                    .font(symbolFont ?? .system(size: TreatmentFilterLayout.symbolSize))
-                    .imageScale(symbolScale)
-                    .frame(width: TreatmentFilterLayout.diameter, height: TreatmentFilterLayout.diameter)
-                    .background(chipBackgroundColor)
-                    .foregroundStyle(chipForegroundColor)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(chipBorderColor.opacity(isEnabled || isSelected ? 1.0 : 0.6), lineWidth: 1)
-                    )
-
-                if displayAsSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.black, .green)
-                        .offset(x: 2, y: 2)
-                }
-            }
-            // Keep extra tappable space around each circle.
-            .frame(width: TreatmentFilterLayout.tapWidth, height: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!isEnabled)
-    }
-
-    private var displayAsSelected: Bool {
-        isEnabled && isSelected
-    }
-
-    private var chipBackgroundColor: Color {
-        if displayAsSelected {
-            return tintColor.opacity(0.22)
-        }
-
-        return Color(white: 0.14)
-    }
-
-    private var chipForegroundColor: Color {
-        if displayAsSelected {
-            return tintColor
-        }
-
-        return Color(.colorSecondary)
-    }
-
-    private var chipBorderColor: Color {
-        if displayAsSelected {
-            return tintColor
-        }
-
-        return Color(.colorSecondary)
     }
 }

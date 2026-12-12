@@ -186,3 +186,15 @@
 
 "home_insulinUnit" = "E";
 "home_insulinRateUnit" = "E/t";
+
+/* Home controls and current alarm status */
+"homeCalculator" = "Beregner";
+"homeFoodPhoto" = "Madfoto";
+"homeAlerts" = "Alarmer";
+"homeReadings" = "Målinger";
+"homeDisplay" = "Visning";
+"homeAdjust" = "Justér";
+"homeLock" = "Lås";
+"homeAllPaused" = "Alle alarmer på pause til %@";
+"homeSilentUntil" = "Lydløs til %@";
+"homeIndividualPaused" = "%@ på pause til %@";

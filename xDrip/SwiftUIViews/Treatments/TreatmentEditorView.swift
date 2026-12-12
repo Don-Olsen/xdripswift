@@ -775,7 +775,7 @@ struct PenDoseCalculatorScreen: View {
                 Label("Forebyggende kulhydrathjælp", systemImage: "fork.knife.circle")
                     .font(.headline).foregroundStyle(.orange)
                 if let minimum = advice.forecastMinimumMgdl, let date = advice.forecastMinimumDate {
-                    Text("Estimeret laveste værdi: \(PenDoseDisplayFormatter.glucose(minimum, mgdl: viewModel.glucoseUnitIsMgdl)) \(viewModel.glucoseUnitIsMgdl ? "mg/dL" : "mmol/L") kl. \(date.formatted(date: .omitted, time: .shortened))")
+                    Text("Estimeret laveste værdi: \(PenDoseDisplayFormatter.glucose(minimum, mgdl: viewModel.glucoseUnitIsMgdl)) kl. \(date.formatted(date: .omitted, time: .shortened))")
                         .font(.subheadline)
                 }
                 Text(CarbohydrateAdvicePresentation.message(advice))
@@ -803,7 +803,7 @@ struct PenDoseCalculatorScreen: View {
 
     private var mealCard: some View {
         card {
-            input("Kulhydrater · gram (g)", unit: "g", text: $viewModel.carbohydratesText,
+            input("Kulhydrater", unit: "g", text: $viewModel.carbohydratesText,
                   field: .carbohydrates, accessibilityTitle: "Kulhydrater")
             LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 150 : 95))],
                       spacing: 8) {
@@ -888,15 +888,10 @@ struct PenDoseCalculatorScreen: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("calculator.combinedCarbohydrates")
             }
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                TextField(viewModel.showsCombinedInsulinSuggestion ? "—" : "0,0", text: $viewModel.insulinToLogText)
-                    .keyboardType(.decimalPad).font(.largeTitle.weight(.semibold))
-                    .monospacedDigit().focused($focusedField, equals: .insulin)
-                    .accessibilityLabel("Insulin, enheder")
-                Text("E").font(.title3).foregroundStyle(.secondary)
-            }
+            quantityField(viewModel.showsCombinedInsulinSuggestion ? "—" : "0,0", unit: "E",
+                          text: $viewModel.insulinToLogText, field: .insulin, accessibilityTitle: "Insulin, enheder")
             if startsCartridgeChange && viewModel.cartridgeAllocationSummary == nil {
-                Text("Angiv hele den dosis, du tager, også delen fra den gamle ampul. Fordel derefter mellem ampullerne. Er dosis allerede logget, skal du åbne den i Treatments i stedet.")
+                Text("Angiv hele den dosis, du tager, også delen fra den gamle ampul. Fordel derefter mellem ampullerne. Er dosis allerede logget, skal du åbne registreringen i historikken.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .accessibilityIdentifier("calculator.cartridgeGuidance")
             }
@@ -937,7 +932,7 @@ struct PenDoseCalculatorScreen: View {
 
     private var insulinHeading: some View {
         Text(viewModel.showsCombinedInsulinSuggestion
-             ? "Samlet insulinforslag inkl. tidligere mad" : "Insulin · enheder (E)")
+             ? "Samlet insulinforslag inkl. tidligere mad" : "Insulin")
             .font(.headline)
     }
 
@@ -1152,15 +1147,30 @@ struct PenDoseCalculatorScreen: View {
             } else {
                 Text(title).font(.headline)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                TextField("0", text: text)
-                    .keyboardType(.decimalPad)
-                    .font(.largeTitle.weight(.semibold))
-                    .monospacedDigit()
-                    .focused($focusedField, equals: field)
-                    .accessibilityLabel("\(accessibilityTitle ?? title), \(unit)")
-                Text(unit).font(.title3).foregroundStyle(.secondary)
-            }
+            quantityField("0", unit: unit, text: text, field: field, accessibilityTitle: "\(accessibilityTitle ?? title), \(unit)")
+        }
+    }
+
+    private func quantityField(_ placeholder: String, unit: String, text: Binding<String>, field: InputField,
+                               accessibilityTitle: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            TextField(placeholder, text: text)
+                .keyboardType(.decimalPad)
+                .font(.title.weight(.semibold))
+                .monospacedDigit()
+                .focused($focusedField, equals: field)
+                .accessibilityLabel(accessibilityTitle)
+            Text(unit).font(.headline).foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(minHeight: 48)
+        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(focusedField == field ? Color.accentColor : Color.clear, lineWidth: 2)
+                .allowsHitTesting(false)
         }
     }
 

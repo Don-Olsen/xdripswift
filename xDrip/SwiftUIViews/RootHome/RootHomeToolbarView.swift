@@ -23,34 +23,24 @@ struct RootHomeToolbarView: View {
         static let verticalPadding: CGFloat = 3
     }
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var deliveryTestFailed = false
     @State private var originalGlucosePeekIsActive = false
     @State private var shouldIgnoreNextPostProcessingTap = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            toolbarButton(systemImage: state.controls.snoozeSystemImage, label: Texts_HomeView.snoozeButton, action: actions.showSnooze)
-                .contextMenu {
-                    Button("Test prognosevarsel om 15 sek.") {
-                        Task {
-                            do {
-                                try await UNUserNotificationCenter.current().add(ForecastAlertDeliveryTest.request())
-                            } catch {
-                                deliveryTestFailed = true
-                            }
-                        }
-                    }
-                    ForEach(Array(SensorHealthTestKind.allCases.enumerated()), id: \.offset) { _, testKind in
-                        Button(testKind.testMenuTitle) {
-                            actions.queueSensorHealthTest(testKind)
-                        }
-                    }
+        Group {
+            if dynamicTypeSize.isAccessibilitySize && !state.usesScreenLockNightLayout {
+                VStack(spacing: 4) {
+                    HStack(spacing: 0) { leadingButtons }
+                    HStack(spacing: 0) { trailingButtons }
                 }
-            toolbarButton(systemImage: "drop", label: "BgReadings", action: actions.showBgReadings)
-            sensorToolbarButton()
-            postProcessingToolbarButton()
-            toolbarButton(systemImage: "slider.horizontal.3", label: Texts_HomeView.showHideItemsTitle, action: actions.showHideItems)
-            screenLockToolbarButton()
+            } else {
+                HStack(spacing: 0) {
+                    leadingButtons
+                    trailingButtons
+                }
+            }
         }
         .padding(.horizontal, Layout.horizontalPadding)
         .padding(.vertical, Layout.verticalPadding)
@@ -60,13 +50,40 @@ struct RootHomeToolbarView: View {
         }
     }
 
+    @ViewBuilder private var leadingButtons: some View {
+        toolbarButton(systemImage: state.controls.snoozeSystemImage, title: RootHomeText.label("homeAlerts", "Alerts"),
+                      label: Texts_HomeView.snoozeButton, action: actions.showSnooze)
+            .contextMenu {
+                Button("Test prognosevarsel om 15 sek.") {
+                    Task {
+                        do {
+                            try await UNUserNotificationCenter.current().add(ForecastAlertDeliveryTest.request())
+                        } catch {
+                            deliveryTestFailed = true
+                        }
+                    }
+                }
+                ForEach(Array(SensorHealthTestKind.allCases.enumerated()), id: \.offset) { _, testKind in
+                    Button(testKind.testMenuTitle) {
+                        actions.queueSensorHealthTest(testKind)
+                    }
+                }
+            }
+        let readings = RootHomeText.label("homeReadings", "Readings")
+        toolbarButton(systemImage: "drop", title: readings, label: readings, action: actions.showBgReadings)
+        sensorToolbarButton()
+    }
+
+    @ViewBuilder private var trailingButtons: some View {
+        postProcessingToolbarButton()
+        toolbarButton(systemImage: "slider.horizontal.3", title: RootHomeText.label("homeDisplay", "Display"), label: Texts_HomeView.showHideItemsTitle, action: actions.showHideItems)
+        screenLockToolbarButton()
+    }
+
     private func sensorToolbarButton() -> some View {
         let isEnabled = state.controls.sensorButtonEnabled
 
-        return Image(systemName: "sensor.tag.radiowaves.forward")
-            .font(.system(size: Layout.iconSize, weight: .regular))
-            .frame(width: Layout.buttonSize, height: Layout.buttonSize)
-            .contentShape(Rectangle())
+        return toolbarLabel(systemImage: "sensor.tag.radiowaves.forward", title: Texts_HomeView.sensor)
             .gesture(
                 LongPressGesture(minimumDuration: 0.35)
                     .exclusively(before: TapGesture())
@@ -98,10 +115,7 @@ struct RootHomeToolbarView: View {
     }
 
     private func postProcessingToolbarButton() -> some View {
-        Image(systemName: state.controls.postProcessingSystemImage)
-            .font(.system(size: Layout.iconSize, weight: .regular))
-            .frame(width: Layout.buttonSize, height: Layout.buttonSize)
-            .contentShape(Rectangle())
+        toolbarLabel(systemImage: state.controls.postProcessingSystemImage, title: RootHomeText.label("homeAdjust", "Adjust"))
             .onTapGesture {
                 guard !shouldIgnoreNextPostProcessingTap else {
                     shouldIgnoreNextPostProcessingTap = false
@@ -113,7 +127,10 @@ struct RootHomeToolbarView: View {
             .simultaneousGesture(originalGlucosePeekGesture())
             .foregroundStyle(ConstantsAppColors.toolbarIcon)
             .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel(Texts_HomeView.postProcessingTitle)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { actions.showBgAdjustments() }
     }
 
     private func originalGlucosePeekGesture() -> some Gesture {
@@ -145,10 +162,7 @@ struct RootHomeToolbarView: View {
     /// A tap toggles the full Clock Mode layout. A long press enables the existing silent
     /// keep-awake lock without also firing the tap action when the gesture completes.
     private func screenLockToolbarButton() -> some View {
-        Image(systemName: state.isScreenLocked ? "lock.fill" : "lock")
-            .font(.system(size: Layout.iconSize, weight: .regular))
-            .frame(width: Layout.buttonSize, height: Layout.buttonSize)
-            .contentShape(Rectangle())
+        toolbarLabel(systemImage: state.isScreenLocked ? "lock.fill" : "lock", title: state.isScreenLocked ? Texts_HomeView.unlockButton : RootHomeText.label("homeLock", "Lock"))
             .gesture(
                 LongPressGesture(minimumDuration: 0.5)
                     .exclusively(before: TapGesture())
@@ -175,11 +189,24 @@ struct RootHomeToolbarView: View {
             }
     }
 
-    private func toolbarButton(systemImage: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func toolbarLabel(systemImage: String, title: String) -> some View {
+        VStack(spacing: 3) {
             Image(systemName: systemImage)
-                .font(.system(size: Layout.iconSize, weight: .regular))
-                .frame(width: Layout.buttonSize, height: Layout.buttonSize)
+                .font(.system(size: state.usesScreenLockNightLayout ? Layout.iconSize : 19, weight: .regular))
+            if !state.usesScreenLockNightLayout {
+                Text(title)
+                    .font(.caption2)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: state.usesScreenLockNightLayout ? Layout.buttonSize : 44)
+        .contentShape(Rectangle())
+    }
+
+    private func toolbarButton(systemImage: String, title: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            toolbarLabel(systemImage: systemImage, title: title)
         }
         .buttonStyle(.plain)
         .foregroundStyle(ConstantsAppColors.toolbarIcon)

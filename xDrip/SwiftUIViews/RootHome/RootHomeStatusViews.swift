@@ -18,6 +18,109 @@ private extension Bool {
     }
 }
 
+enum RootHomeText {
+    static func label(_ key: String, _ fallback: String) -> String {
+        NSLocalizedString(key, tableName: "HomeView", value: fallback, comment: "")
+    }
+}
+
+struct RootHomeAlarmPauseStatusView: View {
+    let pauses: [RootHomeAlarmPause]
+    let openSnooze: () -> Void
+    @State private var lastExpiry = Date.distantPast
+
+    var body: some View {
+        let now = max(Date(), lastExpiry)
+        let active = RootHomeAlarmPause.visible(pauses, at: now)
+        let until = active.map(\.until).min()
+        Group {
+            if let first = active.first {
+                Button(action: openSnooze) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "bell.slash").accessibilityHidden(true)
+                        Text(title(for: first)).fixedSize(horizontal: false, vertical: true)
+                        if active.count > 1 {
+                            Text("+\(active.count - 1)").fontWeight(.semibold)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").accessibilityHidden(true)
+                    }
+                    .font(.subheadline)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(active.map { title(for: $0) }.joined(separator: ", "))
+                .accessibilityIdentifier("home.alarmPause")
+            }
+        }
+        .task(id: until) {
+            guard let until else { return }
+            do { try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow))) }
+            catch { return }
+            lastExpiry = until
+        }
+    }
+
+    private func title(for pause: RootHomeAlarmPause) -> String {
+        let time = pause.until.formatted(date: Calendar.current.isDateInToday(pause.until) ? .omitted : .numeric,
+                                         time: .shortened)
+        switch pause.scope {
+        case .all:
+            return String(format: RootHomeText.label("homeAllPaused", "All alerts paused until %@"), time)
+        case .selective:
+            return String(format: RootHomeText.label("homeSilentUntil", "Silent until %@"), time)
+        case .individual(let kind):
+            return String(format: RootHomeText.label("homeIndividualPaused", "%@ paused until %@"), kind.largeSnoozeTitle(), time)
+        }
+    }
+}
+
+/// Visible one-tap entry points share the same actions as the established phone shortcuts.
+struct RootHomeEntryActions: View {
+    let openCalculator: () -> Void
+    let openFoodCamera: () -> Void
+    let longPressFeedback: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            entryLabel("function", text: RootHomeText.label("homeCalculator", "Calculator"), prominent: true)
+                .gesture(LongPressGesture(minimumDuration: 0.35).exclusively(before: TapGesture())
+                    .onEnded { result in
+                        RootHomeCalculatorShortcutPolicy.perform(result, calculator: openCalculator,
+                                                                 camera: openFoodCamera, haptic: longPressFeedback)
+                    })
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(RootHomeText.label("homeCalculator", "Calculator"))
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { openCalculator() }
+                .accessibilityAction(named: Text(RootHomeText.label("homeFoodPhoto", "Food photo"))) { openFoodCamera() }
+                .accessibilityIdentifier("home.bolusCalculator")
+            Button(action: openFoodCamera) {
+                entryLabel("camera", text: RootHomeText.label("homeFoodPhoto", "Food photo"), prominent: false)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("home.foodCamera")
+        }
+    }
+
+    private func entryLabel(_ icon: String, text: String, prominent: Bool) -> some View {
+        Label(text, systemImage: icon)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(prominent ? ConstantsAppColors.accent.opacity(0.22) : Color.secondary.opacity(0.14),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
+    }
+}
+
 /// Observe only the existing quiet state, without refreshing Home's graphs or clinical data.
 /// One cancellable expiry task removes the row even without a new glucose reading.
 struct RootHomeMealQuietStatusView: View {
@@ -90,6 +193,18 @@ struct RootHomePumpView: View {
 /// Only an authoritative local treatment boundary can open the pen calculator from Home.
 /// Source identity, rather than metric availability, keeps external IOB/COB out of this action.
 enum RootHomeCalculatorShortcutPolicy {
+    static func perform(_ result: ExclusiveGesture<LongPressGesture, TapGesture>.Value,
+                        calculator: () -> Void, camera: (() -> Void)?, haptic: () -> Void) {
+        switch result {
+        case .first(let completed):
+            guard completed, let camera else { return }
+            haptic()
+            camera()
+        case .second:
+            calculator()
+        }
+    }
+
     static func isVisible(policy: DataFlowPolicy, cutover: TreatmentSourceCutover?,
                           iobSource: TherapyMetricSource?, cobSource: TherapyMetricSource?,
                           isHistorical: Bool, localInputsComplete: Bool = true,
@@ -200,14 +315,8 @@ struct RootHomeLoopView: View {
     }
 
     func handleCalculatorGesture(_ result: ExclusiveGesture<LongPressGesture, TapGesture>.Value) {
-        switch result {
-        case .first(let completed):
-            guard completed, let onFoodCamera else { return }
-            actions.toolbarLongPressActivated()
-            onFoodCamera()
-        case .second:
-            onBolusCalculator()
-        }
+        RootHomeCalculatorShortcutPolicy.perform(result, calculator: onBolusCalculator,
+                                                 camera: onFoodCamera, haptic: actions.toolbarLongPressActivated)
     }
 
     var body: some View {

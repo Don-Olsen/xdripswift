@@ -475,7 +475,8 @@ struct SettingsView: View {
             presenter: presenter,
             title: Texts_SettingsView.screenTitle,
             titleDisplayMode: .large,
-            headerView: { AnyView(SettingsAppBannerView()) }
+            headerView: { AnyView(SettingsAppBannerView()) },
+            showsRootSearch: true
         )
         .onlineHelp(.settings)
     }
@@ -505,8 +506,8 @@ private struct SettingsAppBannerView: View {
     private var appIcon: some View {
         Image("AppIconPreview")
             .resizable()
-        .frame(width: 58, height: 58)
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .frame(width: 36, height: 36)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var appVersion: String {

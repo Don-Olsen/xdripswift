@@ -16,6 +16,7 @@ struct FoodPlateItem: Hashable, Sendable {
     var isolatedOnFlatSurface = false
     var estimatedGrams: Double? = nil
     var alternativeNames: [String] = []
+    var needsIdentityChoice = false
     var thumbnail: Data? = nil
 }
 
@@ -57,11 +58,12 @@ enum FoodPlateRecognition {
         // An explicitly empty response is a valid no-food result. Only model
         // failure or an unavailable model uses the independent recovery path.
         if let primary, primary.isEmpty { return [] }
-        if let primary, primary.allSatisfy({ FoodReference.lookup($0.name) != nil }),
+        let verifySingle = primary?.count == 1 && primary?.first.flatMap { FoodReference.lookup($0.name) }.flatMap(confusableFamily) != nil
+        if !verifySingle, let primary, primary.allSatisfy({ FoodReference.lookup($0.name) != nil }),
            primary.count != 1 || !canHaveSeparateSide(primary[0]) { return primary }
 
         let regions = distinctRegions(in: image)
-        if let primary, primary.count == 1, FoodReference.lookup(primary[0].name) != nil,
+        if !verifySingle, let primary, primary.count == 1, FoodReference.lookup(primary[0].name) != nil,
            regions.count < 2 { return primary }
         let ranker = FoodImageRanker()
         var evidence = [RegionEvidence]()
@@ -223,6 +225,28 @@ enum FoodPlateRecognition {
         return ref.foodID
     }
 
+    // A competing label must describe a visually similar served food. Vegetables
+    // on a sandwich and unfamiliar composite dishes are never substitutes.
+    private enum VisualFamily { case fruit, bread, pizza }
+
+    private static func confusableFamily(_ ref: FoodReference) -> VisualFamily? {
+        if ref.usesPeeledCitrusWeight || [2, 9].contains(ref.foodID) { return .fruit }
+        if ref.breadComparison(1) != nil { return .bread }
+        if [1646, 1648, 1970].contains(ref.foodID) { return .pizza }
+        return nil
+    }
+
+    private static func competingIdentity(for ref: FoodReference, region: RegionEvidence) -> FoodReference? {
+        guard let group = confusableFamily(ref), let first = region.names.first.flatMap(FoodReference.lookup),
+              confusableFamily(first) == group else { return nil }
+        if first.foodID != ref.foodID { return first }
+        // The ranker emits a runner-up only inside its close-score band and
+        // above rejection. A direct, agreeing Vision produce label wins.
+        guard region.specificProduce == nil, let next = region.names.dropFirst().first.flatMap(FoodReference.lookup),
+              next.foodID != ref.foodID, confusableFamily(next) == group else { return nil }
+        return next
+    }
+
     private static func families(_ names: [String]) -> Set<Int> {
         Set(names.compactMap(FoodReference.lookup).map(family))
     }
@@ -249,6 +273,13 @@ enum FoodPlateRecognition {
             return result
         }
         guard !items.isEmpty else { return [] }
+        if items.count == 1, spatialCount <= 1, regions.count == 1,
+           let ref = FoodReference.lookup(items[0].name), let other = competingIdentity(for: ref, region: regions[0]) {
+            items[0].alternativeNames = [ref.name, other.name]
+            items[0].needsIdentityChoice = true
+            items[0].matchedName = nil
+            items[0].thumbnail = regions[0].thumbnail
+        }
         let options: [Set<Int>] = items.map { item in
             if let ref = FoodReference.lookup(item.name) { return [family(ref)] }
             return Set(FoodReference.ingredientChoices(item.name).map(family))

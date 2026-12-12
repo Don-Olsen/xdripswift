@@ -248,6 +248,47 @@ struct RootHomeControlsState {
     var postProcessingSystemImage = "dial.medium"
     var postProcessingEnabled = false
     var snoozeSystemImage = "speaker.wave.2"
+    var alarmPauses: [RootHomeAlarmPause] = []
+}
+
+/// Read-only presentation of the active snooze expiries. Keep underlying individual
+/// expiries so Home can reveal them again when a shorter group pause ends.
+struct RootHomeAlarmPause: Equatable {
+    enum Scope: Equatable {
+        case all, selective, individual(AlertKind)
+    }
+    let scope: Scope
+    let until: Date
+
+    static func visible(_ pauses: [Self], at now: Date) -> [Self] {
+        let active = pauses.filter { $0.until > now }
+        if let all = active.first(where: { $0.scope == .all }) { return [all] }
+        let group = active.first { $0.scope == .selective }
+        return active.filter { pause in
+            guard let group, case .individual(let kind) = pause.scope else { return true }
+            return !SelectiveAlarmSilence.kinds.contains(kind) || pause.until > group.until
+        }
+    }
+
+    static func read(from alertManager: AlertManager?, now: Date = Date()) -> [Self] {
+        guard let alertManager else { return [] }
+        var result: [Self] = []
+        if let until = UserDefaults.standard.snoozeAllAlertsUntilDate, until > now {
+            result.append(Self(scope: .all, until: until))
+        }
+        let groupUntil = SelectiveAlarmSilence.until()
+        for kind in AlertKind.visibleAlertKinds(for: UserDefaults.standard.cgmTransmitterType)
+            where kind.supportsSnooze() {
+            if let until = alertManager.getSnoozeParameters(alertKind: kind)
+                .activeSnoozeUntil(at: now, clearExpired: false), until > now {
+                result.append(Self(scope: .individual(kind), until: until))
+            }
+        }
+        if let until = groupUntil, until > now {
+            result.append(Self(scope: .selective, until: until))
+        }
+        return result
+    }
 }
 
 /// One title, value and color used by the compact Home metric views.
@@ -1279,13 +1320,15 @@ final class RootHomeStateModel: ObservableObject {
     }
 
     private func controlsState(alertManager: AlertManager?, bgPostProcessingManager: BgPostProcessingManager?) -> RootHomeControlsState {
-        RootHomeControlsState(
+        let snoozeImage = snoozeSystemImage(alertManager: alertManager)
+        return RootHomeControlsState(
             statisticsDays: UserDefaults.standard.daysToUseStatistics,
             clockText: state.controls.clockText,
             sensorButtonEnabled: UserDefaults.standard.isMaster,
             postProcessingSystemImage: postProcessingSystemImage(bgPostProcessingManager: bgPostProcessingManager),
             postProcessingEnabled: UserDefaults.standard.enableAdjustment || UserDefaults.standard.enableSmoothing,
-            snoozeSystemImage: snoozeSystemImage(alertManager: alertManager)
+            snoozeSystemImage: snoozeImage,
+            alarmPauses: snoozeImage == "speaker.wave.2" ? [] : RootHomeAlarmPause.read(from: alertManager)
         )
     }
 

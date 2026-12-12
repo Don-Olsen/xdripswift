@@ -7,6 +7,37 @@ import SwiftUI
         basis: .init(carbs: 8.5, amount: 100, unit: .ml),
         evidence: "Pr. 100 ml · Pr. portion\nKulhydrat 8,5 g · 21,25 g", packageAmount: 500)
 
+    func testOnlyLoggedPhotoClarificationRanksAnAvailableCandidateNextTime() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PenFavoriteMealStore(defaults: defaults)
+        let orange = try XCTUnwrap(FoodReference.lookup("Appelsin"))
+        let mandarin = try XCTUnwrap(FoodReference.lookup("Mandarin"))
+        let choices = [orange, mandarin]
+        let ambiguous = FoodPlateItem(name: "Appelsin", estimatedGrams: 120,
+                                      alternativeNames: choices.map(\.name), needsIdentityChoice: true)
+        var draft = FoodReview(label: .init(), meals: [], items: [ambiguous])
+        XCTAssertNil(draft.reviewedMeal())
+        XCTAssertEqual(draft.lines[0].visualChoices, choices)
+        draft.lines[0].quantity = "85"
+        draft.replaceFood(lineID: draft.lines[0].id, with: mandarin)
+        let reviewed = try XCTUnwrap(draft.reviewedMeal())
+        XCTAssertEqual(reviewed.food?.parts.first?.quantity, 85)
+        XCTAssertTrue(try store.meals().isEmpty)
+        try store.rememberFood(reviewed, original: nil, loggedGrams: reviewed.grams, loggedKind: .normal)
+        let saved = try PenFavoriteMealStore(defaults: defaults).meals()
+        XCTAssertEqual(saved.first?.food?.photoCorrections, ["appelsin": mandarin.foodID])
+        XCTAssertEqual(FoodReview.rankedChoices(choices, label: "Appelsin", dishes: saved), [mandarin, orange])
+        XCTAssertEqual(FoodReview.rankedChoices([orange], label: "Appelsin", dishes: saved), [orange])
+        XCTAssertEqual(FoodReview.rankedChoices(choices, label: "Ukendt", dishes: saved), choices)
+        var contradictory = reviewed
+        contradictory.food?.photoCorrections = ["appelsin": orange.foodID]
+        XCTAssertEqual(FoodReview.rankedChoices(choices, label: "Appelsin", dishes: saved + [contradictory]), choices)
+        let again = FoodReview(label: .init(), meals: saved, items: [ambiguous])
+        XCTAssertNil(again.reviewedMeal())
+    }
+
     func testKnownBarcodeRestoresPortionWithoutConfusingSimilarProducts() throws {
         var review = FoodReview(label: bottle, meals: [])
         XCTAssertNil(review.portion)
@@ -400,7 +431,12 @@ import SwiftUI
         XCTAssertEqual(plate.lines.map(\.quantity), ["150", "120"])
         XCTAssertTrue(plate.lines.allSatisfy { $0.proposal?.source == .photo })
         XCTAssertEqual(plate.lines[1].comparison, 50)
+        XCTAssertTrue(plate.lines[1].highlightsPortionComparison)
+        XCTAssertFalse(plate.lines[0].highlightsPortionComparison)
         XCTAssertEqual(plate.reviewedMeal()?.grams, 49.14)
+        plate.lines[1].quantity = "63"
+        XCTAssertFalse(plate.lines[1].highlightsPortionComparison)
+        XCTAssertEqual(plate.lines[1].quantity, "63")
         plate.lines[1].quantity = "50"
         XCTAssertEqual(plate.reviewedMeal()?.grams, 25.9)
         let meal = try XCTUnwrap(plate.reviewedMeal())
@@ -540,7 +576,7 @@ import SwiftUI
         plate.restore(remembered)
         let carrots = FoodReview(label: .init(), meals: [], items: [.init(name: "Gulerødder", count: 5)])
         let ambiguous = FoodReview(label: .init(), meals: [], items: [.init(name: "Brød"), .init(name: "Nødder")])
-        let rye = FoodReview(label: .init(), meals: [], items: [.init(name: "Rugbrød med frø og kerner", estimatedGrams: 120)])
+        let rye = FoodReview(label: .init(), meals: [], items: [.init(name: "Rugbrød med frø og kerner", count: 1, estimatedGrams: 120)])
         let generic = FoodReview(label: .init(), meals: [], items: [.init(name: "Rugbrød", estimatedGrams: 65)])
         let orange = FoodReview(label: .init(), meals: [], items: [.init(name: "Orange", estimatedGrams: 150)])
         let citrus = FoodReview(label: .init(), meals: [], items: [.init(name: "citrusfrugt", estimatedGrams: 195)])

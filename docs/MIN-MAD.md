@@ -1,9 +1,8 @@
 # Min mad på iPhone
 
-Hold **+** på Home nede i 0,4 sekunder for at åbne kameraet direkte. Et kort
-tryk åbner som før bolusberegneren. Med VoiceOver vælges handlingen **Scan mad**.
-Annullering fra genvejen fører tilbage til Home. Først efter godkendelse af
-madkladden starter beregneren med aktuelle data.
+Vælg **Madfoto** på Hjem for at åbne kameraet eller **Beregner** for at
+indtaste et måltid. Annullering fra kameragenvejen fører tilbage til Hjem.
+Efter godkendelse af madkladden åbner beregneren med aktuelle data.
 
 I den almindelige bolusberegner kan du trykke på kameraet ved tandhjulet
 eller vælge **Scan mad eller vælg foto** under stjernen ved Kulhydrater.
@@ -36,6 +35,13 @@ tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
   indtastning kan også bruges. Hver del kræver et bekræftet
   kulhydratgrundlag eller en manuel angivelse. Kontrollér især skjulte ingredienser,
   antal, portionsstørrelse og manglende mad. En optalt genstand er ikke en vejet portion.
+- I madkladden ser du fotoet, hver madvares bidrag til kulhydrat og den
+  spiselige portion. Tryk på portionen for at rette gram. Er fotoskønnet
+  for fx én skive rugbrød 120 g og appens standardskive 50 g, kan du
+  vælge standardskiven direkte. Du kan også angive den vejede portion.
+- Ved ét foto af plausible frugt-, brød- eller pizzavarianter kan uafhængig
+  genkendelse udløse et valg før overførsel. En tidligere logget rettelse
+  kan flytte en aktuel kandidat øverst. Et annulleret valg gemmes ikke.
 - Ved valg af en gemt ret erstattes hele madudkastet med de gemte dele.
   Portionsrettelser i udkastet ændrer summen. Nye varer starter med Normal,
   gemte retter med deres eksisterende madtype. Kontrollér især Langsom, der fortsat
@@ -69,14 +75,24 @@ og gulerødder. Til en hel citrusfrugt tilbød den appelsin og mandarin. På
 offentlige Food-101-billeder kunne den stadig kalde nachos for tacos og foreslå
 en forkert ekstra del til en dessert. Gennemgå derfor delene, også når summen er
 udfyldt. Vægten af en hel citrusfrugt på en køkkenvægt omfatter skrællen.
-Feltet **Uden skræl** gælder den del, man spiser.
+Feltet **Jeg spiser uden skræl** gælder den del, man spiser.
 Ingen ændring af måltidsprognoser, aktiv insulin, alarmer eller eksisterende
 registreret insulin. Den normale vej til manuel indtastning er fortsat tilgængelig.
 
+På samme Mac blev 4389 og det nye forløb sammenlignet med 12 hidtil
+ubenyttede Food-101-billeder og otte citrusbilleder fra Fruits-360.
+Første foreslåede navn var ens på alle 20 billeder. Ét mandarinfoto, der
+før kun foreslog appelsin, krævede nu valg mellem appelsin og mandarin.
+De øvrige 19 gav samme navne og billedalternativer. De otte citrusbilleder
+omfatter flere vinkler af samme frugter. På tre særskilte brugerfotos gav
+begge versioner gulerødder, kernerugbrød og citrusfrugt. Skiver og stykker
+manglede vejet spiselig vægt. Forsøget måler dermed hverken generel
+genkendelsespræcision eller fejl i kulhydratgram.
+
 ## Kontrol af kameragenveje
 
-- Fra Home åbnes scanneren med et langt tryk. Afbryd og kontrollér, at kun
-  Home vises. Ved kort tryk skal den almindelige beregner åbne.
+- Åbn **Madfoto** fra Hjem. Afbryd og kontrollér, at Hjem vises.
+  Kontrollér, at **Beregner** åbner den almindelige beregner.
 - Afprøv også kameraet fra beregneren. Afbryd med en igangværende kladde.
   Kontrollér, at mad og manuelt indtastet insulin bevares.
 - Brug en syntetisk etiket med 8,5 g kulhydrat og 5,0 g sukkerarter pr. 100 ml

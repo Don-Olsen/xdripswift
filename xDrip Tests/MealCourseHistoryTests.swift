@@ -92,6 +92,30 @@ import XCTest
         }
     }
 
+    func testHistoryLinksOnlySavedSameTimeMealAndBolus() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let meal = f.row(.Carbs, 25, at: f.mealDate, id: f.mealID)
+        let bolus = f.row(.Insulin, 5, at: f.mealDate, id: f.bolusID)
+        let unrelated = f.row(.Insulin, 2, at: f.mealDate)
+        try f.store.stage(.init(mealUUID: f.mealID, bolusUUID: f.bolusID, loggedAt: f.mealDate,
+                                plannedAt: nil, grams: 25, pizzaSettings: nil, mealKind: .normal))
+        func links(_ entries: [TreatmentEntry]) -> Set<NSManagedObjectID> {
+            TreatmentSnapshot.mealContinuations(in: entries.map(TreatmentSnapshot.init(treatmentEntry:))) {
+                try? f.store.metadata(for: $0)?.bolusUUID
+            }
+        }
+        XCTAssertEqual(links([meal, bolus]), [bolus.objectID])
+        XCTAssertEqual(links([bolus, meal]), [meal.objectID])
+        XCTAssertTrue(links([meal, unrelated]).isEmpty)
+        XCTAssertTrue(links([bolus]).isEmpty)
+        meal.plannedMealStateRaw = TreatmentMealState.planned.rawValue
+        XCTAssertTrue(links([meal, bolus]).isEmpty)
+        meal.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+        bolus.date = f.minute(1)
+        XCTAssertTrue(links([meal, bolus]).isEmpty)
+    }
+
     func testAllRecordedFavoritesExtendMeasuredHistoryWithoutExtendingForecastOrReminder() async throws {
         let f = Fixture()
         defer { f.cleanup() }

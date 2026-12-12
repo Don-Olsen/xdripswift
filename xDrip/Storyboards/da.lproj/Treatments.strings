@@ -1,19 +1,19 @@
-"treatments_title" = "Treatments";
-"treatments_new_button" = "New";
-"treatments_new_entry" = "New Entry";
-"treatments_carbs_with_unit" = "Carbs (g)";
-"treatments_insulin_with_unit" = "Insulin (U)";
-"treatments_exercise_with_unit" = "Exercise (min)";
+"treatments_title" = "Historik";
+"treatments_new_button" = "Ny";
+"treatments_new_entry" = "Ny registrering";
+"treatments_carbs_with_unit" = "Kulhydrater (g)";
+"treatments_insulin_with_unit" = "Insulin (E)";
+"treatments_exercise_with_unit" = "Motion (min)";
 "treatments_carbs_unit" = "g";
-"treatments_insulin_unit" = "U";
+"treatments_insulin_unit" = "E";
 "treatments_exercise_unit" = "min";
-"treatments_carbs" = "Carbs";
+"treatments_carbs" = "Kulhydrater";
 "treatments_insulin" = "Bolus";
-"treatments_exercise" = "Exercise";
-"treatments_bgcheck" = "BG Kontrol";
+"treatments_exercise" = "Motion";
+"treatments_bgcheck" = "Fingerprøve";
 "treatments_question_mark" = "?";
-"treatments_success" = "Success";
-"treatments_sync_complete" = "Synchronization complete.";
+"treatments_success" = "Gennemført";
+"treatments_sync_complete" = "Synkronisering gennemført.";
 
 /////////////////////////////////////////////////////////////////////////////////////////////
 /////   Translation needed - remove this header after translation                       /////
@@ -23,7 +23,7 @@
 "treatments_cannotStoreFutureBGCheck" = "You cannot store a BG Check in the future.\n\nIt will be stored at the actual time.";
 
 /// filter the treatments by type
-"treatments_filterTreatmentsLabel" = "Filter";
+"treatments_filterTreatmentsLabel" = "Filtre";
 "treatments_automaticBasal" = "Automatisk basal";
 
 /* Section heading when choosing a new treatment type. */
@@ -37,3 +37,11 @@
 
 /* Footer shown when a new basal injection is prefilled from the previous entry. */
 "treatments_basalInjectionCopiedFooter" = "Mængden og typen af basalinsulin er kopieret fra den forrige registrering";
+
+"treatments_yesterday" = "I går";
+"treatments_linkedMeal" = "Samme måltid";
+"treatments_smallBolus" = "Lille bolus";
+"treatments_recordsCount" = "%ld registreringer";
+"treatments_notes" = "Noter";
+"treatments_basalRate" = "Midlertidig basal";
+"treatments_noTreatmentsToShow" = "Ingen registreringer for denne dag med de valgte filtre.";

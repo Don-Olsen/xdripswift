@@ -254,3 +254,15 @@
 
 "home_insulinUnit" = "U";
 "home_insulinRateUnit" = "U/hr";
+
+/* Home controls and current alarm status */
+"homeCalculator" = "Calculator";
+"homeFoodPhoto" = "Food photo";
+"homeAlerts" = "Alerts";
+"homeReadings" = "Readings";
+"homeDisplay" = "Display";
+"homeAdjust" = "Adjust";
+"homeLock" = "Lock";
+"homeAllPaused" = "All alerts paused until %@";
+"homeSilentUntil" = "Silent until %@";
+"homeIndividualPaused" = "%@ paused until %@";

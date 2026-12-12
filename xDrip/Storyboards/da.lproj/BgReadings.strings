@@ -11,7 +11,8 @@
 "glucoseReadingTitle" = "Glucose Reading";
 
 /// which date should be selected
-"selectDate" = "Date";
+"selectDate" = "Dato";
+"date" = "Dato";
 
 /// the raw data value of the glucose reading
 "rawData" = "Raw data";

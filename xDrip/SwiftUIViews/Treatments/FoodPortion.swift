@@ -27,6 +27,9 @@ struct FoodPortion: Codable, Hashable, Sendable {
     var packageAmount: Double?
     var parts: [Part]
     var correctedGrams: Double?
+    // Explicit re-identifications made in the photographed draft, saved only
+    // by the existing successful meal log. Older favorites decode without it.
+    var photoCorrections: [String: Int]? = nil
 
     var calculatedGrams: Double? {
         guard (1...24).contains(parts.count) else { return nil }
@@ -69,6 +72,11 @@ struct FoodLine: Identifiable, Equatable {
         guard let source, let fullGrams, unit == .g else { return nil }
         return (source, fullGrams)
     }
+    var highlightsPortionComparison: Bool {
+        guard source == .photo, pieceLabel != nil, let fullGrams, let comparison,
+              Self.number(quantity) == fullGrams else { return false }
+        return fullGrams > comparison * 1.75 || fullGrams < comparison * 0.5
+    }
     private var source: Source?
     private var fullGrams: Double?
     private(set) var comparison: Double?
@@ -77,6 +85,8 @@ struct FoodLine: Identifiable, Equatable {
     private(set) var usesReference = false
     fileprivate(set) var visualChoices = [FoodReference]()
     fileprivate(set) var thumbnail: Data?
+    fileprivate(set) var photoLabel: String?
+    fileprivate var chosenFoodID: Int?
 
     init(reference: FoodReference, prior: FoodPortion.Part? = nil, volumeML: Double? = nil,
          estimatedGrams: Double? = nil, count: Int? = nil, savedAlternative: Double? = nil) {
@@ -156,6 +166,7 @@ struct FoodLine: Identifiable, Equatable {
     mutating func useReference(_ reference: FoodReference) {
         let lineID = id
         let photographedArea = thumbnail
+        let firstLabel = photoLabel
         // A depth estimate uses the original food's density. A standard or
         // recalled serving also belongs to that food. Keep a photo portion or
         // a separately entered mass when the user corrects this same item.
@@ -166,6 +177,8 @@ struct FoodLine: Identifiable, Equatable {
         self = FoodLine(reference: reference, estimatedGrams: estimate)
         id = lineID
         thumbnail = photographedArea
+        photoLabel = firstLabel
+        chosenFoodID = reference.foodID
         if let current { quantity = current }
     }
 
@@ -175,7 +188,7 @@ struct FoodLine: Identifiable, Equatable {
     }
 
     mutating func editName(_ newName: String) {
-        if name != newName { visualChoices = [] }
+        if name != newName { visualChoices = []; photoLabel = nil; chosenFoodID = nil }
         if (source != nil || usesReference || savedBasis && !name.isEmpty) && name != newName {
             // A new food must not retain the old declaration or geometry.
             clearEstimate()
@@ -220,7 +233,16 @@ struct FoodLine: Identifiable, Equatable {
         let parts = lines.compactMap(\.part)
         guard parts.count == lines.count, code == nil || (parts.count == 1 &&
             FoodLabelReader.normalizedBarcode(code ?? "") == code) else { return nil }
-        let result = FoodPortion(barcode: code, packageAmount: package, parts: parts)
+        var result = FoodPortion(barcode: code, packageAmount: package, parts: parts)
+        var choices = [String: Set<Int>]()
+        for line in lines {
+            guard let label = line.photoLabel, let selected = line.chosenFoodID,
+                  let ref = FoodReference.lookup(line.name), selected == ref.foodID,
+                  line.part?.basis == FoodBasis(carbs: ref.carbsPer100g, amount: 100, unit: .g) else { continue }
+            choices[label.lowercased(), default: []].insert(selected)
+        }
+        let unique = choices.compactMapValues { $0.count == 1 ? $0.first : nil }
+        if !unique.isEmpty { result.photoCorrections = unique }
         return result.calculatedGrams == nil ? nil : result
     }
 }
@@ -240,6 +262,11 @@ extension PenFavoriteMealStore {
             else { return }
         }
         food.correctedGrams = abs(calculated - loggedGrams) > 0.000001 ? loggedGrams : nil
+        if let previous = original?.food?.photoCorrections {
+            let present = Set(food.parts.compactMap { FoodReference.lookup($0.name)?.foodID })
+            let combined = previous.filter { present.contains($0.value) }.merging(food.photoCorrections ?? [:]) { _, new in new }
+            food.photoCorrections = combined.isEmpty ? nil : combined
+        }
         var saved = original ?? reviewed
         if original == nil { saved.grams = loggedGrams; saved.kind = loggedKind }
         saved.food = food
@@ -303,10 +330,29 @@ struct FoodReview {
         guard photoAlternatives.contains(reference) else { return }
         // Preserve the original shot across a variant choice. Two labels merged
         // by the user have no reliable joint mass, so discard both estimates.
+        let firstLabel = singlePhotoItem?.name
         var item = singlePhotoItem ?? FoodPlateItem(name: reference.name)
         item.name = reference.name
+        item.needsIdentityChoice = false
+        item.alternativeNames = []
         item.matchedName = nil
         self = FoodReview(label: label, meals: meals, items: [item], volumeML: singleVolumeML)
+        if let firstLabel, firstLabel != reference.name {
+            lines[0].photoLabel = firstLabel
+            lines[0].chosenFoodID = reference.foodID
+        }
+    }
+
+    /// Recall can reorder actual candidates, never invent a candidate or supply grams.
+    static func rankedChoices(_ options: [FoodReference], label: String?, dishes: [PenFavoriteMeal]) -> [FoodReference] {
+        var seen = Set<Int>()
+        var unique = options.filter { seen.insert($0.foodID).inserted }
+        guard unique.count > 1, let label else { return unique }
+        let saved = Set(dishes.compactMap { $0.food?.photoCorrections?[label.lowercased()] })
+        guard saved.count == 1, let index = unique.firstIndex(where: { saved.contains($0.foodID) }) else { return unique }
+        let preferred = unique.remove(at: index)
+        unique.insert(preferred, at: 0)
+        return unique
     }
 
     init(label: FoodLabelRead, meals: [PenFavoriteMeal], items: [FoodPlateItem] = [],
@@ -337,7 +383,7 @@ struct FoodReview {
                     suggestions.insert(meal.id)
                 }
             }
-            let references = items.map { FoodReference.lookup($0.name) }
+            let references = items.map { $0.needsIdentityChoice ? nil : FoodReference.lookup($0.name) }
             let keys = references.compactMap { $0?.name }
             let distinct = Set(keys)
             // Match the entire plate once, never graft a favorite onto one ingredient.
@@ -389,6 +435,7 @@ struct FoodReview {
             }
             for (index, item) in items.enumerated() {
                 lines[index].thumbnail = item.thumbnail
+                if item.name != "Vælg madvare" { lines[index].photoLabel = item.name }
                 var ids = Set<Int>()
                 lines[index].visualChoices = item.alternativeNames.compactMap(FoodReference.lookup).filter {
                     ids.insert($0.foodID).inserted && $0.foodID != references[index]?.foodID

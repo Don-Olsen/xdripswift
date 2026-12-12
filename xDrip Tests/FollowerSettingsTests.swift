@@ -25,6 +25,16 @@ final class FollowerSettingsTests: XCTestCase {
         super.tearDown()
     }
 
+    func testRootSearchFindsFamiliarDanishTermsAcrossLanguages() {
+        let row = SettingsRow(id: "alertsAndNotifications.alerts", title: "Alerts")
+        XCTAssertTrue(SettingsRootSearch.matches(row, sectionTitle: nil, terms: ["LYD"]))
+        XCTAssertFalse(SettingsRootSearch.matches(row, sectionTitle: nil, terms: ["lyd", "ampul"]))
+        XCTAssertTrue(SettingsRootSearch.matches(SettingsRow(id: "cartridge", title: "Insulin cartridge"),
+                                                 sectionTitle: nil, terms: ["ampul"]))
+        XCTAssertTrue(SettingsRootSearch.matches(SettingsRow(id: "dataSource.masterFollower", title: "Mode"),
+                                                 sectionTitle: nil, terms: ["sensor"]))
+    }
+
     // MARK: - Connection presentation
 
     func testNightscoutRequiresEnabledValidURL() {

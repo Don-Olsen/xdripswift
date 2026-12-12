@@ -176,6 +176,25 @@ struct DexcomManualSensorCodeEntry {
         reload()
     }
 
+    var receiverTitle: String {
+        if !UserDefaults.standard.isMaster { return UserDefaults.standard.followerDataSourceType.description }
+        guard let transmitter = bluetoothPeripheralManager?.getCGMTransmitter() else {
+            return Self.text("noReceiver", fallback: "No active receiver")
+        }
+        let owner = (transmitter as? CGMLibre2Transmitter)?.displayedCollectorOwnership ?? .iphone
+        switch owner {
+        case .iphone: return "iPhone"
+        case .watch: return "Apple Watch"
+        case .releasingToWatch: return Self.text("toWatch", fallback: "Handing over to Apple Watch")
+        case .releasingToPhone: return Self.text("toPhone", fallback: "Handing over to iPhone")
+        case .recovery: return Self.text("unconfirmed", fallback: "Receiver unconfirmed")
+        }
+    }
+
+    static func text(_ key: String, fallback: String) -> String {
+        NSLocalizedString("devices.summary." + key, tableName: "BluetoothPeripheralsView", value: fallback, comment: "")
+    }
+
     func initializeBluetoothTransmitterDelegates() {
         bluetoothPeripheralManager?.getBluetoothTransmitters().forEach { bluetoothTransmitter in
             bluetoothTransmitter.bluetoothTransmitterDelegate = self

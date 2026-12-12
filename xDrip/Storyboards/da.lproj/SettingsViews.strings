@@ -1,4 +1,4 @@
-"settingsviews_settingstitle" = "Settings";
+"settingsviews_settingstitle" = "Indstillinger";
 "settingsviews_glucoseDisplaySectionTitle" = "Generelt";
 "settingsviews_glucoseRangesSectionTitle" = "Glukoseområder";
 "settingsviews_alertsAndNotificationsSectionTitle" = "Alarmer og notifikationer";
@@ -14,7 +14,7 @@
 "settingsviews_appInstalledSince" = "Installeret";
 "settingsviews_showOnlineHelp" = "Open Online Help";
 "settingsviews_translateOnlineHelp" = "Oversæt dokumentation";
-"settingsviews_sectiontitleNotifications" = "Notifications";
+"settingsviews_sectiontitleNotifications" = "Notifikationer";
 "settingsviews_selectbgunit" = "Blood Glucose Units";
 "settingsviews_masterorfollower" = "Master or Follower";
 "settingsviews_master" = "Master";
@@ -646,3 +646,8 @@
 "settingsviews_insulinCurveSectionTitle" = "Insulinkurve · IOB";
 "settingsviews_carbohydrateCurveSectionTitle" = "Kulhydratoptagelse · COB";
 "settingsviews_forecastSettingsSectionFooter" = "Disse parametre hører til prognosen. Doseringsprofilen indstilles særskilt under Behandling og pen.";
+
+"settings.search.prompt" = "Søg i indstillinger";
+"settings.search.clear" = "Ryd søgning";
+"settings.search.empty" = "Ingen indstillinger matcher søgningen";
+"settings.search.cartridge" = "Insulinampul";

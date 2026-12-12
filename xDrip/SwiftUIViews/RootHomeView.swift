@@ -684,7 +684,7 @@ struct RootHomeView: View {
                         width: geometry.size.width,
                         usesAccessibilityText: dynamicTypeSize.isAccessibilitySize
                     ) == .compact {
-                        phoneContent()
+                        phoneContent(size: geometry.size)
                     } else {
                         ipadContent(size: geometry.size)
                     }
@@ -697,7 +697,7 @@ struct RootHomeView: View {
                 }
             }
         } else {
-            phoneContent()
+            GeometryReader { geometry in phoneContent(size: geometry.size) }
         }
     }
 
@@ -830,45 +830,53 @@ struct RootHomeView: View {
         .animation(.easeOut(duration: 0.22), value: sensorHealthIssueManager.visibleIssue?.id)
     }
 
-    /// The original iPhone hierarchy remains isolated here so the tablet composition cannot alter
-    /// phone sizing, ordering, or gesture behaviour.
-    private func phoneContent() -> some View {
-        // Resolve once so an asynchronous cache completion cannot disagree with row contents.
-        let loop = loopDisplayState
-        return VStack(spacing: Layout.sectionSpacing) {
-            VStack(spacing: 0) {
-                VStack(spacing: Layout.sectionSpacing) { homeHeader }
-                if UIDevice.current.userInterfaceIdiom == .phone {
-                    RootHomeMealQuietStatusView(openSnooze: actions.showSnooze)
-                }
+    @ViewBuilder private func phoneContent(size: CGSize) -> some View {
+        let needsStatusSpace = size.height < 730 &&
+            (!state.controls.alarmPauses.isEmpty || sensorHealthIssueManager.visibleIssue != nil)
+        if dynamicTypeSize.isAccessibilitySize || size.height < 630 || needsStatusSpace {
+            ScrollView {
+                phoneSections(chartHeight: min(280, max(180, size.height * 0.36)))
             }
+        } else {
+            phoneSections(chartHeight: nil)
+        }
+    }
 
-            VStack(spacing: Layout.rowSpacing) {
-                glucoseStatusRow
+    private func phoneSections(chartHeight: CGFloat?) -> some View {
+        let loop = loopDisplayState
+        return VStack(spacing: 6) {
+            homeHeader
+            glucoseStatusRow
 
-                if showsTherapyRow(loop) {
-                    RootHomeLoopView(state: loop, actions: actions,
-                        showsCalculatorShortcut: showsCalculatorShortcut(loop),
-                        onBolusCalculator: { showsPenCalculator = true },
-                        onFoodCamera: openFoodCamera)
-                }
-
-                cartridgeRow
-
-                mainChart
-                .frame(maxHeight: .infinity)
+            mainChart
+                .frame(height: chartHeight)
+                .frame(minHeight: 144, maxHeight: .infinity)
                 .layoutPriority(1)
 
-                if state.visibility.showsMiniChart {
-                    miniChart
-                }
-
-                lowerStatusContent()
+            if state.visibility.showsMiniChart {
+                miniChart
             }
-            .frame(maxHeight: .infinity, alignment: .top)
+
+            if showsTherapyRow(loop) {
+                if loop.showsIOB || loop.showsCOB || loop.showsAIDStatus {
+                    RootHomeLoopView(state: loop, actions: actions)
+                }
+                if showsCalculatorShortcut(loop) {
+                    RootHomeEntryActions(openCalculator: { showsPenCalculator = true },
+                                         openFoodCamera: openFoodCamera,
+                                         longPressFeedback: actions.toolbarLongPressActivated)
+                }
+            }
+
+            RootHomeAlarmPauseStatusView(pauses: state.controls.alarmPauses, openSnooze: actions.showSnooze)
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                RootHomeMealQuietStatusView(openSnooze: actions.showSnooze)
+            }
+            cartridgeRow
+            lowerStatusContent()
         }
         .padding(.horizontal, Layout.screenHorizontalMargin)
-        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(.easeOut(duration: 0.22), value: sensorHealthIssueManager.visibleIssue?.id)
     }
 

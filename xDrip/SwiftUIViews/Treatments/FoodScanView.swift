@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 
 /// The only exit to the calculator is the reviewed draft. No photo is retained on disk.
 struct FoodScanView: View {
@@ -12,6 +13,7 @@ struct FoodScanView: View {
     @State private var volumeML: Double?
     @State private var request = UUID()
     @State private var review: FoodReview?
+    @State private var preview: UIImage?
     @State private var pendingCode: String?
     @State private var readingPlate = false
 
@@ -25,9 +27,10 @@ struct FoodScanView: View {
                     Button("Luk", action: cancel)
                 }
             } else if let review {
-                FoodReviewView(review: review, dishes: dishes, cancel: cancel,
+                FoodReviewView(review: review, dishes: dishes, preview: preview, cancel: cancel,
                                retake: { code in
                     pendingCode = code
+                    preview = nil
                     photo = nil
                     volumeML = nil
                     readingPlate = false
@@ -57,6 +60,11 @@ struct FoodScanView: View {
                     }
                     guard !Task.isCancelled, id == request else { return }
                     var draft = FoodReview(label: label, meals: meals, items: items, volumeML: volumeML)
+                    if !draft.isPackage {
+                        let pixels = await Self.reviewPreview(photo)
+                        guard !Task.isCancelled, id == request else { return }
+                        preview = pixels.map { UIImage(cgImage: $0) }
+                    }
                     if let pendingCode, let new = label.barcode, new != pendingCode {
                         draft.replacedCode = pendingCode
                     }
@@ -77,13 +85,22 @@ struct FoodScanView: View {
                 }, onCancel: cancel)
             }
         }
-        .preferredColorScheme(.dark)
+    }
+
+    nonisolated private static func reviewPreview(_ data: Data) async -> CGImage? {
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 720
+        ] as CFDictionary)
     }
 }
 
 struct FoodReviewView: View {
     @State var review: FoodReview
     let dishes: [PenFavoriteMeal]
+    var preview: UIImage? = nil
     let cancel: () -> Void
     let retake: (String?) -> Void
     let select: (PenFavoriteMeal, PenFavoriteMeal?) -> Void
@@ -95,6 +112,16 @@ struct FoodReviewView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let preview, !review.isPackage {
+                    Section {
+                        Image(uiImage: preview)
+                            .resizable().scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: typeSize.isAccessibilitySize ? 112 : 154)
+                            .accessibilityLabel("Dit madfoto")
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                }
                 if review.isPackage { productHeader }
                 else if review.lines.count == 2, let combined = review.photoAlternatives.first {
                     Section {
@@ -170,7 +197,7 @@ struct FoodReviewView: View {
             .onChange(of: review.title) { _ in review.checkIdentity() }
             .scrollDismissesKeyboard(.interactively)
             .focused($editing)
-            .navigationTitle(review.isPackage ? "Varen" : "Din tallerken")
+            .navigationTitle(review.isPackage ? "Varen" : "Madfoto")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Luk", action: cancel) }
@@ -204,13 +231,22 @@ struct FoodReviewView: View {
                         .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                     }
                     .padding(.horizontal).padding(.vertical, 8).background(.regularMaterial)
-                } else if review.isPackage || !review.lines.contains(where: { !$0.savedBasis && $0.carbs.isEmpty }) {
-                    Text(review.missingInputTitle)
+                } else {
+                    Text(incompleteText)
                         .font(.subheadline).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity).padding().background(.regularMaterial)
                 }
             }
         }
+    }
+
+    private var incompleteText: String {
+        if !review.isPackage, let missing = review.lines.first(where: { $0.part == nil }) {
+            if missing.name.isEmpty || missing.name == "Vælg madvare" { return "Vælg madvaren for at fortsætte" }
+            return missing.carbs.isEmpty ? "Vælg eller ret " + missing.name.lowercased() :
+                "Angiv din portion af " + missing.name.lowercased()
+        }
+        return review.missingInputTitle
     }
 
     private var productHeader: some View {
@@ -299,9 +335,8 @@ struct FoodReviewView: View {
     private func options(for line: FoodLine) -> [FoodReference] {
         let whole = review.lines.count == 1 ? review.photoAlternatives : []
         let exact = FoodReference.lookup(line.name).map { [$0] } ?? []
-        var seen = Set<Int>()
-        return (line.visualChoices + whole + exact + FoodReference.ingredientChoices(line.name))
-            .filter { seen.insert($0.foodID).inserted }
+        return FoodReview.rankedChoices(line.visualChoices + whole + exact + FoodReference.ingredientChoices(line.name),
+                                        label: line.photoLabel, dishes: dishes)
     }
 
     private func selectFood(_ ref: FoodReference, for id: UUID) {
@@ -314,11 +349,11 @@ struct FoodReviewView: View {
 
     @ViewBuilder private func choices(for line: FoodLine) -> some View {
         let choices = options(for: line)
-        if let first = choices.first {
-            ViewThatFits(in: .horizontal) {
-                HStack { choose(first, line: line); Spacer(); more(line) }
-                VStack(alignment: .leading) { choose(first, line: line); more(line) }
+        if !choices.isEmpty {
+            ForEach(Array(choices.prefix(2)), id: \.foodID) { ref in
+                choose(ref, line: line)
             }
+            more(line)
         }
     }
 
@@ -409,6 +444,7 @@ private struct FoodPartFields: View {
     @Binding var packageUnit: FoodBasis.Unit?
     let startEditing: Bool
     @State private var expanded = false
+    @State private var editingPortion = false
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         if isPackage {
@@ -427,25 +463,27 @@ private struct FoodPartFields: View {
             }
         } else {
             if let proposal = line.proposal {
-                VStack(alignment: .leading, spacing: 8) {
-                    let peeled = line.usesReference && FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true
-                    field(peeled ? "Uden skræl" : "Jeg spiser", $line.quantity, "g")
-                    Text(proposal.source.rawValue + " · " + PenDoseDisplayFormatter.carbs(proposal.fullGrams) +
-                         " g" + (proposal.source == .photo ? line.pieceLabel.map { " · " + $0 } ?? "" : ""))
-                        .font(.caption).foregroundStyle(.secondary)
+                let peeled = line.usesReference && FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true
+                DisclosureGroup(isExpanded: $editingPortion) {
+                    field(peeled ? "Vægt uden skræl" : "Spist vægt", $line.quantity, "g")
                     HStack(spacing: 8) {
                         fractionButton("½", label: "Halv portion", fraction: 0.5)
                         fractionButton("¾", label: "Trekvart portion", fraction: 0.75)
                         fractionButton(typeSize.isAccessibilitySize ? "1" : "Hele", label: "Hele portionen", fraction: 1)
                     }
-                    if let weight = line.comparison {
-                        let label = line.comparisonIsPrior ? "Gemt portion" :
-                            line.pieceLabel.map { "Standard for " + $0 } ?? "Standardportion"
-                        Button(label + " · " + PenDoseDisplayFormatter.carbs(weight) + " g") {
-                            line.quantity = PenDoseDisplayFormatter.profileInput(weight)
-                        }
-                        .buttonStyle(.borderless).font(.subheadline)
+                    if !line.highlightsPortionComparison, let weight = line.comparison {
+                        portionAlternative(weight)
                     }
+                    Text(proposal.source.rawValue + " · " + PenDoseDisplayFormatter.carbs(proposal.fullGrams) + " g")
+                        .font(.caption).foregroundStyle(.secondary)
+                } label: {
+                    LabeledContent(peeled ? "Jeg spiser uden skræl" : "Jeg spiser") {
+                        Text(portionSummary(proposal.fullGrams)).foregroundStyle(.primary)
+                    }
+                    .frame(minHeight: 34)
+                }
+                if line.highlightsPortionComparison, let weight = line.comparison {
+                    portionAlternative(weight)
                 }
             } else if line.savedBasis || !line.quantity.isEmpty || expanded {
                 if line.unit == .portion {
@@ -470,6 +508,26 @@ private struct FoodPartFields: View {
             }
             .onAppear { if startEditing { expanded = true } }
         }
+    }
+
+    private func portionAlternative(_ weight: Double) -> some View {
+        let basis = line.comparisonIsPrior ? "gemt portion" :
+            line.pieceLabel.map { "standard for " + $0 } ?? "standardportion"
+        return Button("Brug " + PenDoseDisplayFormatter.carbs(weight) + " g · " + basis) {
+            line.quantity = PenDoseDisplayFormatter.profileInput(weight)
+        }
+        .buttonStyle(.borderless).font(.subheadline)
+        .frame(minHeight: 44, alignment: .leading)
+    }
+
+    private func portionSummary(_ fullGrams: Double) -> String {
+        guard let grams = FoodLine.number(line.quantity) else { return "Angiv vægt" }
+        let mass = PenDoseDisplayFormatter.carbs(grams) + " g"
+        if line.highlightsPortionComparison { return "Fotoskøn · ca. " + mass }
+        if grams == fullGrams, let pieces = line.pieceLabel, line.proposal?.source == .photo {
+            return pieces + " · ca. " + mass
+        }
+        return grams == fullGrams ? "ca. " + mass : mass
     }
 
     private func fractionButton(_ title: String, label: String, fraction: Double) -> some View {

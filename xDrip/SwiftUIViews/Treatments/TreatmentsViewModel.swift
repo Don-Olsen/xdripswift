@@ -18,6 +18,7 @@ import OSLog
 @MainActor final class TreatmentsViewModel: ObservableObject {
     // MARK: - @Published properties
 
+    private(set) var mealContinuations: Set<NSManagedObjectID> = []
     @Published private(set) var filteredTreatments: [TreatmentSnapshot] = []
     @Published private(set) var selectedDateDayName = ""
     @Published private(set) var showBasalFilter = UserDefaults.standard.dataFlowPolicy.showsPumpData
@@ -48,6 +49,8 @@ import OSLog
     private let log = OSLog(subsystem: ConstantsLog.subSystem, category: ConstantsLog.categoryApplicationDataTreatments)
 
     private var allTreatments: [TreatmentSnapshot] = []
+    private var displayedMealLinkRevision: UInt?
+    private var linkedBolusIDs: [String: String] = [:]
     private var didInitializeView = false
     private var loadedTreatmentRevision: Int?
     private var loadedCalendar: Calendar?
@@ -255,6 +258,12 @@ import OSLog
         reloadTreatments()
     }
 
+    func recentDay(daysAgo: Int) -> Date {
+        let calendar = calendarProvider()
+        let today = calendar.startOfDay(for: clock())
+        return calendar.date(byAdding: .day, value: -daysAgo, to: today) ?? today
+    }
+
     func selectedDateChanged(_ newDate: Date) {
         let now = clock()
         let calendar = calendarProvider()
@@ -435,6 +444,17 @@ import OSLog
         if !showNoteTreatments {
             filteredTreatments.removeAll(where: { $0.treatmentType == .Note })
         }
+        let store = MealPlanMetadataStore.shared
+        if store.revision != displayedMealLinkRevision {
+            linkedBolusIDs.removeAll(keepingCapacity: true)
+            displayedMealLinkRevision = store.revision
+        }
+        mealContinuations = TreatmentSnapshot.mealContinuations(in: filteredTreatments) { mealID in
+            if let cached = linkedBolusIDs[mealID] { return cached }
+            let bolusID = try? store.metadata(for: mealID)?.bolusUUID
+            linkedBolusIDs[mealID] = bolusID
+            return bolusID
+        }
     }
 
     private func updateDayName() {
@@ -510,6 +530,21 @@ struct TreatmentSnapshot: Hashable {
         deletionMayLeaveHealthCopy = treatmentEntry.localTreatmentUUID != nil &&
             treatmentEntry.healthKitSyncVersion != nil &&
             (treatmentEntry.treatmentType == .Insulin || treatmentEntry.isConfirmedMeal)
+    }
+
+    /// Tie adjacent rows only when the saved calculator operation explicitly links their IDs.
+    static func mealContinuations(in rows: [Self], linkedBolus: (String) -> String?) -> Set<NSManagedObjectID> {
+        var continuations: Set<NSManagedObjectID> = []
+        for (first, second) in zip(rows, rows.dropFirst()) where first.date == second.date {
+            let meal = first.treatmentType == .Carbs ? first : second
+            let bolus = first.treatmentType == .Insulin ? first : second
+            guard meal.treatmentType == .Carbs, bolus.treatmentType == .Insulin,
+                  !meal.isPlannedMeal, !meal.isCancelledMeal, !meal.isHealthKitImported, !bolus.isHealthKitImported,
+                  let mealID = meal.localTreatmentUUID, let bolusID = bolus.localTreatmentUUID,
+                  linkedBolus(mealID) == bolusID else { continue }
+            continuations.insert(second.objectID)
+        }
+        return continuations
     }
 
     var isEditable: Bool {
