@@ -3,8 +3,8 @@
 
 - Kildecommit og tag: `c05b503a4c310e3d366178b8c8477f6b5955fe90` / `testflight-7.1.1-4389`.
 - Tests: 2169/2169 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
-- Apple-status (2026-12-10T19:11:46.323823+00:00): [Apple behandler](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios).
-- Ole Internal: endnu ikke bekræftet tilknyttet.
+- Apple-status (2026-12-12T08:21:59.310333+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/9ad2bc16-39ca-4196-8461-3ee57d5e3a90).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
 - Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
 <!-- testflight-7.1.1-4389:end -->
 
