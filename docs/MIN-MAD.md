@@ -39,6 +39,11 @@ tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
   spiselige portion. Tryk på portionen for at rette gram. Er fotoskønnet
   for fx én skive rugbrød 120 g og appens standardskive 50 g, kan du
   vælge standardskiven direkte. Du kan også angive den vejede portion.
+- Ved genkendte frugtstykker eller citrus uden sikkert antal står vægten
+  åben. Indtast den spiste vægt, for citrus uden skræl. Hvis der er et
+  fotoskøn, kan du vælge ¼, ½, ¾ eller hele skønnet. En gemt vægt kan
+  være et særskilt valg. Appen bruger ingen af dem før dit valg. Et foto
+  kan stadig forveksle stykker med hel frugt. Kontrollér vægten før brug.
 - Ved ét foto af plausible frugt-, brød- eller pizzavarianter kan uafhængig
   genkendelse udløse et valg før overførsel. En tidligere logget rettelse
   kan flytte en aktuel kandidat øverst. Et annulleret valg gemmes ikke.
@@ -52,6 +57,24 @@ tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
   Ved planlagt mad, annullering eller manglende bekræftet lagring læres ingen ny portion.
   En senere ændring i behandlingshistorikken træner ikke madgenkendelsen.
   Appen hverken gemmer billeder i favoritlisten eller sender dem til behandlingsintegrationer.
+
+## Valgfri afprøvning af Apple Private Cloud Compute
+
+Funktionen er forberedt og slået fra. Der kræves både
+[Apples adgang til PCC](https://developer.apple.com/private-cloud-compute/)
+og en særskilt godkendt ændring af iPhone-appens rettigheder.
+Aktivér først byggeflaget **XDRIP_PCC_PHOTOS** sammen med den godkendte
+rettighed i det signerede produkt. Kontrollér profil og signering før test.
+Adgang til TestFlight alene giver ikke adgang til PCC.
+
+Når funktionen er tilgængelig, gælder tilvalget i kameraet ét foto ad
+gangen. Stregkoder og etiketter læses stadig lokalt. Til madgenkendelse
+bruges billedpunkterne fra den nedskalerede optagelse. Det valgte billede
+kan også vise omgivelserne. Der medsendes ingen favoritliste, sensordata
+eller behandlingshistorik. Ved manglende adgang, opbrugt kvote eller
+forbindelsesfejl fortsætter genkendelsen lokalt. Et tomt svar eller en
+annullering starter ingen ny analyse. Frida-opslag og beregning af
+kulhydrat foregår på iPhone.
 
 ## Prøve på en fysisk iPhone
 
@@ -67,6 +90,10 @@ tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
    kontrollér at brødets portion er den samme, og annullér eller overfør kladden.
 4. Ved næste rigtige måltid kan en portion genfindes efter Log og genstart.
    Tæl tryk fra åben beregner til overført kladde og kontrollér forkerte varianter.
+5. Sammenlign en hel skrællet mandarin med enkelte vejede både. Kontrollér
+   madnavn, valg af vægt og gram kulhydrat hver for sig. Efter PCC-godkendelse
+   kan samme foto prøves med og uden tilvalg. Tjek også nyt foto, manglende
+   forbindelse og annullering. Undlad at logge testmåltider.
 
 Simulatorbilleder og syntetiske etiketter dækker layout og udvalgte tilfælde.
 De dokumenterer hverken genkendelsesprocent, gramfejl i praksis eller klinisk præcision.

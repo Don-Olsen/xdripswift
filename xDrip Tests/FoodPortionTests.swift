@@ -221,6 +221,100 @@ import SwiftUI
         XCTAssertNil(review.lines[0].proposal)
     }
 
+    func testPartialMandarinDoesNotPreselectPhotoWeightOrAnEarlierServing() throws {
+        let earlier = FoodReview(label: .init(), meals: [], items: [
+            .init(name: "Mandarin", count: 1, estimatedGrams: 80)
+        ])
+        let meal = try XCTUnwrap(earlier.reviewedMeal())
+        var fruit = FoodPlateItem(name: "Mandarin", count: 1, isolatedOnFlatSurface: true)
+        fruit.applyPhotoPortion(grams: 120, partialFruit: true)
+        XCTAssertNil(fruit.count)
+        var draft = FoodReview(label: .init(), meals: [meal], items: [fruit], volumeML: 140)
+        XCTAssertTrue(draft.lines[0].isPartialFruit)
+        XCTAssertEqual(draft.lines[0].proposal?.fullGrams, 120)
+        XCTAssertEqual(draft.lines[0].comparison, 80)
+        XCTAssertTrue(draft.lines[0].quantity.isEmpty)
+        XCTAssertNil(draft.reviewedMeal())
+        var quarter = draft
+        quarter.lines[0].chooseFraction(0.25)
+        XCTAssertEqual(quarter.reviewedMeal()?.grams, 2.49)
+        var accepted = draft
+        accepted.lines[0].chooseFraction(1)
+        XCTAssertEqual(accepted.reviewedMeal()?.grams, 9.96)
+        draft.lines[0].quantity = "27"
+        let corrected = try XCTUnwrap(draft.reviewedMeal())
+        XCTAssertEqual(corrected.food?.parts.first?.quantity, 27)
+        XCTAssertEqual(corrected.grams, 2.24)
+        XCTAssertEqual(corrected.id, meal.id)
+        XCTAssertEqual(meal.food?.parts.first?.quantity, 80)
+    }
+
+    func testUncountedCitrusNeedsConfirmationEvenWhenTheNameIsGeneric() throws {
+        for label in ["Mandarin", "Klementin", "Citrusfrugt"] {
+            for weight in [nil, 120] as [Int?] {
+                var fruit = FoodPlateItem(name: label)
+                fruit.applyPhotoPortion(grams: weight, partialFruit: false)
+                var draft = FoodReview(label: .init(), meals: [], items: [fruit])
+                if label != "Mandarin" {
+                    draft.choosePhotoAlternative(try XCTUnwrap(FoodReference.lookup("Mandarin")), meals: [])
+                }
+                XCTAssertTrue(draft.lines[0].savedBasis)
+                XCTAssertNil(draft.reviewedMeal())
+                XCTAssertEqual(draft.lines[0].proposal?.fullGrams, weight.map { Double($0) })
+                draft.lines[0].quantity = "27"
+                XCTAssertEqual(draft.reviewedMeal()?.grams, 2.24)
+            }
+        }
+    }
+
+    func testCutFruitNamesDoNotDefaultToWholeOrRememberedFruit() throws {
+        for name in ["Mandarinbåde", "Æblebåde", "Bananskiver", "Orange slices", "Kiwiskiver"] {
+            var item = FoodPlateItem(name: name, count: 4)
+            item.applyPhotoPortion(grams: nil, partialFruit: false)
+            XCTAssertTrue(item.isPartialFruit)
+            let ref = try XCTUnwrap(FoodReference.lookup(name))
+            let whole = FoodReview(label: .init(), meals: [], items: [.init(name: ref.name, estimatedGrams: 85)])
+            for library in [[], [try XCTUnwrap(whole.reviewedMeal())]] {
+                var draft = FoodReview(label: .init(), meals: library, items: [item])
+                XCTAssertNil(draft.lines[0].proposal)
+                XCTAssertNil(draft.reviewedMeal())
+                draft.replaceFood(lineID: draft.lines[0].id, with: ref)
+                XCTAssertNil(draft.reviewedMeal())
+                draft.lines[0].quantity = "32,5"
+                XCTAssertEqual(draft.reviewedMeal()?.food?.parts.first?.quantity, 32.5)
+            }
+        }
+    }
+
+    func testClementineChoiceAndMixedPlateStillRequirePortionForPieces() throws {
+        var item = FoodPlateItem(name: "Klementinbåde")
+        item.applyPhotoPortion(grams: 120, partialFruit: false)
+        var single = FoodReview(label: .init(), meals: [], items: [item])
+        single.choosePhotoAlternative(try XCTUnwrap(single.photoAlternatives.first), meals: [])
+        XCTAssertNil(single.reviewedMeal())
+        XCTAssertEqual(single.lines.first?.proposal?.fullGrams, 120)
+        var mixed = FoodReview(label: .init(), meals: [], items: [item, .init(name: "Gulerod", estimatedGrams: 50)])
+        let carrot = mixed.lines[1]
+        mixed.replaceFood(lineID: mixed.lines[0].id, with: try XCTUnwrap(FoodReference.lookup("Mandarin")))
+        XCTAssertNil(mixed.reviewedMeal())
+        mixed.lines[0].quantity = "27"
+        XCTAssertEqual(mixed.reviewedMeal()?.grams, 5.34)
+        XCTAssertEqual(mixed.lines[1], carrot)
+    }
+
+    func testQuarterUsesOriginalPhotoWeightAndCannotFollowAnUnrelatedChoice() throws {
+        var item = FoodPlateItem(name: "Mandarin", count: 1)
+        item.applyPhotoPortion(grams: 120, partialFruit: false)
+        var draft = FoodReview(label: .init(), meals: [], items: [item])
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 9.96)
+        draft.lines[0].chooseFraction(0.5)
+        draft.lines[0].chooseFraction(0.25)
+        XCTAssertEqual(draft.lines[0].quantity, "30")
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 2.49)
+        draft.replaceFood(lineID: draft.lines[0].id, with: try XCTUnwrap(FoodReference.lookup("Æble")))
+        XCTAssertNil(draft.reviewedMeal())
+    }
+
     func testDepthRequiresSingleEligibleFoodAndDoesNotScaleByCount() throws {
         let carrot = FoodPlateItem(name: "rå gulerødder", count: 5, isolatedOnFlatSurface: true)
         let apple = FoodPlateItem(name: "Æble", count: 1, isolatedOnFlatSurface: true)
@@ -566,6 +660,13 @@ import SwiftUI
         XCTAssertTrue(choice.lines[0].quantity.isEmpty)
         XCTAssertNil(choice.reviewedMeal())
         try await capture(reviewScreen(choice), size: CGSize(width: 375, height: 812), name: "CitrusVaegt")
+        var fruit = FoodPlateItem(name: "Mandarin")
+        fruit.applyPhotoPortion(grams: 120, partialFruit: true)
+        var pieces = FoodReview(label: .init(), meals: [], items: [fruit])
+        try await capture(reviewScreen(pieces), size: CGSize(width: 375, height: 812), name: "MandarinBaade")
+        pieces.lines[0].quantity = "27"
+        try await capture(reviewScreen(pieces).dynamicTypeSize(.accessibility2),
+                          size: CGSize(width: 320, height: 690), name: "MandarinVejetStor")
     }
 
     func testPortionReviewOnSmallAndLargeTextScreens() async throws {

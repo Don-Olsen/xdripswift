@@ -16,6 +16,7 @@ struct FoodScanView: View {
     @State private var preview: UIImage?
     @State private var pendingCode: String?
     @State private var readingPlate = false
+    @State private var useCloudForPhoto = false
 
     private var dishes: [PenFavoriteMeal] { meals?.filter { $0.food?.barcode == nil } ?? [] }
 
@@ -30,6 +31,7 @@ struct FoodScanView: View {
                 FoodReviewView(review: review, dishes: dishes, preview: preview, cancel: cancel,
                                retake: { code in
                     pendingCode = code
+                    useCloudForPhoto = false
                     preview = nil
                     photo = nil
                     volumeML = nil
@@ -40,7 +42,7 @@ struct FoodScanView: View {
             } else if let photo, let meals {
                 let id = request
                 VStack(spacing: 24) {
-                    ProgressView(readingPlate ? "Genkender mad på iPhone…" : "Læser stregkode og etiket…")
+                    ProgressView(readingPlate ? (useCloudForPhoto ? "Genkender mad…" : "Genkender mad på iPhone…") : "Læser stregkode og etiket…")
                     Button("Indtast selv") {
                         request = UUID()
                         review = FoodReview(label: .init(barcode: pendingCode), meals: meals)
@@ -56,7 +58,8 @@ struct FoodScanView: View {
                     if label.barcode == nil && label.evidence == nil && !label.ambiguous &&
                         label.basis == nil && pendingCode == nil {
                         readingPlate = true
-                        items = (try? await FoodPlateRecognition.recognize(photo, names: dishes.map(\.name))) ?? []
+                        items = (try? await FoodPlateRecognition.recognize(photo, names: dishes.map(\.name),
+                                                                          useCloud: useCloudForPhoto)) ?? []
                     }
                     guard !Task.isCancelled, id == request else { return }
                     var draft = FoodReview(label: label, meals: meals, items: items, volumeML: volumeML)
@@ -82,7 +85,7 @@ struct FoodScanView: View {
                     }
                     volumeML = volume
                     photo = data
-                }, onCancel: cancel)
+                }, onCancel: cancel, useCloudForPhoto: $useCloudForPhoto)
             }
         }
     }
@@ -289,7 +292,7 @@ struct FoodReviewView: View {
 
     private func foodHeading(_ line: FoodLine) -> some View {
         let contribution = line.part.flatMap { $0.basis.grams(for: $0.quantity) }.map {
-            (line.proposal == nil ? "" : "Ca. ") + PenDoseDisplayFormatter.carbs($0) + " g kulhydrat"
+            (line.proposal == nil ? "" : "Ca. ") + PenDoseDisplayFormatter.carbs(($0 * 100).rounded() / 100) + " g kulhydrat"
         }
         return HStack(spacing: 8) {
             if !line.savedBasis && !options(for: line).isEmpty {
@@ -328,6 +331,8 @@ struct FoodReviewView: View {
                     .foregroundStyle(placeholder && !choosing ? Color.accentColor : Color(uiColor: .label))
                 if let contribution {
                     Text(contribution).font(.subheadline).foregroundStyle(Color(uiColor: .secondaryLabel))
+                } else if line.isPartialFruit, let basis = line.basisText {
+                    Text("Kulhydrat · " + basis).font(.subheadline).foregroundStyle(.secondary)
                 }
             }
         }
@@ -483,15 +488,26 @@ private struct FoodPartFields: View {
             }
         } else {
             // Ask for identity before showing a mass attributed to a disputed item.
-            if let proposal = line.proposal, line.visualChoices.isEmpty || expanded {
+            if line.isPartialFruit, line.savedBasis, line.unit == .g {
+                let peeled = FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true
+                field(peeled ? "Vægt uden skræl" : "Spist vægt", $line.quantity, "g")
+                if line.quantity.isEmpty {
+                    if let weight = line.comparison, line.comparisonIsPrior {
+                        portionAlternative(weight)
+                    }
+                    if let proposal = line.proposal {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Fotoskøn · ca. " + PenDoseDisplayFormatter.carbs(proposal.fullGrams) + " g")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                            portionFractions
+                        }
+                    }
+                }
+            } else if let proposal = line.proposal, line.visualChoices.isEmpty || expanded {
                 let peeled = line.usesReference && FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true
                 DisclosureGroup(isExpanded: $editingPortion) {
                     field(peeled ? "Vægt uden skræl" : "Spist vægt", $line.quantity, "g")
-                    HStack(spacing: 8) {
-                        fractionButton("½", label: "Halv portion", fraction: 0.5)
-                        fractionButton("¾", label: "Trekvart portion", fraction: 0.75)
-                        fractionButton(typeSize.isAccessibilitySize ? "1" : "Hele", label: "Hele portionen", fraction: 1)
-                    }
+                    portionFractions
                     if !line.highlightsPortionComparison, let weight = line.comparison {
                         portionAlternative(weight)
                     }
@@ -550,6 +566,20 @@ private struct FoodPartFields: View {
             return pieces + " · ca. " + mass
         }
         return grams == fullGrams ? "ca. " + mass : mass
+    }
+
+    private var portionFractions: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            HStack(spacing: 8) {
+                fractionButton("¼", label: "Kvart portion", fraction: 0.25)
+                fractionButton("½", label: "Halv portion", fraction: 0.5)
+            }
+            HStack(spacing: 8) {
+                fractionButton("¾", label: "Trekvart portion", fraction: 0.75)
+                fractionButton(typeSize.isAccessibilitySize ? "1" : "Hele", label: "Hele portionen", fraction: 1)
+            }
+        }
     }
 
     private func fractionButton(_ title: String, label: String, fraction: Double) -> some View {

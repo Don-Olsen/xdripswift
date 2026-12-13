@@ -3,6 +3,60 @@ import CoreGraphics
 @testable import xdrip
 
 final class FoodPlateRecognitionTests: XCTestCase {
+    func testCloudRequiresProvisionedBuildAndExplicitChoice() async throws {
+        #if !XDRIP_PCC_PHOTOS
+        XCTAssertFalse(FoodPlateRecognition.cloudProvisioned)
+        XCTAssertFalse(FoodPlateRecognition.cloudAvailable)
+        #endif
+        let names = ["Min ret"]
+        let local = try await FoodPlateRecognition.labelsWithFallback(useCloud: false, names: names) {
+            XCTFail("No photo may be sent by default")
+            return []
+        } local: { vocabulary in
+            XCTAssertEqual(vocabulary, names)
+            return [FoodPlateItem(name: "Æble")]
+        }
+        XCTAssertEqual(local.map(\.name), ["Æble"])
+    }
+
+    func testOptionalPhotoAnalysisFallsBackOnlyAfterFailure() async throws {
+        let names = ["Min ret"]
+        var localCalls = 0
+        let recovered = try await FoodPlateRecognition.labelsWithFallback(useCloud: true, names: names) {
+            throw FoodPlateRecognition.Failure.unavailable
+        } local: { vocabulary in
+            localCalls += 1
+            XCTAssertEqual(vocabulary, names)
+            return [FoodPlateItem(name: "Pære")]
+        }
+        XCTAssertEqual(recovered.map(\.name), ["Pære"])
+        XCTAssertEqual(localCalls, 1)
+        for result in [[], [FoodPlateItem(name: "Banan")]] {
+            let labels = try await FoodPlateRecognition.labelsWithFallback(useCloud: true, names: names) {
+                result
+            } local: { _ in
+                XCTFail("A valid result must not trigger a second analysis")
+                return []
+            }
+            XCTAssertEqual(labels, result)
+        }
+    }
+
+    func testCancellingPhotoAnalysisDoesNotRetryOrReturnDraft() async {
+        do {
+            _ = try await FoodPlateRecognition.labelsWithFallback(useCloud: true, names: []) {
+                throw CancellationError()
+            } local: { _ in
+                XCTFail("Cancelled capture cannot be retried")
+                return []
+            }
+            XCTFail("Cancelled capture produced a draft")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("Unexpected error \(error)")
+        }
+    }
+
     func testBlankFramesAreRejectedBeforeLookingAtTheFoodVocabulary() throws {
         let image = try XCTUnwrap(CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8,
                                             bytesPerRow: 64, space: CGColorSpaceCreateDeviceGray(),

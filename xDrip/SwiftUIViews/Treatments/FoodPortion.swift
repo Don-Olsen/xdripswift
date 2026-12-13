@@ -152,7 +152,24 @@ struct FoodLine: Identifiable, Equatable {
         return PenDoseDisplayFormatter.carbs(total) + " g pr. " + PenDoseDisplayFormatter.carbs(amount) + " " + unit.rawValue
     }
 
+    private(set) var isPartialFruit = false
+
+    /// A photo of pieces cannot supply a whole-fruit default, a previous
+    /// serving, or a weight inferred from the geometry of an intact fruit.
+    fileprivate mutating func reviewFruitPieces() {
+        isPartialFruit = true
+        quantity = ""
+        unit = .g
+        per = "100"
+        if source != .photo {
+            source = nil
+            fullGrams = nil
+        }
+        if !comparisonIsPrior { comparison = nil }
+    }
+
     mutating func clearEstimate() {
+        isPartialFruit = false
         source = nil
         fullGrams = nil
         fractionGrams = nil
@@ -206,7 +223,9 @@ struct FoodLine: Identifiable, Equatable {
         let current = edited ? quantity : nil
         let estimate = proposal?.source == .photo ? proposal?.fullGrams : nil
         let selectedFraction = fractionGrams
+        let pieces = isPartialFruit
         self = FoodLine(reference: reference, estimatedGrams: estimate)
+        if pieces { reviewFruitPieces() }
         if estimate != nil { fractionGrams = selectedFraction }
         id = lineID
         thumbnail = photographedArea
@@ -216,7 +235,7 @@ struct FoodLine: Identifiable, Equatable {
     }
 
     mutating func chooseFraction(_ fraction: Double) {
-        guard let proposal, [0.5, 0.75, 1.0].contains(fraction) else { return }
+        guard let proposal, [0.25, 0.5, 0.75, 1.0].contains(fraction) else { return }
         fractionGrams = proposal.fullGrams * fraction
         quantity = PenDoseDisplayFormatter.profileInput(proposal.fullGrams * fraction)
     }
@@ -470,6 +489,7 @@ struct FoodReview {
                                 savedAlternative: weights?.count == 1 ? weights?.first : nil)
             }
             for (index, item) in items.enumerated() {
+                if item.isPartialFruit { lines[index].reviewFruitPieces() }
                 lines[index].thumbnail = item.thumbnail
                 if item.name != "Vælg madvare" { lines[index].photoLabel = item.name }
                 var ids = Set<Int>()

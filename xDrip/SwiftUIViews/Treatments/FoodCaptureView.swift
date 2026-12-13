@@ -29,6 +29,8 @@ import UIKit
     let onCancel: () -> Void
 
     private enum CameraState { case checking, ready, denied, unavailable }
+    @Binding var useCloudForPhoto: Bool
+    @State private var explainCloud = false
     @State private var state = CameraState.checking
     @State private var lidar: FoodDepthCamera?
     @State private var shutter = FoodCameraShutter()
@@ -62,6 +64,24 @@ import UIKit
                     }
                     .accessibilityLabel("Luk")
                     Spacer()
+                    if useCloudForPhoto || FoodPlateRecognition.cloudAvailable {
+                        Button {
+                            if useCloudForPhoto { useCloudForPhoto = false }
+                            else { explainCloud = true }
+                        } label: {
+                            Label(useCloudForPhoto ? "Sky valgt" : "Apple-sky", systemImage: useCloudForPhoto ? "checkmark.icloud.fill" : "icloud")
+                                .font(.subheadline).padding(.horizontal, 12).frame(minHeight: 44)
+                                .background(.black.opacity(0.7), in: Capsule())
+                        }
+                        .disabled(takingPhoto || selection != nil)
+                        .alert("Brug Apple Private Cloud Compute?", isPresented: $explainCloud) {
+                            Button("Brug til næste foto") { useCloudForPhoto = true }
+                            Button("Annuller", role: .cancel) {}
+                        } message: {
+                            Text("Kun selve madbilledet sendes til Apple. Favoritter og behandlingsdata bliver på din iPhone. Ved manglende adgang fortsætter genkendelsen lokalt.")
+                        }
+                        Spacer()
+                    }
                     photoPicker
                         .labelStyle(.iconOnly)
                         .frame(width: 44, height: 44)
