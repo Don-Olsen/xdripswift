@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4393:start -->
+### TestFlight 7.1.1 (4393)
+
+- Kildecommit og tag: `7b4b7bf46a845b20d01681cf01e9ac0cde02248c` / `testflight-7.1.1-4393`.
+- Tests: 2201/2201 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-13T15:27:13.113748+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/4bb9875f-6441-414b-a082-8cb49d429b65).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4393:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 <!-- testflight-7.1.1-4392:start -->
 ### TestFlight 7.1.1 (4392)
 
