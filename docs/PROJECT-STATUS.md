@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4392:start -->
+### TestFlight 7.1.1 (4392)
+
+- Kildecommit og tag: `74c05344388177c853e393d09ce774d44fe5523f` / `testflight-7.1.1-4392`.
+- Tests: 2193/2193 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-13T09:46:58.555979+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/746a6b22-f4a9-4b8d-915c-c155d9c1fc72).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4392:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Madfoto, bolusberegner og kulhydrathjælp efter 4391
 
 Madfoto bruger den lokale billedmodel på hele fotoet, hvis en enkelt
