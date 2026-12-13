@@ -85,8 +85,17 @@ struct FoodReference: Hashable, Sendable {
         name.lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "," }).joined(separator: " ")
     }
 
+    // Frida has no separate raw clementine or satsuma in this extract.
+    // Surface mandarin for an explicit choice without changing exact lookup.
+    private static let mandarinAlternatives: Set<String> = [
+        "klementin", "klementiner", "klementinbåde", "skrællet klementin",
+        "clementin", "clementiner", "clementine", "clementines", "skrællet clementin",
+        "satsuma", "satsumaer", "satsumas", "skrællet satsuma"
+    ]
+
     private static func searchTerm(_ name: String) -> String {
         let term = key(name)
+        if mandarinAlternatives.contains(term) { return "mandarin rå" }
         return ["frits", "fries", "french fries", "pomfritter"].contains(term) ? "pommes frites" : term
     }
 
@@ -109,6 +118,7 @@ struct FoodReference: Hashable, Sendable {
         }
         guard names.count == 1, let first = names.first else { return [] }
         // The model may give only the family. Require a choice before using any basis.
+        if mandarinAlternatives.contains(first) { return ["Mandarin, rå"].compactMap(lookup) }
         if ["citrusfrugt", "citrusfrugter", "citrus", "citrus fruit", "citrus fruits"].contains(first) {
             return ["Appelsin, rå", "Mandarin, rå", "Grapefrugt, rå", "Citron, rå",
                     "Lime, rå", "Pomelo, rå"].compactMap(lookup)
@@ -197,7 +207,9 @@ struct FoodReference: Hashable, Sendable {
         add(70, "Appelsin, rå", 8.2, ["appelsin", "appelsiner", "appelsinbåde", "appelsinskiver",
             "en appelsin", "rå appelsin", "skrællet appelsin", "orange", "oranges",
             "an orange", "raw orange", "peeled orange", "orange slices", "orange segments"])
-        add(560, "Mandarin, rå", 8.3, ["mandarin", "mandariner", "mandarinbåde"])
+        add(560, "Mandarin, rå", 8.3, ["mandarin", "mandariner", "mandarinbåde",
+            "skrællet mandarin", "skrællede mandariner", "rå mandarin", "en mandarin",
+            "mandarin uden skræl", "peeled mandarin", "mandarin segments"])
         add(616, "Avocado, rå", 1.1, ["avocado", "avokado", "avocadoskiver"])
         add(1848, "Blåbær, rå", 10.5, ["blåbær", "friske blåbær"])
         add(1849, "Brombær, rå", 5.3, ["brombær", "friske brombær"])

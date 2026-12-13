@@ -2481,6 +2481,7 @@ struct InitialCalibrationRequestGate {
     /// The prospective warning waits for the final post-processed CGM value and a durable parent
     /// store save. The existing measured-value alarms above remain synchronous and unchanged.
     private func queueLowSoonForLatestReading(accepted: [BgReading]) {
+        HomeCarbohydrateMonitor.shared.clear()
         let reading = currentLowSoonReference()
         if let reading {
             if lowSoonPendingReference != reading {
@@ -2632,6 +2633,9 @@ struct InitialCalibrationRequestGate {
                 }
                 let limit = highLimit ?? self.alertManager?.storedHighLimit(at: highAt)
                 pending.record(at: decisionAt, highLimit: limit, outcome: outcome)
+                // This display-only review is downstream of both existing alarm paths.
+                HomeCarbohydrateMonitor.shared.receive(outcome, reading: GlucoseForecastSample(
+                    date: pending.measuredAt, glucoseMgdl: pending.finalValueMgdl, sensorID: pending.sensorID))
                 let matchesRequestedReading = outcome.result.referenceDate == pending.measuredAt &&
                     outcome.result.referenceSensorID == pending.sensorID
                 if outcome.result.reason != .dataUnavailable &&

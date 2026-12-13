@@ -1,3 +1,34 @@
+## Madfoto, bolusberegner og kulhydrathjælp efter 4391
+
+Madfoto bruger den lokale billedmodel på hele fotoet, hvis en enkelt
+uafklaret vare ikke fik brugbare alternativer fra billedudsnittene.
+Ved modstridende forslag som mandel og mandarin kan man vælge vare og
+se kulhydrat pr. 100 g. Skift mellem forskellige varer kasserer det
+gamle fotoskøn, inklusive en valgt brøkdel. En særskilt indtastet vægt
+bevares. For citrus bruges vægt uden skræl. Klementin og satsuma kan
+føre til et synligt valg af mandarin fra den lokale Frida-tabel.
+
+Beregneren samler Madfoto, Min mad og I går ved måltidet. Tryk på den
+aktuelle glukose for manuel indtastning. Insulinforslag og dosis til
+logning har hver sit felt. Prognose, doseringsregler og alarmgrænser
+er uændrede. En åben beregner kan forny et kortvarigt gramforslag via
+sit eksisterende ur, uden at overtage en manuel dosis eller udløse
+ekstra opdateringer af en automatisk måltidsdosis.
+
+På Hjem kan beregnerknappen vise et kortvarigt skøn for hurtige
+kulhydrater fra samme 30-minutters vurdering. Vurderingen sker efter
+alarmbeslutningerne på det gemte sensorgrundlag og uden nye varsler.
+Den kræver et aktuelt grundlag, en bekræftet profil og klar lokal logning.
+Skønnet udløber efter højst 30 sekunder eller tidligere ved for gammel
+måling. Tryk åbner beregneren med en frisk vurdering og uden overførsel
+til måltidsfeltet. Ingen behandling gemmes ved visning.
+
+To lokale prøver på små billedudsnit med et simuleret første gæt på
+mandel gav mandarin som første alternativ. De dokumenterer kun dette
+korrektionsforløb. Fuld kameragenkendelse, dybdemåling, vægtpræcision
+og visning ved en ny fysisk sensormåling skal afprøves på iPhone.
+Softwaretest dokumenterer ingen klinisk effekt.
+
 <!-- testflight-7.1.1-4391:start -->
 ### TestFlight 7.1.1 (4391)
 

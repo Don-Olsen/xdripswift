@@ -242,7 +242,9 @@ struct FoodReviewView: View {
 
     private var incompleteText: String {
         if !review.isPackage, let missing = review.lines.first(where: { $0.part == nil }) {
-            if missing.name.isEmpty || missing.name == "Vælg madvare" { return "Vælg madvaren for at fortsætte" }
+            if missing.name.isEmpty || missing.name == "Vælg madvare" || !missing.visualChoices.isEmpty {
+                return "Vælg madvaren for at fortsætte"
+            }
             return missing.carbs.isEmpty ? "Vælg eller ret " + missing.name.lowercased() :
                 "Angiv din portion af " + missing.name.lowercased()
         }
@@ -314,7 +316,7 @@ struct FoodReviewView: View {
     }
 
     private func headingLabel(_ line: FoodLine, contribution: String?, choosing: Bool) -> some View {
-        let placeholder = line.name.isEmpty || line.name == "Vælg madvare"
+        let placeholder = line.name.isEmpty || line.name == "Vælg madvare" || (choosing && !line.visualChoices.isEmpty)
         return HStack(spacing: 10) {
             if let data = line.thumbnail, let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFill().frame(width: 44, height: 44)
@@ -358,8 +360,10 @@ struct FoodReviewView: View {
     }
 
     private func choose(_ ref: FoodReference, line: FoodLine) -> some View {
-        Button("Vælg " + ref.name) { selectFood(ref, for: line.id) }
-            .buttonStyle(.borderless)
+        Button { selectFood(ref, for: line.id) } label: {
+            FoodChoiceLabel(reference: ref)
+        }
+        .buttonStyle(.borderless)
     }
 
     private func more(_ line: FoodLine) -> some View {
@@ -408,7 +412,9 @@ struct FoodSearchSheet: View {
                 if !results.isEmpty {
                     Section(query.isEmpty ? "Forslag" : "Fødevarer") {
                         ForEach(results, id: \.foodID) { result in
-                            Button(result.name) { select(result) }
+                            Button { select(result) } label: {
+                                FoodChoiceLabel(reference: result)
+                            }
                         }
                     }
                 } else if !query.isEmpty {
@@ -425,6 +431,20 @@ struct FoodSearchSheet: View {
         }
     }
 
+}
+
+private struct FoodChoiceLabel: View {
+    let reference: FoodReference
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(reference.name)
+            Text(PenDoseDisplayFormatter.carbs(reference.carbsPer100g) + " g kulhydrat pr. 100 g")
+                .font(.subheadline).foregroundStyle(Color(uiColor: .secondaryLabel))
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
 }
 
 private extension FoodBasis {
@@ -462,7 +482,8 @@ private struct FoodPartFields: View {
                     .font(.subheadline.weight(.semibold))
             }
         } else {
-            if let proposal = line.proposal {
+            // Ask for identity before showing a mass attributed to a disputed item.
+            if let proposal = line.proposal, line.visualChoices.isEmpty || expanded {
                 let peeled = line.usesReference && FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true
                 DisclosureGroup(isExpanded: $editingPortion) {
                     field(peeled ? "Vægt uden skræl" : "Spist vægt", $line.quantity, "g")
@@ -485,7 +506,7 @@ private struct FoodPartFields: View {
                 if line.highlightsPortionComparison, let weight = line.comparison {
                     portionAlternative(weight)
                 }
-            } else if line.savedBasis || !line.quantity.isEmpty || expanded {
+            } else if line.savedBasis || (!line.quantity.isEmpty && line.visualChoices.isEmpty) || expanded {
                 if line.unit == .portion {
                     HStack {
                         Text("Antal")
@@ -497,7 +518,8 @@ private struct FoodPartFields: View {
                         }
                     }
                 } else {
-                    field("Jeg spiser", $line.quantity, line.unit.rawValue)
+                    let peeled = line.usesReference && FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true
+                    field(peeled ? "Vægt uden skræl" : "Jeg spiser", $line.quantity, line.unit.rawValue)
                 }
             }
             DisclosureGroup(isExpanded: $expanded) {

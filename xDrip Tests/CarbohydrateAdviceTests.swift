@@ -43,6 +43,55 @@ final class CarbohydrateAdviceTests: XCTestCase {
             isAppLocal: true, isDeletedCurrentRevision: deleted, stableIdentity: "local.fast.1")
     }
 
+    private func homeReview(glucose: Double = 97, extra: [TherapyTreatment] = [],
+                            profile: PenDoseProfile? = nil, current: Bool = true) throws -> HomeCarbohydrateReview? {
+        let insulin = TherapyTreatment(date: now.addingTimeInterval(-3600), amount: 3.8, isIOB: true)
+        let snapshot = try context(values: [glucose], treatments: [insulin] + extra).snapshot
+        let reading = try XCTUnwrap(snapshot.glucose.last)
+        let outcome = GlucoseForecastDataAdapter.engineOnlyOutcome(snapshot: snapshot, at: now,
+            sensitivityMgdlPerUnit: 40, carbohydrateRatioGramsPerUnit: 10, highAdvisoryProfile: profile)
+        return HomeCarbohydrateInput(snapshot: snapshot, sensitivity: 40, ratio: 10, inputsAreCurrent: { current })
+            .review(outcome: outcome, reading: reading, at: now)
+    }
+
+    func testHomeUsesCalculatorForecastWithOrWithoutHighAdvisoryAndExpires() throws {
+        var profile = PenDoseProfile.prefilledUnconfirmed
+        XCTAssertTrue(profile.confirm())
+        let help = try XCTUnwrap(homeReview())
+        let cached = try XCTUnwrap(homeReview(profile: profile))
+        let last = try XCTUnwrap(help.context.snapshot.glucose.last)
+        let expected = CarbohydrateAdvice.evaluate(cached.context, at: now)
+        XCTAssertEqual(expected.status, .estimated)
+        XCTAssertEqual(help.context.forecast.points, cached.context.forecast.points)
+        XCTAssertEqual(help.visibleGrams(for: last, at: now), expected.grams)
+        XCTAssertNil(help.visibleGrams(for: nil, at: now))
+        XCTAssertNil(help.visibleGrams(for: last, at: now.addingTimeInterval(30)))
+        for mismatch in [
+            GlucoseForecastSample(date: now, glucoseMgdl: 97, sensorID: "different"),
+            GlucoseForecastSample(date: now, glucoseMgdl: 96, sensorID: last.sensorID),
+            GlucoseForecastSample(date: now.addingTimeInterval(-60), glucoseMgdl: 97, sensorID: last.sensorID)
+        ] {
+            XCTAssertNil(help.visibleGrams(for: mismatch, at: now))
+        }
+        let superseded = HomeCarbohydrateReview(context: help.context, grams: help.grams, inputsAreCurrent: { false })
+        XCTAssertNil(superseded.visibleGrams(for: last, at: now))
+    }
+
+    func testHomeWithholdsEstimateWhenBlockedOrAlreadyHandled() throws {
+        XCTAssertNil(try homeReview(current: false))
+        XCTAssertNil(try homeReview(glucose: 140))
+        XCTAssertNil(try homeReview(glucose: 65))
+        XCTAssertNil(try homeReview(glucose: 80))
+        XCTAssertNil(try homeReview(glucose: 93, extra: [fastCarbs(grams: 1, minutesAgo: 1)]))
+    }
+
+    func testHomeHintCannotOutliveDelayedSensorReading() throws {
+        let input = try context(glucoseAge: GlucoseForecastEngine.maximumGlucoseAge - 5)
+        let review = HomeCarbohydrateReview(context: input, grams: 3, inputsAreCurrent: { true })
+        XCTAssertEqual(review.expires, now.addingTimeInterval(5))
+        XCTAssertNil(review.visibleGrams(for: input.snapshot.glucose.last, at: now.addingTimeInterval(5)))
+    }
+
     func testWholeGramEstimateMeetsEveryPointWithoutChangingBaseForecast() throws {
         let input = try context()
         let before = input.forecast.points

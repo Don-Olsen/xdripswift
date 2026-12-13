@@ -177,4 +177,35 @@ final class FoodPlateRecognitionTests: XCTestCase {
             XCTFail("Cancellation must be checked before model access")
         }
     }
+
+    func testIndependentWholePhotoCanChallengeUnmatchedNameWithoutAssigningFood() throws {
+        let region = FoodPlateRecognition.RegionEvidence(names: ["Mandarin, rå", "Fin hvedebolle"],
+                                                         foodScore: 0.06, specificProduce: nil)
+        let whole = FoodPlateRecognition.RegionEvidence(names: ["Mandarin, rå"], foodScore: 0.06, specificProduce: nil)
+        let item = FoodPlateItem(name: "mandel", matchedName: "Mandel", estimatedGrams: 10)
+        let regional = FoodPlateRecognition.reviewedItems(primary: [item], regions: [region], spatialCount: 1)
+        XCTAssertTrue(try XCTUnwrap(regional.first).alternativeNames.isEmpty)
+        let result = FoodPlateRecognition.reviewSingle(item, wholeImage: whole)
+        XCTAssertEqual(result.alternativeNames, ["Mandarin, rå"])
+        XCTAssertTrue(result.needsIdentityChoice)
+        XCTAssertNil(result.matchedName)
+        XCTAssertNil(FoodReview(label: .init(), meals: [], items: [result]).reviewedMeal())
+
+        let recognised = FoodPlateItem(name: "rå mandler", estimatedGrams: 15)
+        let conflict = FoodPlateRecognition.reviewSingle(recognised, wholeImage: whole)
+        XCTAssertEqual(conflict.alternativeNames, ["Mandarin, rå", "Mandel, rå"])
+        XCTAssertTrue(conflict.needsIdentityChoice)
+        let empty = FoodPlateRecognition.RegionEvidence(names: [], foodScore: 0.9, specificProduce: nil)
+        XCTAssertEqual(FoodPlateRecognition.reviewSingle(recognised, wholeImage: empty), recognised)
+    }
+
+    func testWholePhotoSupportsExplicitCitrusChoicesWhenCropsDoNotResolveTheFood() {
+        let fruit = FoodPlateItem(name: "mandel", estimatedGrams: 120)
+        let whole = FoodPlateRecognition.RegionEvidence(names: ["Mandarin, rå", "Appelsin, rå"],
+                                                        foodScore: 0.11, specificProduce: nil)
+        let reviewed = FoodPlateRecognition.reviewSingle(fruit, wholeImage: whole)
+        XCTAssertEqual(reviewed.alternativeNames, whole.names)
+        XCTAssertTrue(reviewed.needsIdentityChoice)
+        XCTAssertEqual(reviewed.name, fruit.name)
+    }
 }

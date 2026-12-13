@@ -36,4 +36,17 @@ final class FoodReferenceTests: XCTestCase {
         XCTAssertEqual(fruit.carbsPer100g, 11.3)
         XCTAssertNil(fruit.gramsPerMilliliter)
     }
+
+    func testPeeledMandarinAndRelatedCitrusRequireDistinctMatches() {
+        XCTAssertEqual(FoodReference.lookup("Skrællet mandarin")?.foodID, 560)
+        XCTAssertEqual(FoodReference.lookup("Mandarin uden skræl")?.foodID, 560)
+        for label in ["klementin", "skrællet klementin", "clementine", "satsuma"] {
+            XCTAssertNil(FoodReference.lookup(label))
+            XCTAssertEqual(FoodReference.search(label).first?.foodID, 560)
+            XCTAssertEqual(FoodReference.ingredientChoices(label).map(\.foodID), [560])
+        }
+        XCTAssertNil(FoodReference.lookup("mandel"))
+        XCTAssertEqual(FoodReference.ingredientChoices("mandel").map(\.foodID), [35])
+        XCTAssertNil(FoodReference.lookup("mandarinkage"))
+    }
 }

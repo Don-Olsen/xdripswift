@@ -155,6 +155,7 @@ struct FoodLine: Identifiable, Equatable {
     mutating func clearEstimate() {
         source = nil
         fullGrams = nil
+        fractionGrams = nil
         comparison = nil
         comparisonIsPrior = false
         pieceLabel = nil
@@ -162,11 +163,41 @@ struct FoodLine: Identifiable, Equatable {
         visualChoices = []
     }
 
+    private var fractionGrams: Double?
+
+    // An estimated amount belongs to its identified food, including a more
+    // specific preparation offered for the same label (e.g. citrus → mandarin).
+    private func acceptsPhotoWeight(for reference: FoodReference) -> Bool {
+        if let original = FoodReference.lookup(name) {
+            return original.foodID == reference.foodID ||
+                (original.usesPeeledCitrusWeight && reference.usesPeeledCitrusWeight) ||
+                (original.breadComparison(1) != nil && reference.breadComparison(1) != nil)
+        }
+        return FoodReference.ingredientChoices(name).contains(reference)
+    }
+
     /// Only replace the selected ingredient. Keep any portion the user edited.
     mutating func useReference(_ reference: FoodReference) {
         let lineID = id
         let photographedArea = thumbnail
         let firstLabel = photoLabel
+        if source == .photo, !acceptsPhotoWeight(for: reference) {
+            // Neither the old food's mass nor a new default can confirm a
+            // corrected portion. A separately typed weight is still usable.
+            let suggested = [fullGrams, fractionGrams].compactMap { $0 }
+            if suggested.contains(where: { Self.number(quantity) == Self.number(PenDoseDisplayFormatter.profileInput($0)) }) {
+                quantity = ""
+            }
+            clearEstimate()
+            name = reference.name
+            carbs = PenDoseDisplayFormatter.profileInput(reference.carbsPer100g)
+            per = "100"
+            unit = .g
+            savedBasis = true
+            usesReference = true
+            chosenFoodID = reference.foodID
+            return
+        }
         // A depth estimate uses the original food's density. A standard or
         // recalled serving also belongs to that food. Keep a photo portion or
         // a separately entered mass when the user corrects this same item.
@@ -174,7 +205,9 @@ struct FoodLine: Identifiable, Equatable {
             (source == .photo || FoodLine.number(quantity) != fullGrams)
         let current = edited ? quantity : nil
         let estimate = proposal?.source == .photo ? proposal?.fullGrams : nil
+        let selectedFraction = fractionGrams
         self = FoodLine(reference: reference, estimatedGrams: estimate)
+        if estimate != nil { fractionGrams = selectedFraction }
         id = lineID
         thumbnail = photographedArea
         photoLabel = firstLabel
@@ -184,6 +217,7 @@ struct FoodLine: Identifiable, Equatable {
 
     mutating func chooseFraction(_ fraction: Double) {
         guard let proposal, [0.5, 0.75, 1.0].contains(fraction) else { return }
+        fractionGrams = proposal.fullGrams * fraction
         quantity = PenDoseDisplayFormatter.profileInput(proposal.fullGrams * fraction)
     }
 

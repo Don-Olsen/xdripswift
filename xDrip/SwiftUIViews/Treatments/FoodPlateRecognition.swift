@@ -58,7 +58,9 @@ enum FoodPlateRecognition {
         // An explicitly empty response is a valid no-food result. Only model
         // failure or an unavailable model uses the independent recovery path.
         if let primary, primary.isEmpty { return [] }
-        let verifySingle = primary?.count == 1 && primary?.first.flatMap { FoodReference.lookup($0.name) }.flatMap(confusableFamily) != nil
+        let single = primary?.count == 1 ? primary?.first : nil
+        let reference = single.flatMap { FoodReference.lookup($0.name) }
+        let verifySingle = reference.flatMap(confusableFamily) != nil || reference?.foodID == 35
         if !verifySingle, let primary, primary.allSatisfy({ FoodReference.lookup($0.name) != nil }),
            primary.count != 1 || !canHaveSeparateSide(primary[0]) { return primary }
 
@@ -75,15 +77,24 @@ enum FoodPlateRecognition {
                                             ranker: ranker, includeThumbnail: true)
             if !hint.names.isEmpty || hint.foodScore >= 0.5 { evidence.append(hint) }
         }
-        // Apply whole-image candidates to at most one food. A whole-image
-        // classification cannot tell which part of a mixed plate it describes.
-        if evidence.isEmpty, (primary?.count ?? 0) <= 1, regions.count <= 1 {
+        var reviewed = reviewedItems(primary: primary, regions: evidence, spatialCount: regions.count)
+        // A crop can show a topping or the background. For an unresolved single
+        // label, ask the independent encoder about the complete photo as well.
+        // Never attach a whole-frame guess to one part of a mixed plate.
+        if let single, reviewed.count == 1, reviewed[0].alternativeNames.isEmpty,
+           reference == nil || reference?.foodID == 35 {
+            let whole = await visualEvidence(image, labels: frame, primarySawFood: true,
+                                             ranker: ranker, includeThumbnail: false)
+            reviewed[0] = reviewSingle(single, wholeImage: whole)
+        } else if evidence.isEmpty, (primary?.count ?? 0) <= 1, regions.count <= 1 {
             let hint = await visualEvidence(image, labels: frame, primarySawFood: primary?.count == 1,
                                             ranker: ranker, includeThumbnail: false)
-            if !hint.names.isEmpty || hint.foodScore >= 0.5 { evidence.append(hint) }
+            if !hint.names.isEmpty || hint.foodScore >= 0.5 {
+                reviewed = reviewedItems(primary: primary, regions: [hint], spatialCount: regions.count)
+            }
         }
         try Task.checkCancellation()
-        return reviewedItems(primary: primary, regions: evidence, spatialCount: regions.count)
+        return reviewed
     }
 
     private static func plateLabels(_ image: CGImage, names: [String]) async throws -> [FoodPlateItem] {
@@ -108,6 +119,8 @@ enum FoodPlateRecognition {
                 Describe visible preparation when clear, e.g. kogte kartofler or rå gulerødder.
                 Count separate bread slices as slices, never as loaves. Omit the count
                 for cut pieces of other foods. Distinguish Danish æbleskiver from sliced apple.
+                A peeled citrus fruit has juicy segments and white pith. Distinguish
+                mandarin (citrus fruit) from mandel (almond).
                 Do not guess brands, product variants, nutrition or medical information.
                 """)
             let response = try await session.respond(generating: PlateLabels.self,
@@ -256,6 +269,25 @@ enum FoodPlateRecognition {
         // the toppings of a prepared dish into additional meal components.
         guard let ref = FoodReference.lookup(item.name) else { return false }
         return family(ref) == 646 || produceLabels.values.contains(ref.name)
+    }
+
+    static func reviewSingle(_ item: FoodPlateItem, wholeImage: RegionEvidence) -> FoodPlateItem {
+        guard !wholeImage.names.isEmpty else { return item }
+        var result = item
+        let visual = wholeImage.names.compactMap(FoodReference.lookup)
+        if let reference = FoodReference.lookup(item.name) {
+            // A correctly identified almond has no corresponding encoder label.
+            // Ask only about a competing citrus identity, never assign it silently.
+            guard reference.foodID == 35, let citrus = visual.first(where: \.usesPeeledCitrusWeight) else { return item }
+            result.alternativeNames = [citrus.name, reference.name]
+        } else {
+            let options = FoodReference.ingredientChoices(item.name)
+            let matching = visual.filter { options.contains($0) }
+            result.alternativeNames = (matching.isEmpty ? visual : matching).map(\.name)
+        }
+        result.matchedName = nil
+        result.needsIdentityChoice = true
+        return result
     }
 
     static func reviewedItems(primary: [FoodPlateItem]?, regions: [RegionEvidence], spatialCount: Int) -> [FoodPlateItem] {

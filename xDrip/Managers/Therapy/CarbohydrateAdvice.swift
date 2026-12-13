@@ -1,5 +1,56 @@
 import Foundation
 
+/// Reuse the saved-reading snapshot without consulting ML, a meal draft or
+/// reading the treatment store again. Only the calculator can log food.
+struct HomeCarbohydrateInput: Sendable {
+    let snapshot: PenDoseInputSnapshot
+    let sensitivity: Double?
+    let ratio: Double?
+    let inputsAreCurrent: @Sendable () -> Bool
+
+    func review(outcome: GlucoseForecastSafetyOutcome, reading: GlucoseForecastSample,
+                at now: Date) -> HomeCarbohydrateReview? {
+        guard let sensor = reading.sensorID, !sensor.isEmpty,
+              snapshot.glucose.last == reading,
+              let window = LowSoonAlertPolicy.validatedPrediction(from: outcome,
+                expectedReferenceDate: reading.date, expectedSensorID: sensor,
+                expectedGlucoseMgdl: reading.glucoseMgdl, at: now),
+              window.currentMgdl >= CarbohydrateAdvice.currentLowMgdl,
+              window.minimumMgdl < CarbohydrateAdvice.bufferMgdl,
+              window.minimumMgdl < window.currentMgdl, inputsAreCurrent() else { return nil }
+        // The 60-minute alert curve can remain valid when the full safety curve
+        // is unavailable. Use exactly the calculator's 120-minute basis for grams.
+        let safety = outcome.highAdvisory?.safetyForecast ?? PenBolusCalculator.safetyForecast(
+            snapshot: snapshot, at: snapshot.capturedAt,
+            sensitivityMgdlPerUnit: sensitivity, carbohydrateRatioGramsPerUnit: ratio)
+        let context = CarbohydrateAdviceContext(snapshot: snapshot, forecast: safety,
+            glucoseInput: .currentCGM, sensitivityMgdlPerUnit: sensitivity,
+            carbohydrateRatioGramsPerUnit: ratio, computedAt: snapshot.capturedAt)
+        let result = CarbohydrateAdvice.evaluate(context, at: now)
+        guard result.status == .estimated, let grams = result.grams else { return nil }
+        return HomeCarbohydrateReview(context: context, grams: grams, inputsAreCurrent: inputsAreCurrent)
+    }
+}
+
+struct HomeCarbohydrateReview: Sendable {
+    let context: CarbohydrateAdviceContext
+    let grams: Int
+    let inputsAreCurrent: @Sendable () -> Bool
+
+    var expires: Date {
+        guard let last = context.snapshot.glucose.last else { return .distantPast }
+        return min(context.snapshot.capturedAt.addingTimeInterval(CarbohydrateAdvice.maximumSnapshotAge),
+                   last.date.addingTimeInterval(GlucoseForecastEngine.maximumGlucoseAge))
+    }
+
+    func visibleGrams(for reading: GlucoseForecastSample?, at now: Date) -> Int? {
+        guard let reading, reading == context.snapshot.glucose.last, now < expires,
+              inputsAreCurrent() else { return nil }
+        let current = CarbohydrateAdvice.evaluate(context, at: now)
+        return current.status == .estimated && current.grams == grams ? grams : nil
+    }
+}
+
 /// All inputs are captured with the completed, authoritative safety forecast. The caller
 /// supplies a source-validated snapshot; no defaults, Core Data, ML or second read is used.
 struct CarbohydrateAdviceContext: Sendable {

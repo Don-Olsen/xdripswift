@@ -35,6 +35,8 @@ struct GlucoseForecastSafetyOutcome: Sendable {
     let activeInsulinUnits: Double?
     let slope15MgdlPerMinute: Double?
     let highAdvisory: HighSoonAdvisoryContext?
+    // Transient only. Home uses the same validated snapshot after the alarm decisions.
+    var homeCarbohydrates: HomeCarbohydrateInput?
     // Already-frozen inputs for silent, local comparison after live alarm decisions.
     let observationSamples: [GlucoseForecastSample]
     let observationSourceSignature: String?
@@ -160,11 +162,15 @@ final class GlucoseForecastDataAdapter {
                     forecastInputChangeRevision: forecastRevision,
                     captureMLInputs: observePersonalModel && frozenSettingsMatch && input.sourceSignature == sourceSignature)
             }.value
-            if outcome.observationMLInput != nil {
+            if frozenSettingsMatch, input.sourceSignature == sourceSignature {
                 let revision = AlertMLInputRevision(therapy: therapyManager, defaults: defaults,
                     importer: healthImporter, treatment: input.treatmentRevision, forecast: forecastRevision,
                     signature: sourceSignature)
-                outcome.observationMLInputsAreCurrent = { revision.isCurrent }
+                if outcome.observationMLInput != nil {
+                    outcome.observationMLInputsAreCurrent = { revision.isCurrent }
+                }
+                outcome.homeCarbohydrates = HomeCarbohydrateInput(snapshot: input,
+                    sensitivity: sensitivity, ratio: ratio, inputsAreCurrent: { revision.isCurrent })
             }
             return outcome
         }

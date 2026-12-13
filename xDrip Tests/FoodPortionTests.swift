@@ -556,6 +556,16 @@ import SwiftUI
         draft.lines[1].quantity = "150"
         XCTAssertNotNil(draft.reviewedMeal())
         try await capture(reviewScreen(draft), size: CGSize(width: 430, height: 932), name: "BlandetKlar")
+        let item = FoodPlateRecognition.reviewSingle(FoodPlateItem(name: "mandel", estimatedGrams: 120),
+            wholeImage: .init(names: ["Mandarin, rå", "Appelsin, rå"], foodScore: 0.9, specificProduce: nil))
+        var choice = FoodReview(label: .init(), meals: [], items: [item])
+        XCTAssertNil(choice.reviewedMeal())
+        XCTAssertEqual(choice.lines.first?.visualChoices.first?.foodID, 560)
+        try await capture(reviewScreen(choice), size: CGSize(width: 375, height: 812), name: "CitrusValg")
+        choice.replaceFood(lineID: choice.lines[0].id, with: try XCTUnwrap(choice.lines[0].visualChoices.first))
+        XCTAssertTrue(choice.lines[0].quantity.isEmpty)
+        XCTAssertNil(choice.reviewedMeal())
+        try await capture(reviewScreen(choice), size: CGSize(width: 375, height: 812), name: "CitrusVaegt")
     }
 
     func testPortionReviewOnSmallAndLargeTextScreens() async throws {
@@ -615,5 +625,44 @@ import SwiftUI
             attachment.lifetime = .keepAlways
             add(attachment)
         }
+    }
+
+    func testDifferentFoodRequiresNewWeightAndPreservesManuallyTypedPortion() throws {
+        let mandarin = try XCTUnwrap(FoodReference.lookup("Mandarin"))
+        for weight in [10.0, 120.0] {
+            let item = FoodPlateItem(name: "mandel", isolatedOnFlatSurface: true, estimatedGrams: weight,
+                                     alternativeNames: [mandarin.name], needsIdentityChoice: true)
+            var draft = FoodReview(label: .init(), meals: [], items: [item], volumeML: 100)
+            XCTAssertNil(draft.reviewedMeal())
+            draft.replaceFood(lineID: draft.lines[0].id, with: mandarin)
+            XCTAssertNil(draft.reviewedMeal())
+            XCTAssertNil(draft.lines[0].proposal)
+            XCTAssertTrue(draft.lines[0].quantity.isEmpty)
+            draft.lines[0].quantity = "80"
+            XCTAssertEqual(draft.reviewedMeal()?.grams, 6.64)
+
+            var manual = FoodReview(label: .init(), meals: [], items: [item])
+            manual.lines[0].quantity = "65"
+            manual.replaceFood(lineID: manual.lines[0].id, with: mandarin)
+            XCTAssertEqual(manual.reviewedMeal()?.food?.parts.first?.quantity, 65)
+            XCTAssertNil(manual.lines[0].proposal)
+
+            var fractional = FoodReview(label: .init(), meals: [], items: [item])
+            fractional.lines[0].chooseFraction(0.5)
+            fractional.replaceFood(lineID: fractional.lines[0].id, with: mandarin)
+            XCTAssertNil(fractional.reviewedMeal())
+        }
+    }
+
+    func testRefiningSinglePhotoCitrusKeepsWeightAndOtherFoods() throws {
+        let fruit = FoodPlateItem(name: "Appelsin", estimatedGrams: 90)
+        let other = FoodPlateItem(name: "Gulerod", estimatedGrams: 30)
+        var draft = FoodReview(label: .init(), meals: [], items: [fruit, other])
+        let untouched = draft.lines[1]
+        draft.replaceFood(lineID: draft.lines[0].id, with: try XCTUnwrap(FoodReference.lookup("Mandarin")))
+        XCTAssertEqual(draft.lines[0].quantity, "90")
+        XCTAssertEqual(draft.lines[0].proposal?.source, .photo)
+        XCTAssertEqual(draft.lines[1], untouched)
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 9.33)
     }
 }

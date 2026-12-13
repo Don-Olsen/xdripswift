@@ -864,7 +864,9 @@ struct RootHomeView: View {
                 if showsCalculatorShortcut(loop) {
                     RootHomeEntryActions(openCalculator: { showsPenCalculator = true },
                                          openFoodCamera: openFoodCamera,
-                                         longPressFeedback: actions.toolbarLongPressActivated)
+                                         longPressFeedback: actions.toolbarLongPressActivated,
+                                         currentReading: state.isScreenLocked || !scrollCoordinator.isShowingCurrentTimeRange
+                                            ? nil : state.glucose.currentReading)
                 }
             }
 

@@ -58,6 +58,7 @@ struct RootHomeState {
 
 /// Formatted glucose value, age and delta shown by portrait and landscape Home views.
 struct RootHomeGlucoseState {
+    var currentReading: GlucoseForecastSample?
     var valueText = "---"
     var valueColor = ConstantsAppColors.disabledText
     var valueHasStrikethrough = false
@@ -830,6 +831,8 @@ final class RootHomeStateModel: ObservableObject {
         let ageUnit = minutesAgo == 1 ? Texts_Common.minute : Texts_Common.minutes
 
         return RootHomeGlucoseState(
+            currentReading: GlucoseForecastSample(date: latestReading.timeStamp,
+                glucoseMgdl: latestReading.finalValue, sensorID: latestReading.sensor?.id),
             valueText: valueText,
             valueColor: valueColor,
             valueHasStrikethrough: isStale,

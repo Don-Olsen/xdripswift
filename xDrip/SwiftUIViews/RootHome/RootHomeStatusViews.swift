@@ -78,25 +78,80 @@ struct RootHomeAlarmPauseStatusView: View {
     }
 }
 
+/// A short-lived hint only. Tapping the normal shortcut always opens a new
+/// calculator, without copying a quantity, logging a meal or changing snooze.
+@MainActor final class HomeCarbohydrateMonitor: ObservableObject {
+    static let shared = HomeCarbohydrateMonitor()
+    @Published private var review: HomeCarbohydrateReview?
+    private var work: Task<Void, Never>?
+
+    func clear() {
+        work?.cancel()
+        work = nil
+        if review != nil { review = nil }
+    }
+
+    func receive(_ outcome: GlucoseForecastSafetyOutcome, reading: GlucoseForecastSample) {
+        clear()
+        guard let input = outcome.homeCarbohydrates else { return }
+        work = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled,
+                  let candidate = input.review(outcome: outcome, reading: reading, at: .now) else { return }
+            await self?.present(candidate, reading: reading)
+        }
+    }
+
+    private var ready: Bool {
+        let defaults = UserDefaults.standard
+        return PenDoseProfile.load().isConfirmed && !PenDoseLogJournal.shared.hasPendingLog &&
+            TherapyMetricsManager.doseSourceIsReady(defaults.dataFlowPolicy,
+                cutover: TreatmentSourceCutover.current(defaults: defaults), defaults: defaults)
+    }
+
+    private func present(_ candidate: HomeCarbohydrateReview, reading: GlucoseForecastSample) async {
+        guard !Task.isCancelled, ready, candidate.visibleGrams(for: reading, at: .now) != nil else { return }
+        review = candidate
+        do { try await Task.sleep(for: .seconds(max(0, candidate.expires.timeIntervalSinceNow))) }
+        catch { return }
+        guard !Task.isCancelled else { return }
+        clear()
+    }
+
+    func grams(for reading: GlucoseForecastSample?) -> Int? {
+        guard let review, let reading, ready else { return nil }
+        return review.visibleGrams(for: reading, at: .now)
+    }
+
+    func invalidateIfNeeded() {
+        guard let review else { return }
+        if grams(for: review.context.snapshot.glucose.last) == nil { clear() }
+    }
+}
+
 /// Visible one-tap entry points share the same actions as the established phone shortcuts.
 struct RootHomeEntryActions: View {
     let openCalculator: () -> Void
     let openFoodCamera: () -> Void
     let longPressFeedback: () -> Void
+    var currentReading: GlucoseForecastSample? = nil
+    @ObservedObject private var help = HomeCarbohydrateMonitor.shared
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
+        let grams = help.grams(for: currentReading)
+        let title = RootHomeText.label("homeCalculator", "Calculator")
+        let estimate = grams.map { "Ca. \($0) g hurtige kulhydrater" }
         layout {
-            entryLabel("function", text: RootHomeText.label("homeCalculator", "Calculator"), prominent: true)
+            entryLabel("function", text: title, prominent: true, estimate: estimate)
                 .gesture(LongPressGesture(minimumDuration: 0.35).exclusively(before: TapGesture())
                     .onEnded { result in
                         RootHomeCalculatorShortcutPolicy.perform(result, calculator: openCalculator,
                                                                  camera: openFoodCamera, haptic: longPressFeedback)
                     })
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(RootHomeText.label("homeCalculator", "Calculator"))
+                .accessibilityLabel(estimate.map { title + ", " + $0 + ". Åbn for ny vurdering." } ?? title)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { openCalculator() }
                 .accessibilityAction(named: Text(RootHomeText.label("homeFoodPhoto", "Food photo"))) { openFoodCamera() }
@@ -107,10 +162,25 @@ struct RootHomeEntryActions: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("home.foodCamera")
         }
+        .onReceive(NotificationCenter.default.publisher(for: TherapyMetricsManager.changed)
+            .receive(on: RunLoop.main)) { _ in help.invalidateIfNeeded() }
+        .onReceive(NotificationCenter.default.publisher(for: HealthKitTherapyImportManager.statusDidChange)
+            .receive(on: RunLoop.main)) { _ in help.invalidateIfNeeded() }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: RunLoop.main)) { _ in help.invalidateIfNeeded() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            help.invalidateIfNeeded()
+        }
     }
 
-    private func entryLabel(_ icon: String, text: String, prominent: Bool) -> some View {
-        Label(text, systemImage: icon)
+    private func entryLabel(_ icon: String, text: String, prominent: Bool, estimate: String? = nil) -> some View {
+        VStack(spacing: 2) {
+            Label(text, systemImage: icon)
+            if let estimate {
+                Text(estimate).font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
+        }
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(Color.primary)
             .padding(.horizontal, 6)

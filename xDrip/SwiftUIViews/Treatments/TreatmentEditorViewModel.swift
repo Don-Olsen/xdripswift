@@ -1012,6 +1012,8 @@ struct PenDoseScenarioForecast {
 
 /// UI state for a read-only pen suggestion and an independent local treatment log.
 @MainActor final class PenDoseCalculatorViewModel: ObservableObject {
+    static let clockInterval: TimeInterval = 15
+
     @Published var carbohydratesText = "" { didSet { scheduleCalculation() } }
     @Published var mealKind: TreatmentMealKind = .normal {
         didSet {
@@ -1536,7 +1538,26 @@ struct PenDoseScenarioForecast {
         } ?? false
         if crossedMinute || (wasFresh && !isFresh && glucoseChoice == .currentCGM) {
             scheduleCalculation()
+        } else if needsCarbohydrateRefresh(at: now) {
+            scheduleCalculation(debounce: false)
         }
+    }
+
+    /// The advice can expire between minute boundaries. Reuse the visible clock
+    /// and the normal generation check so a new quantity always has fresh evidence.
+    private func needsCarbohydrateRefresh(at now: Date) -> Bool {
+        // A refresh also replaces automatic insulin. Keep the usual refresh
+        // schedule while that field belongs to an active meal suggestion.
+        guard isOpen, !isSaving, confirmationDraft == nil, !usesAutomaticMealDose,
+              let previous = carbohydrateAdvice, let context = carbohydrateAdviceContext,
+              glucoseChoice == .currentCGM, isReviewCurrent, localLoggingIsActive else { return false }
+        let age = now.timeIntervalSince(min(context.snapshot.capturedAt, context.computedAt))
+        if previous.status == .estimated,
+           age + Self.clockInterval > CarbohydrateAdvice.maximumSnapshotAge {
+            return true
+        }
+        let fresh = CarbohydrateAdvice.evaluate(context, at: now)
+        return fresh.status == .estimated && fresh.grams != previous.grams
     }
 
     /// Opening skips the input debounce but still invalidates the copyable suggestion immediately.
@@ -1801,6 +1822,11 @@ struct PenDoseScenarioForecast {
         guard isReviewCurrent, enablesCarbohydrateAdvice, localLoggingIsActive,
               let context = carbohydrateAdviceContext, let previous = carbohydrateAdvice else { return nil }
         let fresh = CarbohydrateAdvice.evaluate(context, at: now)
+        // Expiring a hidden, uneventful review should not make a warning card appear.
+        if previous.status == .noRisk, fresh.status == .missingData,
+           now.timeIntervalSince(context.snapshot.capturedAt) > CarbohydrateAdvice.maximumSnapshotAge {
+            return nil
+        }
         if fresh.status != .estimated { return fresh }
         guard previous.status == .estimated, fresh.grams == previous.grams else { return nil }
         return previous
@@ -2496,6 +2522,11 @@ struct PenDoseLogIntent: Codable, Equatable {
             catch { return false }
         }
         return true
+    }
+
+    /// The Home hint may only use an idle journal. Leave reconciliation to the editor.
+    var hasPendingLog: Bool {
+        fileManager.fileExists(atPath: mutationFileURL.path) || fileManager.fileExists(atPath: fileURL.path)
     }
 
     func recoveryState(coreDataManager: CoreDataManager) -> RecoveryState {

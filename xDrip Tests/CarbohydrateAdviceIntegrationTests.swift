@@ -64,7 +64,7 @@ import SwiftUI
                 penObservationLog: penLog,
                 carbohydrateAdviceJournal: evidence, forecastDefaults: forecastDefaults)
         }
-        static func snapshot(at now: Date, glucose: Double = 97,
+        static func snapshot(at now: Date, glucose: Double = 97, insulin: Double = 3.8,
                              revision: Int = 1, additionalCarbs: Double = 0) -> Result<PenDoseInputSnapshot, PenDoseUnavailableReason> {
             // Existing deterministic engine yields a modest 30-minute fall while
             // remaining within its bounds for the full two-hour safety forecast.
@@ -72,7 +72,7 @@ import SwiftUI
                 GlucoseForecastSample(date: now.addingTimeInterval(Double($0) * 60),
                                       glucoseMgdl: glucose, sensorID: "synthetic-sensor")
             }
-            var treatments = [TherapyTreatment(date: now.addingTimeInterval(-3600), amount: 3.8, isIOB: true)]
+            var treatments = [TherapyTreatment(date: now.addingTimeInterval(-3600), amount: insulin, isIOB: true)]
             if additionalCarbs > 0 {
                 treatments.append(TherapyTreatment(date: now.addingTimeInterval(-60), amount: additionalCarbs,
                     isIOB: false, carbohydrateDurationMinutes: TreatmentMealKind.fast.durationMinutes))
@@ -506,6 +506,57 @@ import SwiftUI
         XCTAssertTrue(fixture.treatments.isEmpty)
     }
 
+    func testRenderPreventiveAdviceWithEmptyMealAndInsulinFields() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        UserDefaults.standard.bloodGlucoseUnitIsMgDl = false
+        let vm = fixture.calculator { now, _ in
+            let samples = stride(from: -30, through: 0, by: 5).map {
+                GlucoseForecastSample(date: now.addingTimeInterval(Double($0) * 60),
+                                      glucoseMgdl: 97, sensorID: "preview-sensor")
+            }
+            return PenDoseInputSnapshot.make(capturedAt: now, glucose: samples,
+                treatments: [TherapyTreatment(date: now.addingTimeInterval(-3600), amount: 3.8, isIOB: true)],
+                therapySettings: TherapyModelSettings(),
+                treatmentRevision: TherapyMetricsManager.shared.treatmentChangeRevision,
+                sourceSignature: GlucoseForecastDataAdapter.presentationInputSignature(
+                    horizonMinutes: 120, defaults: fixture.forecastDefaults))
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; window.rootViewController = nil; vm.stop(); previous?.makeKey() }
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let appeared = expectation(description: "Mounted preventive advice")
+        let screen = PenDoseCalculatorScreen(coreDataManager: fixture.core, viewModel: vm,
+            onSave: { XCTFail("Viewing an estimate must not save a treatment") }, onCancel: {})
+            .environment(\.dynamicTypeSize, .large)
+            .environment(\.locale, Locale(identifier: "da_DK"))
+            .environment(\.colorScheme, .dark)
+            .onAppear { appeared.fulfill() }
+        let host = UIHostingController(rootView: screen)
+        host.overrideUserInterfaceStyle = .dark
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        await fulfillment(of: [appeared], timeout: 3)
+        await vm.calculate()
+        try await Task.sleep(nanoseconds: 180_000_000)
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(vm.currentCarbohydrateAdvice?.status, .estimated)
+        XCTAssertTrue(vm.insulinToLogText.isEmpty)
+        XCTAssertTrue(vm.carbohydratesText.isEmpty)
+        XCTAssertFalse(vm.canLog)
+        let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+            XCTAssertTrue(host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true))
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "Calculator prevention dark-mmol"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertTrue(fixture.treatments.isEmpty)
+    }
+
     func testCalculatorRequestKeepsManualFieldsAndCreatesNoTreatment() async throws {
         let fixture = try Fixture(); defer { fixture.cleanup() }
         let calculator = fixture.calculator()
@@ -569,6 +620,109 @@ import SwiftUI
         XCTAssertTrue(fixture.treatments.isEmpty)
         let records = try await fixture.records()
         XCTAssertTrue(records.isEmpty)
+    }
+
+    func testOpenCalculatorRenewsExpiringHelpWithinSameMinuteAndKeepsDraft() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let refreshed = expectation(description: "Read a fresh snapshot after the advice expired")
+        var reads = 0
+        let calculator = fixture.calculator { date, _ in
+            reads += 1
+            if reads == 1 { return Fixture.snapshot(at: date.addingTimeInterval(-28)) }
+            refreshed.fulfill()
+            return Fixture.snapshot(at: date, revision: 2)
+        }
+        // Put both clock ticks in the same minute even when the test starts at :59.
+        let tick = Date().addingTimeInterval(4)
+        calculator.refreshClock(now: tick)
+        calculator.carbohydratesText = "12"
+        calculator.insulinToLogText = "1,5"
+        calculator.start(); defer { calculator.stop() }
+        await calculator.calculate()
+        XCTAssertEqual(calculator.carbohydrateAdvice?.status, .estimated)
+        calculator.refreshClock(now: tick)
+        XCTAssertTrue(calculator.isCalculating)
+        XCTAssertNil(calculator.carbohydrateAdviceForDisplay(at: tick))
+        calculator.refreshClock(now: tick)
+        await fulfillment(of: [refreshed], timeout: 2)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(calculator.currentCarbohydrateAdvice?.status, .estimated)
+        let request = try XCTUnwrap(calculator.carbohydrateAdviceEditorRequest(at: tick))
+        XCTAssertEqual(request.evidence.treatmentRevision, 2)
+        XCTAssertEqual(calculator.carbohydratesText, "12")
+        XCTAssertEqual(calculator.insulinToLogText, "1,5")
+        XCTAssertTrue(fixture.treatments.isEmpty)
+    }
+
+    func testExpiringNoRiskReviewStaysHiddenWithoutExtraSnapshotRead() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        var reads = 0
+        let calculator = fixture.calculator { date, _ in
+            reads += 1
+            return Fixture.snapshot(at: date, glucose: 140)
+        }
+        let tick = Date().addingTimeInterval(32)
+        calculator.refreshClock(now: tick)
+        calculator.start(); defer { calculator.stop() }
+        await calculator.calculate()
+        XCTAssertEqual(calculator.carbohydrateAdvice?.status, .noRisk)
+        calculator.refreshClock(now: tick)
+        XCTAssertFalse(calculator.isCalculating)
+        XCTAssertNil(calculator.carbohydrateAdviceForDisplay(at: tick))
+        XCTAssertEqual(reads, 1)
+        XCTAssertTrue(fixture.treatments.isEmpty)
+    }
+
+    func testVisibleAdviceChecksBeforeNextTickAndDropsEstimateWhenFallResolves() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let refreshed = expectation(description: "New snapshot before expiry")
+        var reads = 0
+        let calculator = fixture.calculator { date, _ in
+            reads += 1
+            if reads == 1 { return Fixture.snapshot(at: date.addingTimeInterval(-18)) }
+            refreshed.fulfill()
+            return Fixture.snapshot(at: date, glucose: 140)
+        }
+        let tick = Date().addingTimeInterval(2)
+        calculator.refreshClock(now: tick)
+        calculator.start(); defer { calculator.stop() }
+        await calculator.calculate()
+        XCTAssertEqual(calculator.carbohydrateAdviceForDisplay(at: tick)?.status, .estimated)
+        calculator.refreshClock(now: tick)
+        XCTAssertNil(calculator.carbohydrateAdviceEditorRequest(at: tick))
+        await fulfillment(of: [refreshed], timeout: 2)
+        XCTAssertEqual(calculator.currentCarbohydrateAdvice?.status, .noRisk)
+        XCTAssertNil(calculator.carbohydrateAdviceEditorRequest(at: tick))
+        XCTAssertEqual(reads, 2)
+        XCTAssertTrue(fixture.treatments.isEmpty)
+    }
+
+    func testAdviceTickLeavesAutomaticMealInsulinAndRecentFastCarbsAlone() async throws {
+        for automaticMeal in [true, false] {
+            let fixture = try Fixture(); defer { fixture.cleanup() }
+            var reads = 0
+            let calculator = fixture.calculator { date, _ in
+                reads += 1
+                // The meal case needs a mild fall with a non-blocked two-hour
+                // forecast. In the other case the fall persists despite recent food.
+                if automaticMeal { return Fixture.snapshot(at: date, glucose: 83, insulin: 1) }
+                return Fixture.snapshot(at: date, glucose: 93, additionalCarbs: 1)
+            }
+            let tick = Date().addingTimeInterval(20)
+            calculator.refreshClock(now: tick)
+            if automaticMeal { calculator.carbohydratesText = "45" }
+            calculator.start(); defer { calculator.stop() }
+            await calculator.calculate()
+            XCTAssertEqual(calculator.usesAutomaticMealDose, automaticMeal)
+            XCTAssertEqual(calculator.carbohydrateAdvice?.status, automaticMeal ? .estimated : .recentCarbs)
+            let insulin = calculator.insulinToLogText
+            if automaticMeal { XCTAssertFalse(insulin.isEmpty) }
+            calculator.refreshClock(now: tick)
+            XCTAssertFalse(calculator.isCalculating)
+            XCTAssertEqual(calculator.insulinToLogText, insulin)
+            XCTAssertEqual(reads, 1)
+            XCTAssertTrue(fixture.treatments.isEmpty)
+        }
     }
 
     func testAdviceExpiresAndStopDiscardsContextWithoutClearingEnteredAmounts() async throws {
