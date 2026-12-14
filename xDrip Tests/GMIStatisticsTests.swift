@@ -375,6 +375,8 @@ final class GMIStatisticsTests: XCTestCase {
             let finished = self.expectation(description: "Manual period selection uses current data")
             let subscription = model.$isLoading.dropFirst().first { !$0 }.sink { _ in finished.fulfill() }
             model.selectedPeriod = .thirty
+            XCTAssertTrue(model.isLoading)
+            XCTAssertNil(model.analytics, "The new period title must not be paired with the previous period's values")
             await self.fulfillment(of: [finished], timeout: 10)
             subscription.cancel()
             XCTAssertFalse(model.isLoading)

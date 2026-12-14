@@ -268,6 +268,7 @@ struct RootHomeView: View {
     @AppStorage("localCarbDuration") private var forecastCarbDuration = 240.0
     @AppStorage(UserDefaults.Key.therapyDataSourceType.rawValue) private var forecastTherapySource = 0
     @AppStorage(UserDefaults.KeysCharts.chartWidthInHours.rawValue) private var chartWidthInHours = ConstantsGlucoseChart.defaultChartWidthInHours
+    @AppStorage("homeExpandedStatistics") private var expandedStatistics = false
     @AppStorage("showTherapySummary") private var showTherapySummary = UserDefaults.standard.showTherapySummary
     @AppStorage(UserDefaults.Key.miniChartHoursToShow.rawValue) private var miniChartHoursToShow = ConstantsGlucoseChart.miniChartHoursToShow1
     @AppStorage(UserDefaults.Key.showTreatmentsOnChart.rawValue) private var hideTreatmentsOnChart = false
@@ -831,11 +832,12 @@ struct RootHomeView: View {
     }
 
     @ViewBuilder private func phoneContent(size: CGSize) -> some View {
-        let needsStatusSpace = size.height < 730 &&
-            (!state.controls.alarmPauses.isEmpty || sensorHealthIssueManager.visibleIssue != nil)
-        if dynamicTypeSize.isAccessibilitySize || size.height < 630 || needsStatusSpace {
+        let needsStatusSpace = !state.controls.alarmPauses.isEmpty || sensorHealthIssueManager.visibleIssue != nil
+        let needsRoom = dynamicTypeSize >= .xxLarge || size.height < 700 || needsStatusSpace
+            || (expandedStatistics && state.visibility.showsStatistics && size.height < 760)
+        if needsRoom {
             ScrollView {
-                phoneSections(chartHeight: min(280, max(180, size.height * 0.36)))
+                phoneSections(chartHeight: min(300, max(180, size.height * 0.36)))
             }
         } else {
             phoneSections(chartHeight: nil)
@@ -846,12 +848,14 @@ struct RootHomeView: View {
         let loop = loopDisplayState
         return VStack(spacing: 6) {
             homeHeader
+            RootHomeAlarmPauseStatusView(pauses: state.controls.alarmPauses, openSnooze: actions.showSnooze)
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                RootHomeMealQuietStatusView(openSnooze: actions.showSnooze)
+            }
             glucoseStatusRow
 
             mainChart
-                .frame(height: chartHeight)
-                .frame(minHeight: 144, maxHeight: .infinity)
-                .layoutPriority(1)
+                .frame(minHeight: chartHeight ?? 144, maxHeight: chartHeight ?? .infinity)
 
             if state.visibility.showsMiniChart {
                 miniChart
@@ -870,10 +874,6 @@ struct RootHomeView: View {
                 }
             }
 
-            RootHomeAlarmPauseStatusView(pauses: state.controls.alarmPauses, openSnooze: actions.showSnooze)
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                RootHomeMealQuietStatusView(openSnooze: actions.showSnooze)
-            }
             cartridgeRow
             lowerStatusContent()
         }
@@ -1120,12 +1120,20 @@ struct RootHomeView: View {
                     .frame(maxHeight: .infinity)
             }
 
-            RootHomeGlucoseReadingView(
+            let reading = RootHomeGlucoseReadingView(
                 state: glucoseDisplayState,
                 isScreenLocked: state.usesScreenLockNightLayout,
                 nightLockStatus: nightLockStatus
             )
             .frame(maxWidth: .infinity)
+            if state.usesScreenLockNightLayout {
+                reading
+            } else {
+                Button(action: actions.showBgReadings) { reading.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(RootHomeText.label("homeReadings", "Readings"))
+                    .accessibilityIdentifier("home.readings")
+            }
         }
         .frame(height: height)
     }
@@ -1278,12 +1286,14 @@ struct RootHomeView: View {
     @ViewBuilder private func lowerStatusContent() -> some View {
         VStack(spacing: Layout.bottomRowSpacing) {
             if state.visibility.showsStatistics {
-                RootHomeStatisticsView(
-                    state: state.statistics,
-                    statisticsDays: state.controls.statisticsDays,
-                    statisticsDaysChanged: actions.statisticsDaysChanged,
-                    action: actions.cycleStatisticsType
-                )
+                if expandedStatistics || UIDevice.current.userInterfaceIdiom != .phone {
+                    statisticsContent
+                } else {
+                    RootHomeStatisticsSummary(state: state.statistics,
+                                              statisticsDays: state.controls.statisticsDays,
+                                              statisticsDaysChanged: actions.statisticsDaysChanged,
+                                              expand: { expandedStatistics = true })
+                }
             }
 
             if state.visibility.showsClock {

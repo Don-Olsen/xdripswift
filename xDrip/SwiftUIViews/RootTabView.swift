@@ -942,7 +942,8 @@ private struct RootHomeTabView: View {
                 )
                 .ipadSheetMinimumSize(width: 720, height: 740)
             case .showHideItems:
-                ShowHideItemsView()
+                ShowHideItemsView(showReadings: { self.presentedView = .bgReadings },
+                                  showAdjustments: { self.presentedView = .bgAdjustments })
                     .ipadSheetMinimumSize(width: 680, height: 680)
             case .aidStatus:
                 AIDStatusView()

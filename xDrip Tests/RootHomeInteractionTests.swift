@@ -515,6 +515,31 @@ final class RootHomeInteractionTests: XCTestCase {
             "The accessible entry must leave the graph visible; values remain in its detail sheet")
     }
 
+    func testMainChartLabelsThinOutForLargeTextWithoutChangingTheTimeWindow() {
+        let span: TimeInterval = 5 * 3600
+        XCTAssertEqual(GlucoseChartView.hourSpacing(base: 1, duration: span, width: 320, labelWidth: 26), 1)
+        XCTAssertEqual(GlucoseChartView.hourSpacing(base: 1, duration: span, width: 320, labelWidth: 68), 2)
+        XCTAssertEqual(GlucoseChartView.hourSpacing(base: 4, duration: span, width: 850, labelWidth: 26), 4)
+    }
+
+    @MainActor
+    func testStatisticsSummaryFitsNarrowHomeWithoutChangingPeriodOrExpandingOnRender() {
+        var selections: [Int] = []
+        var expanded = false
+        for size in [DynamicTypeSize.large, .accessibility3] {
+            var state = RootHomeStatisticsState()
+            state.inRange = RootHomeMetricState(title: "I målområdet", value: "100%")
+            let view = RootHomeStatisticsSummary(state: state, statisticsDays: 90,
+                statisticsDaysChanged: { selections.append($0) }, expand: { expanded = true })
+                .environment(\.dynamicTypeSize, size)
+            let measured = UIHostingController(rootView: view).sizeThatFits(in: CGSize(width: 296, height: 600))
+            XCTAssertLessThanOrEqual(measured.width, 296)
+            XCTAssertGreaterThanOrEqual(measured.height, size.isAccessibilitySize ? 88 : 44)
+        }
+        XCTAssertFalse(expanded)
+        XCTAssertTrue(selections.isEmpty)
+    }
+
     /// Synthetic presentation fixtures only; no user measurements or model are loaded.
     @MainActor
     func testRenderCompactForecastAtNormalAndAccessibleTextSizes() async throws {
@@ -550,12 +575,11 @@ final class RootHomeInteractionTests: XCTestCase {
                 .mainChartYAxisContext(resetRevision: 0, renderBasalDownwards: true, isLiveViewport: true)
                 .forecastPlot(points, bandPoints: band, isML: true, from: now, horizonMinutes: 120)
             let information = forecastVisualInformation(isMgDl: isMgDl)
-            let content = ZStack(alignment: .topLeading) {
-                chart
+            let content = VStack(spacing: 4) {
+                chart.frame(height: 360)
                 RootHomeForecastBadge(information: information, showInformation: {})
-                    .frame(maxWidth: width - 55, alignment: .leading).padding(7)
             }
-            .frame(width: width, height: 360).background(Color.black)
+            .frame(width: width).background(Color.black)
             .environment(\.colorScheme, .dark).environment(\.dynamicTypeSize, textSize)
             let renderer = ImageRenderer(content: content)
             renderer.scale = 2

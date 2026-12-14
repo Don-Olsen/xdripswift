@@ -69,7 +69,7 @@
 "followerAccountCredentialsMissing" = "Username/password missing";
 
 /// no data source is enabled or connected
-"noDataSourceConnected" = "No CGM data source connected";
+"noDataSourceConnected" = "Ingen CGM-kilde tilsluttet";
 
 "postProcessingFiveMinuteReadings" = "5-minute readings";
 "postProcessingAlgorithm" = "Algorithm";
@@ -198,3 +198,6 @@
 "homeAllPaused" = "Alle alarmer på pause til %@";
 "homeSilentUntil" = "Lydløs til %@";
 "homeIndividualPaused" = "%@ på pause til %@";
+
+"homeFullStatistics" = "Vis alle nøgletal på Hjem";
+"homeOriginalHint" = "Hold nede for at se de oprindelige målinger.";

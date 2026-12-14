@@ -82,11 +82,19 @@ struct PenFavoriteMealPicker: View {
     var body: some View {
         NavigationStack(path: $editorPath) {
             List {
-                Button { scanning = true } label: {
-                    Label("Scan mad eller vælg foto", systemImage: "camera")
-                        .frame(minHeight: 44)
+                Section {
+                    Button { scanning = true } label: {
+                        Label("Madfoto", systemImage: "camera").frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("calculator.scanFood")
+                    .accessibilityHint("Scan mad eller vælg foto")
+                    Button {
+                        editorPath.append(PenFavoriteMeal(name: "", grams: 0, kind: draftKind, splitPreference: draftSplit))
+                    } label: {
+                        Label("Tilføj favorit", systemImage: "plus").frame(minHeight: 44)
+                    }
                 }
-                .accessibilityIdentifier("calculator.scanFood")
+                let splitEnabled = PizzaSplitSettings.load().isEnabled
                 ForEach(meals) { meal in
                     HStack {
                         Button {
@@ -95,9 +103,14 @@ struct PenFavoriteMealPicker: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(meal.name).font(.headline)
                                 Text("\(meal.gramsInput) g · \(meal.kind.favoriteLabel)")
-                                    .font(.subheadline).foregroundStyle(.secondary)
+                                    .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                                if splitEnabled && meal.prefersMealSplit {
+                                    Label("Delt forslag", systemImage: "clock")
+                                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                                }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -107,11 +120,6 @@ struct PenFavoriteMealPicker: View {
                         .accessibilityLabel("Rediger \(meal.name)")
                         .buttonStyle(.borderless)
                     }
-                }
-                Button {
-                    editorPath.append(PenFavoriteMeal(name: "", grams: 0, kind: draftKind, splitPreference: draftSplit))
-                } label: {
-                    Label("Tilføj favorit", systemImage: "plus")
                 }
             }
             .navigationTitle("Min mad")

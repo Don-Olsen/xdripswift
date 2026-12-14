@@ -932,8 +932,8 @@ struct PenDoseCalculatorScreen: View {
 
     private var insulinCard: some View {
         card {
-            input("Insulin til log", unit: "E", text: $viewModel.insulinToLogText, field: .insulin,
-                  accessibilityTitle: "Insulin, enheder")
+            input("Insulin til logning", unit: "E", text: $viewModel.insulinToLogText, field: .insulin,
+                  accessibilityTitle: "Insulin til logning, enheder")
             Divider()
             recommendation
             if viewModel.showsCombinedInsulinSuggestion, viewModel.isReviewCurrent,
@@ -979,14 +979,18 @@ struct PenDoseCalculatorScreen: View {
                 .disabled(!viewModel.canAdjustCartridgeAllocation)
                 .accessibilityIdentifier("calculator.cartridgeAllocation")
             }
-            if viewModel.usesAutomaticMealDose && viewModel.suggestedUnits != nil && !suggestionIsBlocked {
-                Text("Udfyldes automatisk. Ret til den dosis, du faktisk har taget.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
         }
     }
 
+    // Only the current, untouched suggestion can be described as automatic.
+    // Re-entering the very same number by hand still belongs to the user.
+    static func showsAutomaticDose(_ model: PenDoseCalculatorViewModel) -> Bool {
+        guard model.usesAutomaticMealDose, let units = model.suggestedUnits else { return false }
+        return model.insulinToLogText == PenDoseDisplayFormatter.insulinInput(units)
+    }
+
     private var recommendation: some View {
+        let automatic = Self.showsAutomaticDose(viewModel)
         let layout = dynamicTypeSize >= .xxLarge || viewModel.showsCombinedInsulinSuggestion
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(spacing: 4))
@@ -994,14 +998,22 @@ struct PenDoseCalculatorScreen: View {
             HStack(spacing: 4) {
                 if viewModel.isCalculating {
                     ProgressView().accessibilityLabel("Beregner forslag")
-                } else if suggestionIsBlocked {
-                    Label("Intet insulinforslag", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
+                } else if suggestionIsBlocked, let safety = viewModel.calculation?.safety {
+                    Label(safetyMessage(safety), systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                 } else if let suggestion = viewModel.suggestedUnits {
                     let heading = viewModel.showsCombinedInsulinSuggestion
                         ? "Samlet insulinforslag inkl. tidligere mad" : "Forslag nu"
-                    Text("\(heading) · \(PenDoseDisplayFormatter.insulinInput(suggestion)) E")
-                        .monospacedDigit()
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("\(heading) · \(PenDoseDisplayFormatter.insulinInput(suggestion)) E")
+                            .monospacedDigit()
+                        if automatic {
+                            Label("Udfyldt automatisk", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.footnote).foregroundStyle(.secondary)
+                                .accessibilityHint("Ret til den dosis, du faktisk har taget.")
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("Intet forslag").foregroundStyle(.secondary)
                 }
@@ -1019,7 +1031,7 @@ struct PenDoseCalculatorScreen: View {
             }
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity, alignment: .leading)
-            if viewModel.suggestedUnits != nil && viewModel.isReviewCurrent && !suggestionIsBlocked {
+            if !automatic && viewModel.suggestedUnits != nil && viewModel.isReviewCurrent && !suggestionIsBlocked {
                 Button {
                     viewModel.copySuggestion()
                     focusedField = .insulin
@@ -1244,7 +1256,7 @@ struct PenDoseCalculatorScreen: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             TextField(placeholder, text: text)
                 .keyboardType(.decimalPad)
-                .font(.title2.weight(.semibold))
+                .font(field == .insulin ? .title.bold() : .title2.weight(.semibold))
                 .monospacedDigit()
                 .multilineTextAlignment(.trailing)
                 .focused($focusedField, equals: field)

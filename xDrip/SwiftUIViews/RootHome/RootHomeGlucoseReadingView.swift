@@ -26,7 +26,13 @@ struct RootHomeGlucoseReadingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            if !isScreenLocked { reading }
+            HStack(spacing: 6) {
+                if state.valueHasStrikethrough && !isScreenLocked {
+                    Image(systemName: "clock.badge.exclamationmark")
+                        .foregroundStyle(state.minutesColor)
+                        .accessibilityHidden(true)
+                }
                 ageText
                     .monospacedDigit()
                     .lineLimit(1)
@@ -44,24 +50,34 @@ struct RootHomeGlucoseReadingView: View {
                         .allowsTightening(true)
 
                     nightLockStatusIndicator
+                    if !isScreenLocked {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
+                            .accessibilityHidden(true)
+                    }
                 }
                 .layoutPriority(1)
             }
             .padding(.horizontal, Layout.infoHorizontalPadding)
 
-            Text(state.valueText)
-                .font(.system(
-                    size: isScreenLocked ? Layout.nightLockValueFontSize : Layout.normalValueFontSize,
-                    weight: isScreenLocked ? .bold : .medium
-                ))
-                .foregroundStyle(state.valueColor)
-                .strikethrough(state.valueHasStrikethrough, color: state.valueColor)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(isScreenLocked ? 0.01 : 0.2)
-                .allowsTightening(true)
-                .frame(maxWidth: .infinity)
+            if isScreenLocked { reading }
         }
+    }
+
+    private var reading: some View {
+        Text(state.valueText)
+            .font(.system(
+                size: isScreenLocked ? Layout.nightLockValueFontSize : Layout.normalValueFontSize,
+                weight: isScreenLocked ? .bold : .semibold, design: .rounded
+            ))
+            .foregroundStyle(state.valueColor)
+            .strikethrough(state.valueHasStrikethrough, color: state.valueColor)
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(isScreenLocked ? 0.01 : 0.2)
+            .allowsTightening(true)
+            .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder

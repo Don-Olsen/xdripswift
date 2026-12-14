@@ -175,6 +175,12 @@ struct GenerateReportView: View {
                     Text(viewModel.hasPasswordToOpen ? Texts_Common.reportWillBePasswordProtected : Texts_Common.reportWillNotBePasswordProtected)
                 }
 
+                if !viewModel.isLoadingAvailability, viewModel.isPeriodAvailable(viewModel.selectedPeriod) {
+                    let unit = UserDefaults.standard.bloodGlucoseUnitIsMgDl ? Texts_Common.mgdl : Texts_Common.mmol
+                    Label(viewModel.selectedPeriod.optionTitle + " · " + unit, systemImage: "calendar")
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                }
                 generateButton
             }
             .padding(.top, 6)
@@ -187,7 +193,7 @@ struct GenerateReportView: View {
         } label: {
             Text(Texts_Common.reportGenerateTitle)
                 .font(.headline)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 34)
         }
         .buttonStyle(.borderedProminent)
         .tint(ConstantsAppColors.navigationTint)
@@ -212,16 +218,19 @@ private struct ReportSettingRow: View {
     var isPassword = false
 
     var body: some View {
-        HStack {
-            Text(title)
-                .foregroundStyle(.primary)
-            Spacer()
-            Text(displayValue)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .multilineTextAlignment(.trailing)
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                Text(title).fixedSize()
+                Spacer()
+                Text(displayValue).foregroundStyle(.secondary).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                Text(displayValue).foregroundStyle(.secondary).lineLimit(3)
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
+        .accessibilityElement(children: .combine)
     }
 
     private var displayValue: String {
@@ -321,29 +330,10 @@ private struct ReportPeriodPickerView: View {
                         selectedPeriod = period
                     } label: {
                         HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                    Text(period.optionTitle)
-                                        .foregroundStyle(Color(.colorPrimary))
-
-                                    if isPeriodAvailable(period) {
-                                        Text("(\(dateRangeText(for: period)))")
-                                            .font(.system(size: 15))
-                                            .foregroundStyle(Color(.colorSecondary))
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.7)
-                                    } else {
-                                        Text("(\(Texts_Common.reportNotEnoughData))")
-                                            .font(.system(size: 15))
-                                            .foregroundStyle(Color(.colorSecondary))
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.7)
-                                    }
-                                }
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                            }
+                            ReportSettingRow(title: period.optionTitle,
+                                value: isPeriodAvailable(period) ? dateRangeText(for: period) : Texts_Common.reportNotEnoughData)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(minHeight: 44)
 
                             if selectedPeriod == period {
                                 Image(systemName: "checkmark")

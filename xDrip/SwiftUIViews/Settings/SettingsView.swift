@@ -493,7 +493,9 @@ private struct SettingsAppBannerView: View {
                     .fontWeight(.bold)
                     .foregroundStyle(Color(.colorPrimary))
 
-                Text(Texts_SettingsView.appBannerVersion(appVersion))
+                Text(Texts_SettingsView.appBannerVersion(SettingsAppInfo.installedVersion()))
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
                     .font(.subheadline)
                     .fontWeight(.semibold)
                     .foregroundStyle(Color(.colorSecondary))
@@ -506,16 +508,19 @@ private struct SettingsAppBannerView: View {
     private var appIcon: some View {
         Image("AppIconPreview")
             .resizable()
-        .frame(width: 36, height: 36)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+            .frame(width: 36, height: 36)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
 enum SettingsAppInfo {
+    static func installedVersion(info: [String: Any]? = Bundle.main.infoDictionary) -> String {
+        guard let version = info?["CFBundleShortVersionString"] as? String, !version.isEmpty else { return "—" }
+        guard let build = info?["CFBundleVersion"] as? String, !build.isEmpty else { return version }
+        return "\(version) (\(build))"
+    }
+
     static func releaseNotesURL(version: String) -> URL? {
         let releaseURL = ConstantsHomeView.gitHubURL + "/releases/tag/" + version
         let fallbackURL = ConstantsHomeView.gitHubURL + "/releases"

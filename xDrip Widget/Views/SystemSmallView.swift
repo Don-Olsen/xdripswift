@@ -40,16 +40,22 @@ extension XDripWidget.EntryView {
                 
                 GlucoseChartView(glucoseChartType: .widgetSystemSmall, bgReadingValues: entry.widgetState.bgReadingValues, bgReadingDates: entry.widgetState.bgReadingDates, explicitVisibleEndDate: entry.date, isMgDl: entry.widgetState.isMgDl, urgentLowLimitInMgDl: entry.widgetState.urgentLowLimitInMgDl, lowLimitInMgDl: entry.widgetState.lowLimitInMgDl, highLimitInMgDl: entry.widgetState.highLimitInMgDl, urgentHighLimitInMgDl: entry.widgetState.urgentHighLimitInMgDl, liveActivityType: nil, hoursToShowScalingHours: nil, glucoseCircleDiameterScalingHours: nil, overrideChartHeight: nil, overrideChartWidth: nil, highContrast: nil)
                 
-                HStack(alignment: .center) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(entry.widgetState.dataSourceDescription)
                         .font(.caption).bold()
                         .foregroundStyle(.colorSecondary)
-                    
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .accessibilityLabel(entry.widgetState.dataSourceDescription)
+
+                    Spacer(minLength: 0)
                     
                     Text("\(entry.widgetState.bgReadingDate?.formatted(date: .omitted, time: .shortened) ?? "--:--")")
-                        .font(.caption)
-                        .foregroundStyle(.colorTertiary)
+                        .font(.caption.monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(.colorSecondary)
+                        .layoutPriority(1)
                 }
                 .padding(.top, 6)
                 

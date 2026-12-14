@@ -208,16 +208,18 @@ struct RootHomeMealQuietStatusView: View {
         Group {
             if let period, period.isActive(at: max(observedExpiry, Date())) {
                 Button(action: openSnooze) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "fork.knife").accessibilityHidden(true)
                         Text("Måltidsro til \(period.until.formatted(date: .omitted, time: .shortened))")
                             .fixedSize(horizontal: false, vertical: true)
-                        Image(systemName: "chevron.right")
-                            .accessibilityHidden(true)
                         Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").accessibilityHidden(true)
                     }
-                    .font(.caption)
+                    .font(.subheadline)
                     .foregroundStyle(ConstantsAppColors.accent)
+                    .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(ConstantsAppColors.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -359,7 +361,6 @@ struct RootHomeLoopView: View {
 
     private enum Layout {
         static let statusSymbolSize: CGFloat = 18
-        static let inlineMetricWidth: CGFloat = 78
         static let height: CGFloat = 34
         static let calculatorTouchSize: CGFloat = 44
     }
@@ -406,13 +407,11 @@ struct RootHomeLoopView: View {
             }
 
             if state.showsCOB {
-                if showsCalculatorShortcut {
-                    metricButton(isIOB: false)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                } else {
-                    metricButton(isIOB: false)
-                        .frame(width: Layout.inlineMetricWidth, alignment: .leading)
+                if state.showsIOB && !showsCalculatorShortcut {
+                    Divider().frame(height: 18)
                 }
+                metricButton(isIOB: false)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             } else if showsCalculatorShortcut {
                 Spacer(minLength: 0)
             }
@@ -456,16 +455,25 @@ struct RootHomeLoopView: View {
             if metric?.source == .local { selectedMetric = isIOB; showsMetricDetails = true }
             else { actions.showAIDStatus() }
         } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                RootHomeInlineMetricView(metric: displayed, valueOpacity: state.isHistorical.rootHomeHistoricalValueOpacity)
-                Text(displayed.lastCalculatedAt.map { Self.lastCalculatedCaption(at: $0) } ?? " ")
-                    .font(.system(size: 9))
+            HStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 0) {
+                    RootHomeInlineMetricView(metric: displayed, valueOpacity: state.isHistorical.rootHomeHistoricalValueOpacity)
+                    if let date = displayed.lastCalculatedAt {
+                        Text(Self.lastCalculatedCaption(at: date))
+                            .font(.system(size: 10))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .accessibilityHidden(true)
+                    }
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(ConstantsAppColors.secondaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .opacity(displayed.lastCalculatedAt == nil ? 0 : 1)
                     .accessibilityHidden(true)
             }
+            .frame(maxWidth: .infinity, minHeight: Layout.height, alignment: isIOB ? .leading : .trailing)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel(metric?.accessibilityName(isIOB: isIOB) ?? (isIOB ? "IOB" : "COB"))
         .accessibilityValue(displayed.lastCalculatedAt.map {

@@ -35,6 +35,33 @@ final class FollowerSettingsTests: XCTestCase {
                                                  sectionTitle: nil, terms: ["sensor"]))
     }
 
+    func testAlarmSearchUsesExistingScheduleForSpecificDanishQueries() throws {
+        var row = SettingsRow(id: "alertsAndNotifications.alerts", title: "Alarmer")
+        func search(_ query: String) -> SettingsRow? {
+            SettingsRootSearch.result(row, sectionTitle: nil, sectionID: 20, terms: query.split(separator: " "))
+        }
+        for query in ["MÅLTIDSRO", "Lydløs", "Højt om lidt", "alarmer    højt om lidt"] {
+            let result = try XCTUnwrap(search(query))
+            XCTAssertEqual(result.id, "alerts.alerts")
+            XCTAssertEqual(result.detail, "Alarmer")
+            XCTAssertNotNil(result.action)
+        }
+        XCTAssertEqual(search("lyd")?.id, row.id)
+        XCTAssertNil(search("måltidsro ampul"))
+        row.isEnabled = false
+        XCTAssertEqual(search("lydløs")?.isEnabled, false)
+        row.isVisible = false
+        XCTAssertNil(search("lydløs"))
+    }
+
+    func testInstalledVersionUsesBundleBuildWhenAvailable() {
+        var info = ["CFBundleShortVersionString": "7.1.1"]
+        XCTAssertEqual(SettingsAppInfo.installedVersion(info: info), "7.1.1")
+        info["CFBundleVersion"] = "1234"
+        XCTAssertEqual(SettingsAppInfo.installedVersion(info: info), "7.1.1 (1234)")
+        XCTAssertEqual(SettingsAppInfo.installedVersion(info: nil), "—")
+    }
+
     // MARK: - Connection presentation
 
     func testNightscoutRequiresEnabledValidURL() {

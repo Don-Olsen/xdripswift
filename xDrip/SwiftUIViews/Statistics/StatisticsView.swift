@@ -26,8 +26,6 @@ struct StatisticsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            periodHeader
-
             contentArea
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
@@ -40,10 +38,8 @@ struct StatisticsView: View {
                 Button {
                     isShowingReportGenerator = true
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: StatisticsReportButton.systemImage)
-                        Text(Texts_Common.reportGenerateTitle)
-                    }
+                    Label(Texts_Common.reportGenerateTitle, systemImage: StatisticsReportButton.systemImage)
+                        .labelStyle(.iconOnly)
                 }
                 .tint(ConstantsAppColors.toolbarAction)
             }
@@ -81,6 +77,7 @@ struct StatisticsView: View {
                 phoneContent(analytics: analytics)
             }
         } else {
+            periodPicker
             StatisticsEmptyStateView()
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -92,7 +89,7 @@ struct StatisticsView: View {
         TabView(selection: $selectedPage) {
             ForEach(StatisticsPage.allCases) { page in
                 StatisticsPageScrollView {
-                    pagePicker
+                    statisticsControls
                     pageContent(page, analytics: analytics)
                 }
                 .tag(page)
@@ -107,7 +104,7 @@ struct StatisticsView: View {
     private func ipadContent(analytics: GlucoseReportAnalytics, width: CGFloat) -> some View {
         ScrollView {
             VStack(spacing: 14) {
-                pagePicker
+                statisticsControls
                     .frame(maxWidth: 520)
 
                 if selectedPage == .cgmData {
@@ -158,46 +155,76 @@ struct StatisticsView: View {
         }
     }
 
-    private var pagePicker: some View {
-        Picker(Texts_Common.statisticsSection, selection: $selectedPage) {
-            ForEach(StatisticsPage.allCases) { page in
-                Text(page.title)
-                    .tag(page)
-            }
+    private var statisticsControls: some View {
+        let layout = dynamicTypeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            pagePicker
+            periodPicker
+                .font(.subheadline.weight(.semibold))
+                .layoutPriority(1)
         }
-        .pickerStyle(.segmented)
+    }
+
+    @ViewBuilder private var pagePicker: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            let layout = dynamicTypeSize >= .accessibility3
+                ? AnyLayout(VStackLayout(spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 4))
+            layout {
+                ForEach(StatisticsPage.allCases) { page in
+                    Button { selectedPage = page } label: {
+                        Text(page.title)
+                            .font(.subheadline.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(page == selectedPage ? Color(.systemGray4) : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 10))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(page == selectedPage ? .isSelected : [])
+                }
+            }
+            .padding(4)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        } else {
+            Picker(Texts_Common.statisticsSection, selection: $selectedPage) {
+                ForEach(StatisticsPage.allCases) { page in
+                    Text(page.title).tag(page)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
     }
 
     @ViewBuilder private var periodPicker: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            periodControl.pickerStyle(.menu)
-        } else {
-            periodControl.pickerStyle(.segmented)
-        }
-    }
-
-    private var periodControl: some View {
-        Picker(Texts_Common.statisticsPeriod, selection: $viewModel.selectedPeriod) {
-            ForEach(viewModel.selectablePeriods.isEmpty ? [viewModel.selectedPeriod] : viewModel.selectablePeriods) { period in
-                Text(period.title)
-                    .tag(period)
+        let periods = viewModel.selectablePeriods
+        let title = viewModel.selectedPeriod.optionTitle
+        if periods.count > 1 {
+            Menu {
+                Picker(Texts_Common.statisticsPeriod, selection: $viewModel.selectedPeriod) {
+                    ForEach(periods) { period in
+                        Text(period.optionTitle).tag(period)
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(title)
+                    Image(systemName: "chevron.down").font(.caption.weight(.bold))
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
+            .accessibilityLabel(Texts_Common.statisticsPeriod)
+            .accessibilityValue(title)
+        } else if !periods.isEmpty || viewModel.analytics?.hasData == true {
+            Text(title)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(Texts_Common.statisticsPeriod)
+                .accessibilityValue(title)
         }
-    }
-
-    private var periodHeader: some View {
-        VStack(spacing: 0) {
-            periodPicker
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 8)
-                .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .pad ? 560 : .infinity)
-
-            Divider()
-                .overlay(Color(.separator))
-        }
-        .frame(maxWidth: .infinity)
-        .background(Color(.systemGroupedBackground))
     }
 
 }
@@ -206,6 +233,7 @@ struct StatisticsView: View {
 /// proof that an iPhone or Apple Watch delivered a notification.
 private struct StatisticsLowSoonCard: View {
     let summary: LowSoonStatisticsSummary
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private func formatted(_ value: Double?) -> String {
         guard let value, value.isFinite else { return "–" }
@@ -239,14 +267,18 @@ private struct StatisticsLowSoonCard: View {
     }
 
     private func row(_ title: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        return layout {
             Text(title)
                 .foregroundStyle(Color(.colorSecondary))
-            Spacer(minLength: 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Text(value)
                 .monospacedDigit()
         }
         .font(.subheadline)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -294,10 +326,10 @@ private struct StatisticsCGMDataPage: View {
         StatisticsSection(title: Texts_Common.statisticsTimeInRange, detail: "TIR") {
             StatisticsRangeCard(usesMgDl: analytics.usesMgDl, buckets: analytics.rangeDistribution.timeInRangeBuckets(usesMgDl: analytics.usesMgDl))
         }
+        StatisticsSummaryView(analytics: analytics)
         StatisticsSection(title: Texts_Common.statisticsTimeInTightRange, detail: "TITR") {
             StatisticsRangeCard(usesMgDl: analytics.usesMgDl, buckets: analytics.tightRangeDistribution.tightRangeBuckets(usesMgDl: analytics.usesMgDl))
         }
-        StatisticsSummaryView(analytics: analytics)
     }
 }
 
@@ -325,19 +357,6 @@ private struct StatisticsSummaryView: View {
 
     var body: some View {
         LazyVGrid(columns: columns, spacing: tileSpacing) {
-            tile(Texts_Common.averageStatistics, GlucoseReportFormatting.glucose(analytics.averageMgDl, usesMgDl: analytics.usesMgDl), Texts_Common.statisticsAverageGlucose)
-            tile(Texts_Common.statisticsGMI, GlucoseReportFormatting.gmi(analytics.gmiPercentage, usesIFCC: usesIFCC), Texts_Common.statisticsCGMEstimate)
-            tile(
-                Texts_Common.cvStatistics,
-                GlucoseReportFormatting.percentage(analytics.coefficientOfVariation),
-                String(format: Texts_Common.statisticsTargetLessThanOrEqual, GlucoseReportFormatting.percentage(GlucoseReportClinicalConstants.coefficientOfVariationTargetPercentage)),
-                gauge: StatisticsGauge(
-                    value: analytics.coefficientOfVariation,
-                    target: GlucoseReportClinicalConstants.coefficientOfVariationTargetPercentage,
-                    upperBound: 50,
-                    isLowerBetter: true
-                )
-            )
             tile(
                 Texts_Common.statisticsDataCapture,
                 GlucoseReportFormatting.percentage(analytics.dataCapturePercentage),
@@ -349,6 +368,19 @@ private struct StatisticsSummaryView: View {
                     isLowerBetter: false
                 )
             )
+            tile(
+                Texts_Common.cvStatistics,
+                GlucoseReportFormatting.percentage(analytics.coefficientOfVariation),
+                String(format: Texts_Common.statisticsTargetLessThanOrEqual, GlucoseReportFormatting.percentage(GlucoseReportClinicalConstants.coefficientOfVariationTargetPercentage)),
+                gauge: StatisticsGauge(
+                    value: analytics.coefficientOfVariation,
+                    target: GlucoseReportClinicalConstants.coefficientOfVariationTargetPercentage,
+                    upperBound: 50,
+                    isLowerBetter: true
+                )
+            )
+            tile(Texts_Common.averageStatistics, GlucoseReportFormatting.glucose(analytics.averageMgDl, usesMgDl: analytics.usesMgDl), Texts_Common.statisticsAverageGlucose)
+            tile(Texts_Common.statisticsGMI, GlucoseReportFormatting.gmi(analytics.gmiPercentage, usesIFCC: usesIFCC), Texts_Common.statisticsCGMEstimate)
         }
     }
 
@@ -370,7 +402,7 @@ private struct StatisticsSummaryView: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -443,7 +475,10 @@ private struct StatisticsRangeCard: View {
     var body: some View {
         StatisticsCard {
             if let primary = buckets.first(where: { $0.key == .inRange || $0.key == .tightRange }) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                let primaryLayout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+                primaryLayout {
                     Text(GlucoseReportFormatting.percentage(primary.wholePercentage))
                         .font(.largeTitle.weight(.semibold))
                         .monospacedDigit()
@@ -868,6 +903,7 @@ private struct StatisticsDailyPatternCard: View {
 }
 
 private struct StatisticsSection<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let title: String
     let detail: String?
     @ViewBuilder let content: Content
@@ -880,16 +916,19 @@ private struct StatisticsSection<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+            layout {
                 Text(title)
-                    .font(.system(size: ConstantsStatistics.chartAxisLabelFontSize + 5, weight: .semibold))
+                    .font(.headline)
                     .foregroundStyle(Color(.colorPrimary))
-
-                Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
 
                 if let detail {
                     Text(detail)
-                        .font(.system(size: ConstantsStatistics.chartAxisLabelFontSize + 2, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color(.colorSecondary))
                         .monospacedDigit()
                 }
@@ -921,7 +960,7 @@ private struct StatisticsCard<Content: View>: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 

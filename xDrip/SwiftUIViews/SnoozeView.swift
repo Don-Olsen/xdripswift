@@ -94,11 +94,11 @@ struct SnoozeView: View {
             
             if let until = silenceUntil, until > now {
                 Section {
-                    HStack {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text("Lydløs til \(until.formatted(date: .omitted, time: .shortened))")
                             .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button("Afslut") { SelectiveAlarmSilence.end() }
+                        Button("Afslut lydløs") { SelectiveAlarmSilence.end() }
+                            .frame(minHeight: 44)
                             .buttonStyle(.borderless)
                     }
                 }
@@ -106,11 +106,11 @@ struct SnoozeView: View {
 
             if let period = mealQuiet.activePeriod(at: now) {
                 Section {
-                    HStack {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text("Måltidsro til \(period.until.formatted(date: .omitted, time: .shortened))")
                             .foregroundStyle(Color(.colorPrimary))
-                        Spacer()
-                        Button("Afslut") { mealQuiet.end(reason: "Afsluttet af brugeren", at: Date()) }
+                        Button("Afslut måltidsro") { mealQuiet.end(reason: "Afsluttet af brugeren", at: Date()) }
+                            .frame(minHeight: 44)
                             .buttonStyle(.borderless)
                     }
                 } footer: {

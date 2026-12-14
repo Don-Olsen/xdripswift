@@ -246,6 +246,7 @@ struct GlucoseChartBasalLayout {
 /// The view does not load or mutate chart data. `GlucoseChartState` is the boundary between the
 /// cached state manager and this renderer.
 struct GlucoseChartView: View {
+    @ScaledMetric(relativeTo: .footnote) private var hourWidth: CGFloat = 26
     private var therapySeries = TherapyChartSeries()
     private var reservesTherapyDomainWhileLoading = false
     private var renderBasalDownwards = false
@@ -543,7 +544,19 @@ struct GlucoseChartView: View {
             return miniChartXAxisLabelDates()
         }
 
-        return ConstantsGlucoseChartSwiftUI.xAxisDates(from: visibleStartDate, to: renderedXScaleEndDate(), everyHours: everyHours)
+        let end = renderedXScaleEndDate()
+        let interval = usesMainChartYAxisContext
+            ? Self.hourSpacing(base: everyHours, duration: end.timeIntervalSince(visibleStartDate),
+                               width: chartWidth, labelWidth: hourWidth)
+            : everyHours
+        return ConstantsGlucoseChartSwiftUI.xAxisDates(from: visibleStartDate, to: end, everyHours: interval)
+    }
+
+    /// Keep whole hour labels on a familiar clock grid even on a narrow, zoomed display.
+    static func hourSpacing(base: Int, duration: TimeInterval, width: CGFloat, labelWidth: CGFloat) -> Int {
+        guard width > 60, duration > 0 else { return base }
+        let required = duration / 3600 * (labelWidth + 6) / (width - 54)
+        return [1, 2, 3, 4, 6, 8, 12, 24].first { $0 >= base && Double($0) >= required } ?? 24
     }
 
     private func miniChartXAxisLabelDates() -> [Date] {
@@ -1255,7 +1268,11 @@ struct GlucoseChartView: View {
                                 .foregroundStyle(ConstantsGlucoseChartSwiftUI.xAxisLabelColor)
                                 .font(.footnote)
                                 .monospacedDigit()
-                                .frame(width: ConstantsGlucoseChartSwiftUI.xAxisLabelWidth, alignment: .center)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.65)
+                                .frame(width: usesMainChartYAxisContext
+                                    ? max(hourWidth, ConstantsGlucoseChartSwiftUI.xAxisLabelWidth)
+                                    : ConstantsGlucoseChartSwiftUI.xAxisLabelWidth, alignment: .center)
                                 .offset(x: chartType.xAxisLabelOffsetX(), y: chartType.xAxisLabelOffsetY())
                         }
                     }

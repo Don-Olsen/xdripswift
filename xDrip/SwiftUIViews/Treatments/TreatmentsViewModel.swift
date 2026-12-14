@@ -19,6 +19,9 @@ import OSLog
     // MARK: - @Published properties
 
     private(set) var mealContinuations: Set<NSManagedObjectID> = []
+    // Published with filteredTreatments. The temporary override never changes stored filters.
+    private(set) var hiddenByFilters = 0
+    private(set) var showingAllForDay = false
     @Published private(set) var filteredTreatments: [TreatmentSnapshot] = []
     @Published private(set) var selectedDateDayName = ""
     @Published private(set) var showBasalFilter = UserDefaults.standard.dataFlowPolicy.showsPumpData
@@ -221,6 +224,7 @@ import OSLog
             return
         }
         allTreatments = snapshots
+        if lastSettings.filters != settings.filters { showingAllForDay = false }
         lastSettings = settings
         loadedTreatmentRevision = revision
         loadedCalendar = calendarProvider()
@@ -242,6 +246,7 @@ import OSLog
             reloadTreatments()
             return
         }
+        if lastSettings.filters != settings.filters { showingAllForDay = false }
         lastSettings = settings
         syncFilterSettingsFromUserDefaults()
         // Snapshot formatting reads current units/thresholds, and quick-carbs controls redraw
@@ -267,6 +272,7 @@ import OSLog
     func selectedDateChanged(_ newDate: Date) {
         let now = clock()
         let calendar = calendarProvider()
+        showingAllForDay = false
         selectedDate = calendar.startOfDay(for: min(newDate, now))
         followsCurrentDay = calendar.isDate(selectedDate, inSameDayAs: now)
         updateDayName()
@@ -279,6 +285,12 @@ import OSLog
     func handleCurrentDayChanged() {
         guard updateSelectedDayIfNeeded() else { return }
         reloadTreatments()
+    }
+
+    func toggleShowAllForDay() {
+        guard hiddenByFilters > 0 else { return }
+        showingAllForDay.toggle()
+        applyFilters()
     }
 
     func toggleSmallBolusFilter() {
@@ -390,6 +402,7 @@ import OSLog
     @discardableResult private func updateSelectedDayIfNeeded() -> Bool {
         let today = calendarProvider().startOfDay(for: clock())
         guard followsCurrentDay, selectedDate != today else { return false }
+        showingAllForDay = false
         selectedDate = today
         updateDayName()
         datePickerReset = UUID()
@@ -411,50 +424,38 @@ import OSLog
         let calendar = calendarProvider()
         let selectedDayIsToday = calendar.isDate(selectedDate, inSameDayAs: clock())
 
-        filteredTreatments = allTreatments.filter { treatment in
+        let dayRows = allTreatments.filter { treatment in
             calendar.isDate(treatment.date, inSameDayAs: selectedDate) ||
                 (treatment.isPlannedMeal && selectedDayIsToday)
         }
 
-        if !showBolusTreatments {
-            filteredTreatments.removeAll(where: { $0.treatmentType == .Insulin })
-        } else if !showSmallBolusTreatments {
-            filteredTreatments.removeAll {
-                $0.treatmentType == .Insulin && $0.rawValue < UserDefaults.standard.smallBolusTreatmentThreshold
+        let threshold = UserDefaults.standard.smallBolusTreatmentThreshold
+        let matchingRows = dayRows.filter { row in
+            switch row.treatmentType {
+            case .Insulin: return showBolusTreatments && (showSmallBolusTreatments || !(row.rawValue < threshold))
+            case .Carbs: return showCarbsTreatments
+            case .Basal, .AutomaticBasal: return showBasalTreatments
+            case .BgCheck: return showBgCheckTreatments
+            case .BasalInjection: return showBasalInjectionTreatments
+            case .Note: return showNoteTreatments
+            default: return true
             }
         }
-
-        if !showCarbsTreatments {
-            filteredTreatments.removeAll(where: { $0.treatmentType == .Carbs })
-        }
-
-        if !showBasalTreatments {
-            filteredTreatments.removeAll(where: { $0.treatmentType == .Basal || $0.treatmentType == .AutomaticBasal })
-        }
-
-        if !showBgCheckTreatments {
-            filteredTreatments.removeAll(where: { $0.treatmentType == .BgCheck })
-        }
-
-        // Injection visibility is independent of both general Notes and pump basal rates.
-        if !showBasalInjectionTreatments {
-            filteredTreatments.removeAll(where: { $0.treatmentType == .BasalInjection })
-        }
-
-        if !showNoteTreatments {
-            filteredTreatments.removeAll(where: { $0.treatmentType == .Note })
-        }
+        hiddenByFilters = dayRows.count - matchingRows.count
+        if hiddenByFilters == 0 { showingAllForDay = false }
+        let visibleRows = showingAllForDay ? dayRows : matchingRows
         let store = MealPlanMetadataStore.shared
         if store.revision != displayedMealLinkRevision {
             linkedBolusIDs.removeAll(keepingCapacity: true)
             displayedMealLinkRevision = store.revision
         }
-        mealContinuations = TreatmentSnapshot.mealContinuations(in: filteredTreatments) { mealID in
+        mealContinuations = TreatmentSnapshot.mealContinuations(in: visibleRows) { mealID in
             if let cached = linkedBolusIDs[mealID] { return cached }
             let bolusID = try? store.metadata(for: mealID)?.bolusUUID
             linkedBolusIDs[mealID] = bolusID
             return bolusID
         }
+        filteredTreatments = visibleRows
     }
 
     private func updateDayName() {

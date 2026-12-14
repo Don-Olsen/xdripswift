@@ -35,7 +35,7 @@ struct MainViewDataSourceView: View {
             if (watchState.activeSensorDescription != "" || watchState.sensorAgeInMinutes > 0) || !watchState.isMaster {
                 sensorLifetimeProgressView
                 
-                HStack(alignment: .center) {
+                HStack(alignment: .center, spacing: 3) {
                     if !watchState.isMaster {
                         HStack(alignment: .center, spacing: isSmallScreen ? 2 : 4) {
                             Circle()
@@ -51,12 +51,12 @@ struct MainViewDataSourceView: View {
                                 .foregroundStyle(watchState.getFollowerBackgroundKeepAliveColor())
                             
                             Text(watchState.followerDataSourceType.shortDescription)
+                                .accessibilityLabel(watchState.followerDataSourceType.description)
                                 .font(.system(size: textSize, weight: .medium))
-                                .minimumScaleFactor(0.2)
+                                .minimumScaleFactor(0.85)
                                 .allowsTightening(true)
                                 .lineLimit(1)
                         }
-                        .layoutPriority(1)
                     } else {
                         HStack(alignment: .center, spacing: isSmallScreen ? 2 : 4) {
                             if let sensorNoiseIndicatorColor = watchState.sensorNoiseIndicatorColor() {
@@ -71,20 +71,23 @@ struct MainViewDataSourceView: View {
                             }
 
                             Text(watchState.activeSensorDescription)
+                                .accessibilityLabel(watchState.activeSensorDescription)
                                 .font(.system(size: textSize, weight: .medium))
-                                .minimumScaleFactor(0.2)
+                                .minimumScaleFactor(0.85)
                                 .allowsTightening(true)
                                 .lineLimit(1)
                         }
-                        .layoutPriority(1)
                     }
                     
-                    Spacer()
-                    
+                    Spacer(minLength: 0)
+
                     if watchState.sensorAgeInMinutes > 0 {
                         Text(watchState.activeSensorLifetimeText())
                             .font(.system(size: textSize))
                             .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .layoutPriority(1)
                             .foregroundStyle(watchState.activeSensorProgress().textColor)
                     }
                 }

@@ -266,3 +266,6 @@
 "homeAllPaused" = "All alerts paused until %@";
 "homeSilentUntil" = "Silent until %@";
 "homeIndividualPaused" = "%@ paused until %@";
+
+"homeFullStatistics" = "Show all metrics on Home";
+"homeOriginalHint" = "Touch and hold for original readings.";

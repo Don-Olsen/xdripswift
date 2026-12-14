@@ -40,10 +40,10 @@ struct PenCartridgeSplitEditor: View {
             Form {
                 if request.allowsCartridgeChoice {
                     Section {
-                        Picker("Ampul til resten", selection: $startsNewCartridge) {
-                            Text("Nuværende ampul").tag(false)
-                            Text("Ny ampul").tag(true)
-                        }
+                        cartridgeChoice("Nuværende ampul", new: false)
+                        cartridgeChoice("Ny ampul", new: true)
+                    } header: {
+                        Text("Ampul til resten")
                     } footer: {
                         Text("Vælg nuværende ampul, hvis du allerede har registreret skiftet.")
                     }
@@ -64,7 +64,7 @@ struct PenCartridgeSplitEditor: View {
                         .frame(minHeight: 44)
                     }
                     if let old = validOldUnits {
-                        amountRow("Fra ny ampul", value: request.totalUnits - old)
+                        amountRow(startsNewCartridge ? "Fra ny ampul" : "Fra nuværende ampul", value: request.totalUnits - old)
                             .accessibilityIdentifier("penCartridge.split.newUnits")
                     } else {
                         Text("Angiv 0–\(PenDoseDisplayFormatter.insulinInput(request.totalUnits)) E fra den gamle ampul i pennens trin på \(PenDoseDisplayFormatter.insulinInput(request.penStepUnits)) E.")
@@ -116,6 +116,24 @@ struct PenCartridgeSplitEditor: View {
         .colorScheme(.dark)
     }
 
+    private func cartridgeChoice(_ title: String, new: Bool) -> some View {
+        let selected = startsNewCartridge == new
+        return Button {
+            startsNewCartridge = new
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? ConstantsAppColors.accent : Color.secondary)
+                    .accessibilityHidden(true)
+                Text(title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private var validOldUnits: Double? {
         guard let units = PenCartridgeDisplay.units(oldUnitsText, minimum: 0),
               request.totalUnits.isFinite, units <= request.totalUnits,
@@ -161,7 +179,7 @@ struct PenCartridgeHomeRow: View {
         .font(.subheadline)
         .padding(.horizontal, 10)
         .background(RoundedRectangle(cornerRadius: ConstantsHomeView.standardCornerRadius)
-            .fill(Color(uiColor: .secondarySystemBackground)))
+            .fill(isLow ? Color.orange.opacity(0.14) : Color(uiColor: .secondarySystemBackground)))
         .buttonStyle(.plain)
     }
 

@@ -33,7 +33,7 @@ struct RootHomeForecastInformation: Identifiable {
     let isLongHorizon: Bool
 }
 
-/// Only this compact control intercepts taps; the surrounding chart keeps its pan gesture.
+/// Separate from the plot so text never covers a treatment or intercepts a pan.
 struct RootHomeForecastBadge: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let information: RootHomeForecastInformation
@@ -43,16 +43,25 @@ struct RootHomeForecastBadge: View {
         Button(action: showInformation) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("\(information.kind) · \(information.unit)")
-                        .fontWeight(.semibold)
                     if let status = information.status {
+                        heading
                         Text(status).foregroundStyle(ConstantsAppColors.secondaryText)
-                    } else if !dynamicTypeSize.isAccessibilitySize {
-                        // Large accessibility text keeps this entry compact over the plot.
-                        // The same button opens every horizon value in the existing detail sheet.
+                    } else if dynamicTypeSize.isAccessibilitySize {
+                        // The existing detail sheet has room for every horizon at full size.
+                        heading
+                    } else {
                         ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 8) { forecastValues }
-                            VStack(alignment: .leading, spacing: 2) { forecastValues }
+                            HStack(spacing: 10) {
+                                heading.fixedSize()
+                                forecastValues
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                heading
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(spacing: 10) { forecastValues }
+                                    VStack(alignment: .leading, spacing: 2) { forecastValues }
+                                }
+                            }
                         }
                         .monospacedDigit()
                     }
@@ -62,6 +71,7 @@ struct RootHomeForecastBadge: View {
                             .foregroundStyle(.orange)
                     }
                 }
+                Spacer(minLength: 0)
                 Image(systemName: "info.circle")
                     .font(.body)
                     .accessibilityHidden(true)
@@ -72,8 +82,9 @@ struct RootHomeForecastBadge: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .frame(minHeight: 44, alignment: .leading)
-            .background(ConstantsAppColors.homePanelBackground.opacity(0.92),
-                in: RoundedRectangle(cornerRadius: 8))
+            .fixedSize(horizontal: false, vertical: true)
+            .background(ConstantsAppColors.homePanelBackground,
+                in: RoundedRectangle(cornerRadius: 12))
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
@@ -81,6 +92,10 @@ struct RootHomeForecastBadge: View {
         .accessibilityHint(GlucoseForecastTexts.text("forecast.detailsAction",
             fallback: "Show forecast information"))
         .accessibilityValue(information.reference)
+    }
+
+    private var heading: some View {
+        Text("\(information.kind) · \(information.unit)").fontWeight(.semibold)
     }
 
     private var forecastValues: some View {
@@ -242,7 +257,7 @@ struct RootHomeMainChartView: View {
         static let rangeOverlayMinimumWidth: CGFloat = 70
     }
 
-    var body: some View {
+    private var interactivePlot: some View {
         GeometryReader { geometry in
             ZStack(alignment: .top) {
                 GlucoseChartView(
@@ -318,14 +333,6 @@ struct RootHomeMainChartView: View {
                 )
                 .clipped()
 
-                if forecastHorizonMinutes != 0 {
-                    forecastBadge
-                        .frame(maxWidth: max(0, geometry.size.width - 55), alignment: .leading)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(.leading, 7)
-                        .padding(.top, 5)
-                }
-
                 if rangeOverlay.value {
                     HStack(spacing: 4) {
                         Text("\(Int(selectedRange.rawValue))")
@@ -355,6 +362,13 @@ struct RootHomeMainChartView: View {
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            interactivePlot.frame(minHeight: 140)
+            if forecastHorizonMinutes != 0 { forecastBadge }
         }
         .task(id: seriesKey) {
             guard scenePhase == .active else { return }

@@ -13,7 +13,13 @@ import Foundation
 final class StatisticsViewModel: ObservableObject {
     @Published var selectedPeriod: GlucoseReportPeriod = .ninety {
         didSet {
-            guard oldValue != selectedPeriod, !isLoadingAvailability else { return }
+            guard oldValue != selectedPeriod else { return }
+            // Never show the previous period's numbers under the newly selected title.
+            if analytics != nil {
+                isLoading = true
+                analytics = nil
+            }
+            guard !isLoadingAvailability else { return }
             loadAnalytics()
         }
     }

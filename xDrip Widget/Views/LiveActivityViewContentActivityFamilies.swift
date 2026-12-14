@@ -87,9 +87,10 @@ struct LiveActivityViewContentActivityFamiliesState: View {
                     } else {
                         HStack(alignment: .center, spacing: 6) {
                             Text("\(state.bgReadingDate?.formatted(date: .omitted, time: .shortened) ?? "--:--")")
-                                .font(.subheadline)
-                                .foregroundStyle(Color("colorTertiary"))
-                                .minimumScaleFactor(0.2)
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(Color("colorSecondary"))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
 
                             deviceStatusIcon
                         }

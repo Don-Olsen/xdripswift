@@ -578,6 +578,27 @@ import SwiftUI
         XCTAssertEqual(records.first?.carbohydrateRatioGramsPerUnit, 10)
     }
 
+    func testAutomaticInsulinLabelRequiresActualAutofillEvenForIdenticalText() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let calculator = fixture.calculator { date, _ in
+            Fixture.snapshot(at: date, glucose: 145, insulin: 1)
+        }
+        defer { calculator.stop() }
+        calculator.carbohydratesText = "35"
+        XCTAssertFalse(PenDoseCalculatorScreen.showsAutomaticDose(calculator))
+        await calculator.calculate()
+        let units = try XCTUnwrap(calculator.suggestedUnits)
+        XCTAssertTrue(PenDoseCalculatorScreen.showsAutomaticDose(calculator))
+        calculator.insulinToLogText = PenDoseDisplayFormatter.insulinInput(units)
+        XCTAssertFalse(PenDoseCalculatorScreen.showsAutomaticDose(calculator))
+        calculator.insulinToLogText = ""
+        XCTAssertFalse(PenDoseCalculatorScreen.showsAutomaticDose(calculator))
+        calculator.copySuggestion()
+        XCTAssertTrue(PenDoseCalculatorScreen.showsAutomaticDose(calculator))
+        XCTAssertTrue(fixture.treatments.isEmpty)
+    }
+
     func testOpeningCarbohydrateHelpFreezesAutomaticInsulinWhenLaterCOBChanges() async throws {
         let fixture = try Fixture(); defer { fixture.cleanup() }
         var afterFood = false

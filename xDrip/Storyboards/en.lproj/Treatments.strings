@@ -15,6 +15,12 @@
 "treatments_success" = "Success";
 "treatments_sync_complete" = "Synchronization complete.";
 "treatments_filterTreatmentsLabel" = "Filter";
+"treatments_quickCarbs" = "Fast carbs";
+"treatments_setGrams" = "Set grams";
+"treatments_hidden" = "Filter · %ld hidden";
+"treatments_showAll" = "Show all";
+"treatments_allVisible" = "Showing all";
+"treatments_resumeFilters" = "Apply filters";
 "treatments_cannotStoreFutureBGCheck" = "You cannot store a BG Check in the future.\n\nIt will be stored at the actual time.";
 "treatments_automaticBasal" = "Automatic Basal";
 

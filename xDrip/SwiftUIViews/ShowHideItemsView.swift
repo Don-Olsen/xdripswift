@@ -9,6 +9,11 @@
 import SwiftUI
 
 struct ShowHideItemsView: View {
+    var showReadings: (() -> Void)? = nil
+    var showAdjustments: (() -> Void)? = nil
+    @AppStorage(UserDefaults.Key.showMiniChart.rawValue) private var hidesMiniChart = !UserDefaults.standard.showMiniChart
+    @AppStorage(UserDefaults.Key.showStatistics.rawValue) private var hidesStatistics = !UserDefaults.standard.showStatistics
+    @AppStorage("homeExpandedStatistics") private var expandedStatistics = false
     @Environment(\.presentationMode) private var presentationMode
 
     // These legacy keys store the inverse of the visible switch. Observe them directly
@@ -46,6 +51,26 @@ struct ShowHideItemsView: View {
                     ))
                 }
 
+                Section {
+                    Toggle(Texts_SettingsView.showMiniChart, isOn: Binding(
+                        get: { !hidesMiniChart }, set: { hidesMiniChart = !$0 }))
+                    Toggle(Texts_SettingsView.labelShowStatistics, isOn: Binding(
+                        get: { !hidesStatistics }, set: { hidesStatistics = !$0 }))
+                    if !hidesStatistics && UIDevice.current.userInterfaceIdiom == .phone {
+                        Toggle(RootHomeText.label("homeFullStatistics", "Show all metrics on Home"),
+                               isOn: $expandedStatistics)
+                    }
+                }
+                if let showReadings, let showAdjustments {
+                    Section {
+                        Button(action: showReadings) {
+                            Label(RootHomeText.label("homeReadings", "Readings"), systemImage: "drop")
+                        }
+                        Button(action: showAdjustments) {
+                            Label(Texts_HomeView.postProcessingTitle, systemImage: "dial.medium")
+                        }
+                    }
+                }
                 Section(header: Text(Texts_HomeView.showHideAdditionalItemsTitle)) {
                     Toggle(Texts_SettingsView.labelSpeakBgReadings, isOn: $speakReadings)
                     Toggle(Texts_SettingsView.preferLargeSnoozeScreen, isOn: $preferLargeSnoozeScreen)

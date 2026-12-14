@@ -110,16 +110,21 @@ struct FoodReviewView: View {
     @FocusState private var editing: Bool
     @State private var selectingFood: FoodLine?
     @State private var manualLineID: UUID?
+    @State private var requestedPortion: UUID?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { reviewForm }
+    }
+
+    private var reviewForm: some View {
+        ScrollViewReader { reader in
             Form {
                 if let preview, !review.isPackage {
                     Section {
                         Image(uiImage: preview)
                             .resizable().scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: typeSize.isAccessibilitySize ? 112 : 154)
+                            .frame(maxWidth: .infinity, maxHeight: typeSize.isAccessibilitySize ? 126 : 200)
                             .accessibilityLabel("Dit madfoto")
                     }
                     .listRowBackground(Color.clear)
@@ -147,12 +152,12 @@ struct FoodReviewView: View {
                     ForEach($review.lines) { $line in
                         Section {
                             if !review.isPackage {
-                                foodHeading(line)
+                                foodHeading(line).id(line.id)
                                 if !line.savedBasis { choices(for: line) }
                             }
                             FoodPartFields(line: $line, isPackage: review.isPackage,
                                            packageText: $review.packageText, packageUnit: $review.packageUnit,
-                                           startEditing: manualLineID == line.id)
+                                           startEditing: manualLineID == line.id, requestedPortion: $requestedPortion)
                         }
                     }
                     Section {
@@ -234,24 +239,33 @@ struct FoodReviewView: View {
                         .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                     }
                     .padding(.horizontal).padding(.vertical, 8).background(.regularMaterial)
+                } else if let missing = review.pendingPhotoInput {
+                    Button {
+                        if missing.needsFoodChoice {
+                            openFood(missing)
+                        } else {
+                            requestedPortion = missing.id
+                            reader.scrollTo(missing.id, anchor: .center)
+                        }
+                    } label: {
+                        VStack(spacing: 2) {
+                            Label(missing.photoInputTitle, systemImage: missing.needsFoodChoice ? "magnifyingglass" : "pencil")
+                                .font(.headline)
+                            if review.lines.count > 1, !missing.name.isEmpty, missing.name != "Vælg madvare" {
+                                Text(missing.name).font(.subheadline)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                    }
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                    .padding(.horizontal).padding(.vertical, 8).background(.regularMaterial)
                 } else {
-                    Text(incompleteText)
+                    Text(review.missingInputTitle)
                         .font(.subheadline).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity).padding().background(.regularMaterial)
                 }
             }
         }
-    }
-
-    private var incompleteText: String {
-        if !review.isPackage, let missing = review.lines.first(where: { $0.part == nil }) {
-            if missing.name.isEmpty || missing.name == "Vælg madvare" || !missing.visualChoices.isEmpty {
-                return "Vælg madvaren for at fortsætte"
-            }
-            return missing.carbs.isEmpty ? "Vælg eller ret " + missing.name.lowercased() :
-                "Angiv din portion af " + missing.name.lowercased()
-        }
-        return review.missingInputTitle
     }
 
     private var productHeader: some View {
@@ -330,7 +344,8 @@ struct FoodReviewView: View {
                     .font(.headline)
                     .foregroundStyle(placeholder && !choosing ? Color.accentColor : Color(uiColor: .label))
                 if let contribution {
-                    Text(contribution).font(.subheadline).foregroundStyle(Color(uiColor: .secondaryLabel))
+                    Text(contribution).font(.subheadline.weight(.medium)).monospacedDigit()
+                        .foregroundStyle(Color(uiColor: .secondaryLabel))
                 } else if line.isPartialFruit, let basis = line.basisText {
                     Text("Kulhydrat · " + basis).font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -458,8 +473,31 @@ private extension FoodBasis {
     }
 }
 
-private extension FoodReview {
-    var hasEstimate: Bool { lines.contains { $0.proposal != nil } }
+extension FoodReview {
+    fileprivate var hasEstimate: Bool { lines.contains { $0.proposal != nil } }
+
+    // Only guide the next edit. Transfer still requires a fully reviewed meal.
+    var pendingPhotoInput: FoodLine? {
+        guard !isPackage, !unresolved, !needsConfirmationOfCode,
+              let line = lines.first(where: { $0.part == nil }),
+              line.needsFoodChoice || line.basisText != nil else { return nil }
+        return line
+    }
+}
+
+extension FoodLine {
+    var needsFoodChoice: Bool { !savedBasis && (carbs.isEmpty || !visualChoices.isEmpty) }
+
+    var photoInputTitle: String {
+        if needsFoodChoice { return "Vælg madvare" }
+        switch unit {
+        case .portion: return "Angiv antal"
+        case .ml: return "Angiv mængde"
+        case .g:
+            return usesReference && FoodReference.lookup(name)?.usesPeeledCitrusWeight == true
+                ? "Angiv vægt uden skræl" : "Angiv vægt"
+        }
+    }
 }
 
 private struct FoodPartFields: View {
@@ -468,6 +506,8 @@ private struct FoodPartFields: View {
     @Binding var packageText: String
     @Binding var packageUnit: FoodBasis.Unit?
     let startEditing: Bool
+    @Binding var requestedPortion: UUID?
+    @FocusState private var portionFocused: Bool
     @State private var expanded = false
     @State private var editingPortion = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -490,7 +530,7 @@ private struct FoodPartFields: View {
             // Ask for identity before showing a mass attributed to a disputed item.
             if line.isPartialFruit, line.savedBasis, line.unit == .g {
                 let peeled = FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true
-                field(peeled ? "Vægt uden skræl" : "Spist vægt", $line.quantity, "g")
+                field(peeled ? "Vægt uden skræl" : "Spist vægt", $line.quantity, "g", portion: true)
                 if line.quantity.isEmpty {
                     if let weight = line.comparison, line.comparisonIsPrior {
                         portionAlternative(weight)
@@ -506,7 +546,7 @@ private struct FoodPartFields: View {
             } else if let proposal = line.proposal, line.visualChoices.isEmpty || expanded {
                 let peeled = line.usesReference && FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true
                 DisclosureGroup(isExpanded: $editingPortion) {
-                    field(peeled ? "Vægt uden skræl" : "Spist vægt", $line.quantity, "g")
+                    field(peeled ? "Vægt uden skræl" : "Spist vægt", $line.quantity, "g", portion: true)
                     portionFractions
                     if !line.highlightsPortionComparison, let weight = line.comparison {
                         portionAlternative(weight)
@@ -526,8 +566,7 @@ private struct FoodPartFields: View {
                 if line.unit == .portion {
                     HStack {
                         Text("Antal")
-                        TextField("Ukendt", text: $line.quantity).keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing).accessibilityLabel("Antal portioner")
+                        quantityInput("Ukendt", value: $line.quantity, label: "Antal portioner")
                         if let n = FoodLine.number(line.quantity), n.rounded() == n, (1...99).contains(n) {
                             Stepper("Antal", value: Binding(get: { Int(n) },
                                 set: { line.quantity = String($0) }), in: 1...99).labelsHidden()
@@ -535,7 +574,7 @@ private struct FoodPartFields: View {
                     }
                 } else {
                     let peeled = line.usesReference && FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true
-                    field(peeled ? "Vægt uden skræl" : "Jeg spiser", $line.quantity, line.unit.rawValue)
+                    field(peeled ? "Vægt uden skræl" : "Jeg spiser", $line.quantity, line.unit.rawValue, portion: true)
                 }
             }
             DisclosureGroup(isExpanded: $expanded) {
@@ -545,6 +584,11 @@ private struct FoodPartFields: View {
                 Text(line.savedBasis ? "Næringsindhold" : "Indtast selv").font(.subheadline)
             }
             .onAppear { if startEditing { expanded = true } }
+            .task(id: requestedPortion) {
+                guard requestedPortion == line.id else { return }
+                if line.proposal != nil { editingPortion = true }
+                if !line.savedBasis { expanded = true }
+            }
         }
     }
 
@@ -617,12 +661,28 @@ private struct FoodPartFields: View {
         field("Pr.", $line.per, line.unit.rawValue)
     }
 
+    // A row outside the visible part of the Form mounts only after scrollTo.
+    private func quantityInput(_ placeholder: String, value: Binding<String>, label: String) -> some View {
+        TextField(placeholder, text: value).keyboardType(.decimalPad)
+            .multilineTextAlignment(.trailing).accessibilityLabel(label)
+            .focused($portionFocused)
+            .task(id: requestedPortion) {
+                guard requestedPortion == line.id else { return }
+                portionFocused = true
+                requestedPortion = nil
+            }
+    }
+
     private func field(_ label: String, _ value: Binding<String>, _ unit: String,
-                       placeholder: String = "Ukendt") -> some View {
+                       placeholder: String = "Ukendt", portion: Bool = false) -> some View {
         LabeledContent {
             HStack {
-                TextField(placeholder, text: value).keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing).accessibilityLabel(label)
+                if portion {
+                    quantityInput(placeholder, value: value, label: label)
+                } else {
+                    TextField(placeholder, text: value).keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing).accessibilityLabel(label)
+                }
                 Text(unit).foregroundStyle(.secondary)
             }
         } label: { Text(label) }

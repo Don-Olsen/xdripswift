@@ -67,6 +67,32 @@ import XCTest
         XCTAssertFalse(try XCTUnwrap(vm.confirmationDraft).pizzaSettings.isEnabled)
     }
 
+    func testPhotoReviewGuidesFirstMissingIngredientThenPeeledWeight() throws {
+        var fruit = FoodPlateItem(name: "Mandarin")
+        fruit.applyPhotoPortion(grams: 120, partialFruit: true)
+        var draft = FoodReview(label: .init(), meals: [], items: [
+            .init(name: "Rugbrød med frø og kerner", estimatedGrams: 65),
+            .init(name: "Vælg madvare", alternativeNames: ["Appelsin, rå", "Æble, råt"]),
+            fruit
+        ])
+        let first = try XCTUnwrap(draft.pendingPhotoInput)
+        XCTAssertEqual(first.id, draft.lines[1].id)
+        XCTAssertEqual(first.photoInputTitle, "Vælg madvare")
+        XCTAssertNil(draft.reviewedMeal())
+        draft.replaceFood(lineID: first.id, with: try XCTUnwrap(FoodReference.lookup("Æble, råt")))
+        draft.lines[1].quantity = "130"
+        XCTAssertEqual(draft.pendingPhotoInput?.id, draft.lines[2].id)
+        XCTAssertEqual(draft.pendingPhotoInput?.photoInputTitle, "Angiv vægt uden skræl")
+        XCTAssertNil(draft.reviewedMeal())
+        draft.lines[2].quantity = "27"
+        XCTAssertNil(draft.pendingPhotoInput)
+        XCTAssertEqual(draft.reviewedMeal()?.food?.parts.map(\.quantity), [65, 130, 27])
+
+        let packaged = FoodReview(label: .init(basis: .init(carbs: 10, amount: 100, unit: .g)), meals: [])
+        XCTAssertNil(packaged.pendingPhotoInput)
+        XCTAssertNil(packaged.reviewedMeal())
+    }
+
     func testFavoriteMealPersistsEditsAndDeletionAcrossStoreInstances() throws {
         let suite = "PenFavoriteMealTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

@@ -416,33 +416,43 @@ struct TreatmentsListView: View {
             NavigationLink {
                 TreatmentSettingsView()
             } label: {
-                quickCarbohydrateLabel(detail: "Indstil antal gram")
+                quickCarbohydrateLabel(detail: HistoryText.setGrams)
             }
             .buttonStyle(.plain)
         }
     }
 
     private func quickCarbohydrateLabel(detail: String) -> some View {
-        HStack {
-            Text("🍭 Hurtige kulhydrater")
-            Spacer(minLength: 4)
-            Text(detail).foregroundStyle(.secondary)
+        let title = Text("🍭 " + HistoryText.quickCarbs).fontWeight(.semibold)
+        let amount = Text(detail).foregroundStyle(.secondary).monospacedDigit()
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                title.fixedSize()
+                Spacer(minLength: 0)
+                amount.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                title
+                amount
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(12)
-        .frame(minHeight: 44)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .font(.subheadline)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var penCalculatorButton: some View {
         Button(action: onPenCalculator) {
-            HStack {
-                Label("Bolusberegner", systemImage: "function")
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .foregroundStyle(Color(.colorSecondary))
-            }
-            .padding(14)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            Label(RootHomeText.label("homeCalculator", "Calculator"), systemImage: "function")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(ConstantsAppColors.accent.opacity(0.22), in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -482,7 +492,7 @@ struct TreatmentsListView: View {
                         }
                 }
                 .listRowBackground(Color(.secondarySystemGroupedBackground))
-            } else {
+            } else if viewModel.hiddenByFilters == 0 {
                 Text(Texts_TreatmentsView.noTreatmentsToShow)
                     .foregroundStyle(Color(.colorSecondary))
                     .listRowSeparator(.hidden)
@@ -529,15 +539,60 @@ struct TreatmentsListView: View {
     }
 }
 
+private enum HistoryText {
+    private static func label(_ key: String, _ fallback: String) -> String {
+        NSLocalizedString(key, tableName: "Treatments", bundle: .main, value: fallback, comment: "Treatment history")
+    }
+
+    static let quickCarbs = label("treatments_quickCarbs", "Fast carbs")
+    static let setGrams = label("treatments_setGrams", "Set grams")
+    static let hidden = label("treatments_hidden", "Filter · %ld hidden")
+    static let showAll = label("treatments_showAll", "Show all")
+    static let allVisible = label("treatments_allVisible", "Showing all")
+    static let resumeFilters = label("treatments_resumeFilters", "Apply filters")
+}
+
 /// Day shortcuts and the calendar share one selection. Filters remain active when switching days.
 private struct TreatmentsControlsCard: View {
     @ObservedObject var viewModel: TreatmentsViewModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        VStack(spacing: 0) {
+            dateAndFilters
+            if viewModel.hiddenByFilters > 0 {
+                Divider()
+                Button(action: viewModel.toggleShowAllForDay) {
+                    let all = viewModel.showingAllForDay
+                    let layout = dynamicTypeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
+                        Text(all ? HistoryText.allVisible : String(format: HistoryText.hidden, viewModel.hiddenByFilters))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(all ? HistoryText.resumeFilters : HistoryText.showAll)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .font(.subheadline)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var dateAndFilters: some View {
         let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                                                         : AnyLayout(HStackLayout(spacing: 6))
-        layout {
+        return layout {
             HStack(spacing: 4) {
                 dayButton(Texts_Common.today, date: viewModel.recentDay(daysAgo: 0))
                 dayButton(Texts_TreatmentsView.yesterday, date: viewModel.recentDay(daysAgo: 1))
@@ -563,16 +618,14 @@ private struct TreatmentsControlsCard: View {
                         filter(Texts_TreatmentsView.basalRate, selected: viewModel.showBasalTreatments, action: viewModel.toggleBasalFilter)
                     }
                 } label: {
-                    Image(systemName: "line.3.horizontal.decrease.circle")
+                    Image(systemName: viewModel.hiddenByFilters > 0 && !viewModel.showingAllForDay
+                        ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .font(.title3)
                         .frame(minWidth: 44, minHeight: 44)
                 }
                 .accessibilityLabel(Texts_TreatmentsView.filterTreatmentsLabel)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func dayButton(_ title: String, date: Date) -> some View {

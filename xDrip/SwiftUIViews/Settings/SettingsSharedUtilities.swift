@@ -744,8 +744,8 @@ struct SettingsListView: View {
     @ViewBuilder private var searchResults: some View {
         let sections = listModel.sections.compactMap { model -> (Int, SettingsSection)? in
             let section = model.section()
-            let rows = section.rows.filter {
-                $0.isVisible && SettingsRootSearch.matches($0, sectionTitle: section.title, terms: terms)
+            let rows = section.rows.compactMap {
+                SettingsRootSearch.result($0, sectionTitle: section.title, sectionID: model.id, terms: terms)
             }
             guard !rows.isEmpty else { return nil }
             return (model.id, SettingsSection(title: section.title, iconSymbolName: section.iconSymbolName, rows: rows))
@@ -776,13 +776,29 @@ enum SettingsRootSearch {
         NSLocalizedString("settings.search." + key, tableName: "SettingsViews", value: fallback, comment: "")
     }
 
+    // These controls live together in the nested alarm schedule. Reuse its native row
+    // so a specific search leads there directly without duplicating any alarm actions.
+    private static let scheduleTerms = ["måltidsro", "lydløs", "højt om lidt", "grænser", "tidsplaner", "meal quiet", "silence", "high soon"]
+
+    static func result(_ row: SettingsRow, sectionTitle: String?, sectionID: Int, terms: [Substring]) -> SettingsRow? {
+        guard row.isVisible, matches(row, sectionTitle: sectionTitle, terms: terms) else { return nil }
+        guard row.id == "alertsAndNotifications.alerts", row.isEnabled,
+              scheduleTerms.contains(where: { terms.joined(separator: " ").localizedStandardContains($0) }),
+              var schedule = SettingsViewAlertSettingsViewModel(rowGroup: .alerts)
+                .settingsRows(sectionID: sectionID).first(where: { $0.id == "alerts.alerts" && $0.isVisible })
+        else { return row }
+        schedule.detail = row.title
+        return schedule
+    }
+
     static func matches(_ row: SettingsRow, sectionTitle: String?, terms: [Substring]) -> Bool {
         let aliases: String
         switch row.id {
-        case "alertsAndNotifications.alerts": aliases = "lyd sound alarm snooze sensor"
-        case "dataSource.masterFollower": aliases = "sensor modtager receiver"
+        case "alertsAndNotifications.alerts": aliases = "lyd vibration sound alarm snooze sensor " + scheduleTerms.joined(separator: " ")
+        case "dataSource.masterFollower": aliases = "sensor modtager receiver master follower følger"
+        case "display.bloodGlucoseUnit": aliases = "blodsukker glukoseenhed mmol/l mg/dl units"
         case "general.treatmentSettings": aliases = "insulin kulhydrat carbs bolus pen pizza"
-        case "glucoseDisplay.homeScreen": aliases = "graf graph prognose forecast"
+        case "glucoseDisplay.homeScreen": aliases = "hjem home screen graf graph prognose forecast"
         case "cartridge": aliases = "ampul patron cartridge"
         default: aliases = ""
         }

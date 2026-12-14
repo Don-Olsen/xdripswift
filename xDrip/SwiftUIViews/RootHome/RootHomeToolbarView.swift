@@ -17,7 +17,7 @@ struct RootHomeToolbarView: View {
     let endOriginalGlucosePeek: () -> Void
 
     private enum Layout {
-        static let buttonSize: CGFloat = 38
+        static let buttonSize: CGFloat = 44
         static let iconSize: CGFloat = 23
         static let horizontalPadding: CGFloat = 8
         static let verticalPadding: CGFloat = 3
@@ -69,14 +69,21 @@ struct RootHomeToolbarView: View {
                     }
                 }
             }
-        let readings = RootHomeText.label("homeReadings", "Readings")
-        toolbarButton(systemImage: "drop", title: readings, label: readings, action: actions.showBgReadings)
+        if state.usesScreenLockNightLayout {
+            let readings = RootHomeText.label("homeReadings", "Readings")
+            toolbarButton(systemImage: "drop", title: readings, label: readings, action: actions.showBgReadings)
+        }
         sensorToolbarButton()
     }
 
     @ViewBuilder private var trailingButtons: some View {
-        postProcessingToolbarButton()
-        toolbarButton(systemImage: "slider.horizontal.3", title: RootHomeText.label("homeDisplay", "Display"), label: Texts_HomeView.showHideItemsTitle, action: actions.showHideItems)
+        if state.usesScreenLockNightLayout {
+            displayButton(adjustmentsOnly: true)
+            toolbarButton(systemImage: "slider.horizontal.3", title: RootHomeText.label("homeDisplay", "Display"),
+                          label: Texts_HomeView.showHideItemsTitle, action: actions.showHideItems)
+        } else {
+            displayButton(adjustmentsOnly: false)
+        }
         screenLockToolbarButton()
     }
 
@@ -114,23 +121,28 @@ struct RootHomeToolbarView: View {
             }
     }
 
-    private func postProcessingToolbarButton() -> some View {
-        toolbarLabel(systemImage: state.controls.postProcessingSystemImage, title: RootHomeText.label("homeAdjust", "Adjust"))
+    private func displayButton(adjustmentsOnly: Bool) -> some View {
+        let open = adjustmentsOnly ? actions.showBgAdjustments : actions.showHideItems
+        let image = adjustmentsOnly || state.controls.postProcessingEnabled
+            ? state.controls.postProcessingSystemImage : "slider.horizontal.3"
+        return toolbarLabel(systemImage: image, title: RootHomeText.label("homeDisplay", "Display"))
             .onTapGesture {
                 guard !shouldIgnoreNextPostProcessingTap else {
                     shouldIgnoreNextPostProcessingTap = false
                     return
                 }
 
-                actions.showBgAdjustments()
+                open()
             }
             .simultaneousGesture(originalGlucosePeekGesture())
             .foregroundStyle(ConstantsAppColors.toolbarIcon)
             .frame(maxWidth: .infinity)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Texts_HomeView.postProcessingTitle)
+            .accessibilityLabel(adjustmentsOnly ? Texts_HomeView.postProcessingTitle : Texts_HomeView.showHideItemsTitle)
+            .accessibilityHint(state.controls.postProcessingEnabled
+                ? RootHomeText.label("homeOriginalHint", "Touch and hold for original readings.") : "")
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { actions.showBgAdjustments() }
+            .accessibilityAction { open() }
     }
 
     private func originalGlucosePeekGesture() -> some Gesture {
@@ -200,7 +212,7 @@ struct RootHomeToolbarView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: state.usesScreenLockNightLayout ? Layout.buttonSize : 44)
+        .frame(maxWidth: .infinity, minHeight: Layout.buttonSize)
         .contentShape(Rectangle())
     }
 

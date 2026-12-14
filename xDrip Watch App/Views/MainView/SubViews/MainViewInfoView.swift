@@ -25,8 +25,11 @@ struct MainViewInfoView: View {
                 .padding(.trailing, 2)
             
             Text(watchState.lastUpdatedMinsAgoString())
-                .font(.system(size: textSize))
+                .font(.system(size: textSize, weight: .semibold))
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .allowsTightening(true)
                 .foregroundStyle(watchState.lastUpdatedTimeColor())
         }
     }

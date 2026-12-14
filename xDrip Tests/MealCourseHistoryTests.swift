@@ -103,6 +103,57 @@ import XCTest
         }
     }
 
+    func testHistoryFilterPreviewPreservesChoicesAndLimitsRowsToSelectedDayAndEligiblePlans() {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let defaults = UserDefaults.standard
+        let keys = ["showCarbsTreatmentsInList", "showBasalInjectionTreatmentsInList", TreatmentSourceCutover.defaultsKey]
+        let prior = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, prior) {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+        defaults.removeObject(forKey: TreatmentSourceCutover.defaultsKey)
+        defaults.showCarbsTreatmentsInList = false
+        defaults.showBasalInjectionTreatmentsInList = false
+        let plan = f.row(.Carbs, 19, at: f.minute(1440))
+        plan.plannedMealStateRaw = TreatmentMealState.planned.rawValue
+        let today = f.row(.BasalInjection, 3, at: f.mealDate)
+        let yesterday = f.row(.BasalInjection, 2, at: f.minute(-1440))
+        let deleted = f.row(.BasalInjection, 4, at: f.mealDate)
+        deleted.treatmentdeleted = true
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        var fetches = 0
+        var reconciliations = 0
+        let list = TreatmentsViewModel(coreDataManager: f.core, clock: { f.mealDate },
+            loadTreatments: { fetches += 1; return [plan, today, yesterday, deleted] },
+            reconcileReminders: { reconciliations += 1 })
+        list.initializeViewIfNeeded()
+        XCTAssertEqual(list.hiddenByFilters, 2)
+        XCTAssertTrue(list.filteredTreatments.isEmpty)
+        list.toggleShowAllForDay()
+        XCTAssertEqual(list.filteredTreatments.map(\.rawValue), [19, 3])
+        XCTAssertFalse(defaults.showCarbsTreatmentsInList)
+        XCTAssertFalse(defaults.showBasalInjectionTreatmentsInList)
+        list.toggleShowAllForDay()
+        XCTAssertTrue(list.filteredTreatments.isEmpty)
+        list.toggleShowAllForDay()
+        list.selectedDateChanged(yesterday.date)
+        XCTAssertFalse(list.showingAllForDay)
+        XCTAssertEqual(list.hiddenByFilters, 1)
+        list.toggleShowAllForDay()
+        XCTAssertEqual(list.filteredTreatments.map(\.rawValue), [2])
+        list.toggleCarbsFilter()
+        XCTAssertFalse(list.showingAllForDay)
+        XCTAssertTrue(list.filteredTreatments.isEmpty)
+        list.toggleBasalInjectionFilter()
+        XCTAssertEqual(list.hiddenByFilters, 0)
+        XCTAssertEqual(list.filteredTreatments.map(\.rawValue), [2])
+        XCTAssertEqual(fetches, 1)
+        XCTAssertEqual(reconciliations, 1)
+    }
+
     func testHistoryLinksOnlySavedSameTimeMealAndBolus() throws {
         let f = Fixture()
         defer { f.cleanup() }

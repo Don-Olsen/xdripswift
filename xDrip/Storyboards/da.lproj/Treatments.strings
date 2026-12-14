@@ -44,4 +44,10 @@
 "treatments_recordsCount" = "%ld registreringer";
 "treatments_notes" = "Noter";
 "treatments_basalRate" = "Midlertidig basal";
-"treatments_noTreatmentsToShow" = "Ingen registreringer for denne dag med de valgte filtre.";
+"treatments_noTreatmentsToShow" = "Ingen registreringer på denne dag.";
+"treatments_quickCarbs" = "Hurtige kulhydrater";
+"treatments_setGrams" = "Indstil antal gram";
+"treatments_hidden" = "Filter · %ld skjult";
+"treatments_showAll" = "Vis alle";
+"treatments_allVisible" = "Alle vises";
+"treatments_resumeFilters" = "Brug filtre";

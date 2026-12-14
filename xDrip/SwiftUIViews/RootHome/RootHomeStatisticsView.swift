@@ -28,6 +28,58 @@ private extension EnvironmentValues {
     }
 }
 
+/// Keep the same calculated values and period as the full statistics view.
+struct RootHomeStatisticsSummary: View {
+    @Environment(\.dynamicTypeSize) private var size
+    let state: RootHomeStatisticsState
+    let statisticsDays: Int
+    let statisticsDaysChanged: (Int) -> Void
+    let expand: () -> Void
+
+    var body: some View {
+        let layout = size.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            Button(action: expand) {
+                HStack(spacing: 8) {
+                    if state.showsActivityIndicator {
+                        ProgressView()
+                    } else {
+                        Text(state.inRange.value).foregroundStyle(state.inRange.valueColor)
+                            .fontWeight(.semibold).monospacedDigit()
+                    }
+                    Text(state.inRange.title).fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "chevron.down").font(.caption).accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(RootHomeText.label("homeFullStatistics", "Show all metrics on Home"))
+            Menu {
+                Picker(Texts_SettingsView.labelDaysToUseStatisticsTitle,
+                       selection: Binding(get: { statisticsDays }, set: statisticsDaysChanged)) {
+                    ForEach(RootHomeStatisticsPeriod.options, id: \.self) { days in
+                        Text(RootHomeStatisticsPeriod.title(for: days)).tag(days)
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(RootHomeStatisticsPeriod.title(for: statisticsDays))
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }
+                .frame(minHeight: 44)
+            }
+            .accessibilityLabel(Texts_SettingsView.labelDaysToUseStatisticsTitle)
+            .accessibilityValue(RootHomeStatisticsPeriod.title(for: statisticsDays))
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 10)
+        .background(ConstantsAppColors.homePanelBackground, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 /// Statistics values and time-in-range pie chart for the selected period.
 struct RootHomeStatisticsView: View {
     let state: RootHomeStatisticsState

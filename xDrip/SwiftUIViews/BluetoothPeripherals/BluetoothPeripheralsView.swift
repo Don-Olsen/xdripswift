@@ -243,6 +243,10 @@ struct BluetoothPeripheralsView: View {
     let coreDataManager: CoreDataManager
     @State private var lastReading: Date?
 
+    private var addDeviceTitle: String {
+        BluetoothPeripheralsViewModel.text("add", fallback: "Add device")
+    }
+
     private func refreshLastReading() {
         lastReading = BgReadingsAccessor(coreDataManager: coreDataManager)
             .getLatestBgReadings(limit: 1, howOld: nil, forSensor: nil, ignoreRawData: true,
@@ -264,8 +268,19 @@ struct BluetoothPeripheralsView: View {
                 .foregroundStyle(.secondary)
             }
             if viewModel.sections.isEmpty {
-                Text(Texts_BluetoothPeripheralsView.noBluetoothPeripheralsConfigured)
-                    .foregroundStyle(Color(.colorSecondary))
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(Texts_BluetoothPeripheralsView.noBluetoothPeripheralsConfigured)
+                        .foregroundStyle(Color(.colorSecondary))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(action: showAddFlow) {
+                        Label(addDeviceTitle, systemImage: "plus")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("devices.add")
+                }
+                .padding(.vertical, 6)
             } else {
                 ForEach(viewModel.sections) { section in
                     Section {
@@ -300,6 +315,7 @@ struct BluetoothPeripheralsView: View {
                 Button(action: showAddFlow) {
                     Image(systemName: "plus")
                 }
+                .accessibilityLabel(addDeviceTitle)
                 .tint(ConstantsAppColors.toolbarAction)
             }
         }
@@ -732,36 +748,20 @@ private struct BluetoothPeripheralListRowView: View {
                 .foregroundStyle(row.connectionStatus.tintColor)
                 .frame(width: 24)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(row.title)
-                    .fontWeight(row.connectionStatus.isActive ? .bold : .regular)
-                    .foregroundStyle(ConstantsAppColors.rowTitleText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-
-                HStack(spacing: 4) {
-                    if let mode = row.dexcomConnectionMode {
-                        Image(systemName: mode.systemImage)
-                            .foregroundStyle(mode.color)
-                            .accessibilityLabel(dexcomModeAccessibilityLabel(mode))
-                    }
-
-                    Text(row.typeTitle)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    deviceTitle.fixedSize(horizontal: true, vertical: true)
+                    Spacer(minLength: 0)
+                    status.fixedSize(horizontal: true, vertical: true)
                 }
-                .font(.footnote)
-                .foregroundStyle(ConstantsAppColors.rowDetailText)
+                VStack(alignment: .leading, spacing: 4) {
+                    deviceTitle
+                    status
+                }
             }
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-
-            Text(row.connectionStatus.statusText)
-                .font(.subheadline)
-                .foregroundStyle(ConstantsAppColors.rowDetailText)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(1)
+            .multilineTextAlignment(.leading)
 
             Image(systemName: "chevron.right")
                 .font(.footnote.weight(.semibold))
@@ -769,6 +769,30 @@ private struct BluetoothPeripheralListRowView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+    }
+
+    private var deviceTitle: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(row.title)
+                .fontWeight(row.connectionStatus.isActive ? .bold : .regular)
+                .foregroundStyle(ConstantsAppColors.rowTitleText)
+            HStack(spacing: 4) {
+                if let mode = row.dexcomConnectionMode {
+                    Image(systemName: mode.systemImage)
+                        .foregroundStyle(mode.color)
+                        .accessibilityLabel(dexcomModeAccessibilityLabel(mode))
+                }
+                Text(row.typeTitle)
+            }
+            .font(.footnote)
+            .foregroundStyle(ConstantsAppColors.rowDetailText)
+        }
+    }
+
+    private var status: some View {
+        Text(row.connectionStatus.statusText)
+            .font(.subheadline)
+            .foregroundStyle(ConstantsAppColors.rowDetailText)
     }
 
     private func dexcomModeAccessibilityLabel(_ mode: DexcomConnectionMode) -> String {
@@ -825,16 +849,16 @@ private struct BluetoothPeripheralSelectionRow: View {
                 .foregroundStyle(Color(.colorSecondary))
                 .frame(width: 24)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .foregroundStyle(ConstantsAppColors.rowTitleText)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if let subtitle {
                     Text(subtitle)
                         .font(.subheadline)
                         .foregroundStyle(ConstantsAppColors.rowDetailText)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 

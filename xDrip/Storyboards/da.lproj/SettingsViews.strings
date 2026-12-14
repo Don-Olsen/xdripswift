@@ -12,31 +12,34 @@
 "settingsviews_troubleshootingLogSectionFooter" = "Se og del en letforståelig engelsksproget log over de seneste 24 timer. Loggen indeholder glukoseværdier, men ikke kontooplysninger.";
 "settingsviews_appBannerVersion" = "Version %@";
 "settingsviews_appInstalledSince" = "Installeret";
-"settingsviews_showOnlineHelp" = "Open Online Help";
+"settingsviews_showOnlineHelp" = "Åbn onlinehjælp";
 "settingsviews_translateOnlineHelp" = "Oversæt dokumentation";
 "settingsviews_sectiontitleNotifications" = "Notifikationer";
-"settingsviews_selectbgunit" = "Blood Glucose Units";
-"settingsviews_masterorfollower" = "Master or Follower";
-"settingsviews_master" = "Master";
-"settingsviews_follower" = "Follower";
+"settingsviews_selectbgunit" = "Glukoseenhed";
+"settingsviews_masterorfollower" = "Tilstand";
+"settingsviews_labelTherapyDataSourceType" = "Pumpe og behandlinger";
+"settingsviews_therapyDataSourceAutomatic" = "Automatisk";
+"settingsviews_therapyDataSourceNone" = "Ingen";
+"settingsviews_master" = "Egen sensor";
+"settingsviews_follower" = "Følger";
 "settingsviews_showReadingInNotification" = "Glukosenotifikationer";
 "settingsviews_labelShowReadingInAppBadge" = "Appmærke";
 "settingsviews_multipleAppBadgeValueWith10" = "Appmærke x10";
 "settingsviews_allowScreenRotation" = "Diagramrotation";
 "settingsviews_showClockWhenScreenIsLocked" = "Ur";
-"settingsviews_urgentHighValue" = "Urgent High Value";
-"settingsviews_highValue" = "High Value";
-"settingsviews_targetValue" = "Target Value";
-"settingsviews_lowValue" = "Low Value";
-"settingsviews_urgentLowValue" = "Urgent Low Value";
+"settingsviews_urgentHighValue" = "Akut høj";
+"settingsviews_highValue" = "Høj";
+"settingsviews_targetValue" = "Målværdi";
+"settingsviews_lowValue" = "Lav";
+"settingsviews_urgentLowValue" = "Akut lav";
 "settingsviews_showcoloredobjectives" = "Farvede linjer";
 "settingsviews_showtarget" = "Mållinje";
-"settingsviews_sectiontitletreatments" = "Treatments";
+"settingsviews_sectiontitletreatments" = "Behandlinger";
 "settingsviews_showTreatments" = "Behandling";
 "settingsviews_smallBolusTreatmentThresholdMessage" = "Below how many units should we consider a bolus as a micro-bolus?\n\n(Recommended value: 1.0U)";
-"settingsviews_sectiontitlestatistics" = "Statistics";
+"settingsviews_sectiontitlestatistics" = "Statistik";
 "settingsviews_showStatistics" = "Statistik";
-"settingsviews_daysToUseStatisticsTitle" = "Days to Calculate";
+"settingsviews_daysToUseStatisticsTitle" = "Antal dage";
 "settingsviews_daysToUseStatisticsMessage" = "Maximum days we should try to use to calculate the statistics?\n\n(Enter 0 to calculate today since midnight)";
 "settingsviews_useIFCCGMI" = "GMI in mmols/mol";
 "settingsviews_sectiontitletransmitter" = "Transmitter";
@@ -48,13 +51,13 @@
 "settingsviews_nonfixedtransmitter" = "Flerpunktskalibrering";
 "settingsviews_labelNonFixed" = "Multi-point Calibration";
 "settingsviews_labelWebOOP" = "xDrip or Transmitter Algorithm";
-"settingsviews_sectiontitlealerting" = "Alarms";
+"settingsviews_sectiontitlealerting" = "Alarmer";
 "settingsviews_prefer_large_snooze_screen" = "Stor snooze-skærm";
-"settingsviews_row_alert_types" = "Alarm Types";
-"settingsviews_row_alerts" = "Alarms";
+"settingsviews_row_alert_types" = "Lyd og vibration";
+"settingsviews_row_alerts" = "Grænser og tidsplaner";
 "settingsviews_volume_tests_section_title" = "Test alarmvolumen";
-"settingsviews_alert_types_section_footer" = "Alarmtyper definerer, hvordan alarmer opfører sig, herunder lyd, vibration, snooze og tilsidesættelse af lydløs tilstand.";
-"settingsviews_alerts_section_footer" = "Alarmer definerer, hvornår appen skal give besked om glukoseniveauer, manglende aflæsninger og andre forhold.";
+"settingsviews_alert_types_section_footer" = "Indstil lyd, vibration, snooze og tilsidesættelse af lydløs tilstand for hver alarmtype.";
+"settingsviews_alerts_section_footer" = "Vælg, hvornår du får besked, og indstil Måltidsro, Lydløs og Højt om lidt.";
 "settingsviews_sectiontitlehealthkit" = "Apple Health";
 "settingsviews_healthkit" = "Skriv til Apple Health";
 "settingsviews_sectiontitledexcomshareupload" = "Dexcom Share";
@@ -86,9 +89,9 @@
 "settingsviews_speakDelta" = "Speak Delta";
 "settingsviews_IntervalTitle" = "Notification Interval";
 "settingsviews_IntervalMessage" = "Minimum interval between two notifications";
-"settingsviews_sectiontitleAbout" = "About %@";
+"settingsviews_sectiontitleAbout" = "Om %@";
 "settingsviews_Version" = "Version";
-"settingsviews_license" = "License";
+"settingsviews_license" = "Licens";
 "m5stack_settingsviews_settingstitle" = "M5 Stack Settings";
 "m5stack_settingsviews_textColor" = "Text Color";
 "m5stack_settingsviews_backGroundColor" = "Background Color";
@@ -110,7 +113,7 @@
 "volumeTestSoundPlayer" = "Når lydløs tilstand er slået til";
 "volumeTestiOSSound" = "Når lydløs tilstand er slået fra";
 "debugLevel" = "Include Debug Level";
-"warningChangeFromMasterToFollower" = "Switching from Master to Follower will stop your current sensor. Do you want to continue?";
+"warningChangeFromMasterToFollower" = "Hvis du skifter fra Egen sensor til Følger, stopper din aktuelle sensor. Vil du fortsætte?";
 "nightscoutPort" = "Port";
 "developerSettings" = "Avancerede indstillinger";
 "showDeveloperSettings" = "Vis avancerede indstillinger";
@@ -119,7 +122,7 @@
 "settingsviews_homeScreenSensorLifetimeSectionFooter" = "Styrer, om sensorens levetid vises som forløbet tid eller som en nedtælling på iPhone og Apple Watch.";
 "nslog" = "NSLog";
 "oslog" = "OSLog";
-"settingsviews_sectiontitlehomescreen" = "Home Screen";
+"settingsviews_sectiontitlehomescreen" = "Hjem";
 "settingsviews_mainChartHours" = "Tidsinterval";
  
 
@@ -129,7 +132,7 @@
 
 
 /// Housekeeper settings, section title
-"settingsviews_sectionTitleHousekeeper" = "Data Management";
+"settingsviews_sectionTitleHousekeeper" = "Datahåndtering";
 
 /// When clicking the retention setting, a pop up asks for how many days should data be stored
 "settingsviews_housekeeperRetentionPeriodMessage" = "For how many days should data be stored? (Min 90, Max 365)\n\n(Recommended: 90 days)";
@@ -198,7 +201,7 @@
 "settingsviews_enterUsername" = "Enter your username";
 
 /// data source settings, show that Nightscout is disabled
-"settingsviews_nightscoutNotEnabledRowText" = "Disabled";
+"settingsviews_nightscoutNotEnabledRowText" = "Slået fra";
 
 /// data source settings, keep-alive mode is set to use an external heartbeat
 "settingsviews_followerKeepAliveTypeHeartbeatMessage" = "Hold aktiv is set to use an external heartbeat.\n\nWhen the app is not on screen, the external heartbeat will wake it up in the background so that BG updates are received and alarms can be triggered.\n\nMake sure you add a valid heartbeat device in the Bluetooth screen.\n\nThis mode has very little impact on the battery of your device but will only work if a valid heartbeat is running.";
@@ -255,7 +258,7 @@
 "settingsviews_labelFollowerDataSourceType" = "Datakilde";
 
 /// data source settings, enable Nightscout upload
-"settingsviews_labelUploadDataToNightscout" = "Upload to Nightscout";
+"settingsviews_labelUploadDataToNightscout" = "Send til Nightscout";
 
 /// data source settings, ask the user to enter the name of the person we are following if they want to - it's optional
 "settingsviews_followerPatientNameMessage" = "Here you can optionally write an alias for the person you are following.";
@@ -563,7 +566,7 @@
 "forecast.profileSourceShort" = "NS-profil";
 "forecast.noRecentGlucose" = "Ingen nylig sensormåling";
 "forecast.historyGap" = "For lidt sammenhængende blodsukkerhistorik";
-"forecast.missingProfile" = "Angiv ISF og kulhydratfaktor i Home-indstillinger";
+"forecast.missingProfile" = "Angiv ISF og kulhydratfaktor under Hjem i indstillingerne";
 "forecast.invalidProfile" = "Behandlingsprofilen er ugyldig i dette tidsrum";
 "forecast.externalOwner" = "Ekstern behandlingskilde ejer disse værdier";
 "forecast.awaitingNextReading" = "Afventer sensormåling efter behandling";

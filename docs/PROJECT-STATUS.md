@@ -1,3 +1,40 @@
+## Visuel opdatering efter 7.1.1 (4393)
+
+På Hjem åbner et tryk på glukoseværdien målelisten. Visning samler
+målinger, justering, minigraf og statistik. Hold Visning nede for at se
+den oprindelige kurve, når efterbehandling er aktiv. Langt tryk på Sensor
+bevarer kalibrering. Låst natvisning beholder de seks genveje.
+
+Prognosen har en selvstændig række under grafen. Ved stor skrift kan
+tallene åbnes i den samme detaljevisning. På iPhone kan den kompakte
+statistik foldes ud. Visning giver adgang til det fulde overblik og
+periodevalget følger stadig den eksisterende statistik. Lydløs og
+Måltidsro har hver sin afslutningsknap. Fordeling ved ampulskift viser
+begge valg i fuld tekst.
+
+Historik viser, hvor mange af dagens poster filtrene skjuler. Vis alle
+gælder den viste dag og ændrer ikke de gemte filtre. I beregneren er det
+den aktuelle automatiske udfyldning, der får mærket Udfyldt automatisk.
+Et manuelt indtastet tal har stadig sin egen status, selv når det er
+identisk med forslaget. Madfoto leder til den første uafklarede madvare
+eller mængde. Valget skal stadig godkendes før overførsel.
+
+Statistik samler periodevalget og undgår at vise det forrige resultat
+med den nye periodes titel. Enheder har en direkte vej til at tilføje en
+enhed. Indstillinger viser buildnummer og kan søge på de samme ord som
+alarmvisningen. På Watch og widgets prioriteres seneste måling og alder
+ved lange kildenavne.
+
+Ændringerne vedrører visning og navigation. Beregningsregler, alarmer,
+sensordata og billedgenkendelse er uændrede. Fysisk afprøvning af tryk,
+tastatur, VoiceOver, kamera, Watch og widgets udestår. Simulatorbilleder
+med syntetiske data og testresultater opbevares uden for Git.
+
+Under simulering af ampulfordeling meldte SwiftUI om en ugyldig
+rammestørrelse. Samme advarsel ses i sammenligningen før ændringerne.
+Både den smalle og den brede visning bestod layoutkontrollerne. Kontrollér
+også ampulvalget med stor skrift på en fysisk telefon.
+
 <!-- testflight-7.1.1-4393:start -->
 ### TestFlight 7.1.1 (4393)
 
