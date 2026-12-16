@@ -87,11 +87,11 @@ struct XDripWidgetAttributes: ActivityAttributes {
         }
         /// the latest bg reading
         var bgValueInMgDl: Double? {
-            bgReadingValues.first
+            bgReadingFloats.first.map(Double.init)
         }
         /// the latest bg reading date
         var bgReadingDate: Date? {
-            bgReadingDates.first
+            secondsSinceFirstDate.first.map { Date(timeInterval: Double($0), since: firstDate) }
         }
 
         init(bgReadingValues: [Double], bgReadingDates: [Date], isMgDl: Bool, slopeOrdinal: Int, deltaValueInUserUnit: Double?, urgentLowLimitInMgDl: Double, lowLimitInMgDl: Double, highLimitInMgDl: Double, urgentHighLimitInMgDl: Double, liveActivityType: LiveActivityType, carPlayLiveActivityType: CarPlayLiveActivityType? = nil, dataSourceDescription: String? = "", followerPatientName: String? = nil, sensorNoiseStateRawValue: Int? = nil, aidStatus: AIDStatus?, therapyMetrics: TherapyMetricsSnapshot? = nil) {
@@ -129,17 +129,34 @@ struct XDripWidgetAttributes: ActivityAttributes {
                 limitedState.followerPatientName = String(followerPatientName.prefix(maximumDescriptionCharacters))
             }
 
-            while limitedState.bgReadingFloats.count > 2 {
-                let encodedByteCount = (try? JSONEncoder().encode(limitedState).count) ?? Int.max
-                guard encodedByteCount > maximumEncodedBytes else { break }
-
-                // remove only the oldest chart point so payload limiting cannot alter the cadence
-                // of the remaining history or remove the current reading.
-                limitedState.bgReadingFloats.removeLast()
-                limitedState.secondsSinceFirstDate.removeLast()
+            guard bgReadingFloats.count > 2 else { return limitedState }
+            let encoder = JSONEncoder()
+            func fits(_ state: ContentState) -> Bool {
+                ((try? encoder.encode(state).count) ?? Int.max) <= maximumEncodedBytes
             }
 
-            return limitedState
+            guard !fits(limitedState) else { return limitedState }
+
+            // Each extra point adds bytes to both arrays. Keep the longest fitting prefix
+            // (at least two points), preserving the original base date for all offsets.
+            func newest(_ count: Int) -> ContentState {
+                var result = limitedState
+                result.bgReadingFloats = Array(bgReadingFloats.prefix(count))
+                result.secondsSinceFirstDate = Array(secondsSinceFirstDate.prefix(count))
+                return result
+            }
+
+            var keep = 2
+            var tooLarge = bgReadingFloats.count
+            while tooLarge - keep > 1 {
+                let count = (keep + tooLarge) / 2
+                if fits(newest(count)) {
+                    keep = count
+                } else {
+                    tooLarge = count
+                }
+            }
+            return newest(keep)
         }
         
         /// returns blood glucose value as a string in the user-defined measurement unit. Will check and display also high, low and error texts as required.

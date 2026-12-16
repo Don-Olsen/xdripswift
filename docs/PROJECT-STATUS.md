@@ -1,3 +1,22 @@
+## Liveaktivitet efter 7.1.1 (4394)
+
+Glukose og samtidige lokale IOB/COB-opdateringer deler graf og data inden
+for samme måling. Liveaktiviteten kan springe en identisk gentagelse over
+i de første fem sekunder. Nye måletidspunkter, rettelser og ændringer i
+status skal stadig vises. Opslag på den nyeste værdi og tidspunktet kan
+ske direkte i de komprimerede data. Grafens størrelse tilpasses kun ved behov.
+
+Ved genåbning fornyes en kørende aktivitet tidligst efter fire timer.
+Manuel genstart og påmindelsen efter syv timer og et kvarter er bevaret.
+En kort åbning starter derfor ikke nødvendigvis en ny fuld periode.
+
+En simuleret time med 60 målinger, én gentagelse pr. måling og fem
+genåbninger gav 60 opdateringer og ingen genstarter mod 120 og fem i 4394.
+Alle 60 målinger kom med. Uden gentagelser eller genåbninger gav begge
+versioner 60 opdateringer. Forsøget måler kald. Batteriforbrug med aktiv
+låseskærmsvisning, fornyelse over natten og skift til baggrund under
+fornyelse skal fortsat afprøves på fysisk iPhone.
+
 <!-- testflight-7.1.1-4394:start -->
 ### TestFlight 7.1.1 (4394)
 

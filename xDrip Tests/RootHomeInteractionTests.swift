@@ -296,6 +296,29 @@ final class RootHomeInteractionTests: XCTestCase {
     }
 
     @MainActor
+    func testReadingAndDueLocalTherapyShareOneWidgetPublicationAndSnapshot() {
+        withHomeRefreshDefaults {
+            let now = Date()
+            let metric = TherapyMetricState(amount: 2, source: .local, referenceDate: now,
+                expiresAt: now.addingTimeInterval(1020), visibilityDeadline: now.addingTimeInterval(7200))
+            var snapshot = TherapyMetricsSnapshot(iob: metric, cob: metric)
+            var resolutions = 0
+            var publications: [TherapyMetricsSnapshot] = []
+            let coordinator = RootApplicationCoordinator(homeStateModelForTesting: RootHomeStateModel(),
+                therapySnapshotForTesting: { resolutions += 1; return snapshot },
+                widgetPublicationForTesting: { _, snapshot in publications.append(snapshot) })
+            coordinator.refreshAfterReadingForTesting()
+            XCTAssertEqual(publications, [snapshot])
+            XCTAssertEqual(resolutions, 1)
+            snapshot.cob.amount = 12
+            coordinator.refreshAfterReadingForTesting()
+            XCTAssertEqual(publications.count, 2)
+            XCTAssertEqual(publications.last, snapshot)
+            XCTAssertEqual(resolutions, 2)
+        }
+    }
+
+    @MainActor
     func testStandaloneHomeRefreshStillPublishesDueTherapyToWidgets() {
         withHomeRefreshDefaults {
             let now = Date()

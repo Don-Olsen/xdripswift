@@ -12,6 +12,58 @@ import OSLog
 import SwiftUI
 import UIKit
 
+/// Automatic refresh policy. The explicit restart intent bypasses renewal throttling.
+enum LiveActivityRefresh {
+    typealias State = XDripWidgetAttributes.ContentState
+    static let duplicateWindow: TimeInterval = 5
+
+    static func needsRenewal(start: Date, now: Date) -> Bool {
+        now.timeIntervalSince(start) >= ConstantsLiveActivity.allowLiveActivityRestartAfterSeconds
+    }
+
+    static func timed(_ state: State, start: Date, now: Date) -> State {
+        var result = state
+        result.eventStartDate = start
+        result.warnUserToOpenApp = now.timeIntervalSince(start) > ConstantsLiveActivity.warnLiveActivityAfterSeconds
+        return result
+    }
+
+    /// Ignore only a burst for the same fresh reading. Later callbacks must still redraw
+    /// aging values, warm-up transitions and external status even without a new reading.
+    static func isDuplicate(_ next: State, displayed: State, publishedAt: Date, now: Date) -> Bool {
+        guard (0..<duplicateWindow).contains(now.timeIntervalSince(publishedAt)),
+              next.sensorWarmupEndDate == nil, next.aidStatus == nil,
+              let reading = next.bgReadingDate,
+              (0..<ConstantsWidgetExtension.bgReadingDateStaleInMinutes).contains(now.timeIntervalSince(reading)),
+              reading == displayed.bgReadingDate else { return false }
+
+        var comparable = next
+        // Every local snapshot is timestamped anew. Never extend the displayed lifetime
+        // or mask a change of source, visibility, availability or amount.
+        if let old = displayed.therapyMetrics, let new = next.therapyMetrics {
+            guard sameMetric(old.iob, new.iob, publishedAt: publishedAt, now: now),
+                  sameMetric(old.cob, new.cob, publishedAt: publishedAt, now: now) else { return false }
+            comparable.therapyMetrics = old
+        }
+        return comparable == displayed
+    }
+
+    private static func sameMetric(_ old: TherapyMetricState, _ new: TherapyMetricState,
+                                   publishedAt: Date, now: Date) -> Bool {
+        guard old.isVisible(at: publishedAt) == new.isVisible(at: now),
+              old.value(at: publishedAt) == new.value(at: now) else { return false }
+        if old == new { return true }
+        guard old.source == .local, new.source == .local,
+              old.reason == new.reason, old.amount == new.amount,
+              old.visibilityDeadline == new.visibilityDeadline,
+              (0..<duplicateWindow).contains(new.referenceDate.timeIntervalSince(old.referenceDate)) else { return false }
+        if old.expiresAt == new.expiresAt { return true }
+        return old.expiresAt == old.referenceDate.addingTimeInterval(TherapyModelSettings.freshnessInterval)
+            && new.expiresAt == new.referenceDate.addingTimeInterval(TherapyModelSettings.freshnessInterval)
+            && old.value(at: now) != nil
+    }
+}
+
 /// manager class to handle the live activity events
 public final class LiveActivityManager: ObservableObject {
     // MARK: - Private variables
@@ -48,9 +100,7 @@ public final class LiveActivityManager: ObservableObject {
     private var eventStartDate: Date
     private var lastStartAttemptDate: Date
 
-    // minimum age an activity must reach before respecting forceRestart requests
-    // this is done to prevent unnecessary restarts being performed one after the other
-    private let minimumForceRestartAge: TimeInterval = 10
+    private var lastPublication: (state: LiveActivityRefresh.State, at: Date)?
     private let maximumContentStateEncodedBytes = 3_500
     
     // static shared singleton of LiveActivityManager
@@ -75,10 +125,24 @@ extension LiveActivityManager {
         persistentContentState.urgentLowLimitInMgDl > 0 ? persistentContentState : nil
     }
 
+    @MainActor
+    private func alreadyDisplayed(_ state: LiveActivityRefresh.State, now: Date) -> Bool {
+        guard let lastPublication, now.timeIntervalSince(lastPublication.at) < LiveActivityRefresh.duplicateWindow,
+              let activity = eventActivity, activity.activityState == .active,
+              // ActivityKit may still report A while the last submission B is propagating.
+              // In that case a new request for A cannot be dropped.
+              activity.content.state == lastPublication.state else { return false }
+        return LiveActivityRefresh.isDuplicate(state, displayed: lastPublication.state,
+                                               publishedAt: lastPublication.at, now: now)
+    }
+
     /// Public API: serialized update entry point
     @MainActor
     func update(contentState: XDripWidgetAttributes.ContentState, forceRestart: Bool = false) {
-        let contentState = contentState.limitedForActivityPayload(maximumEncodedBytes: maximumContentStateEncodedBytes)
+        let now = Date()
+        let next = LiveActivityRefresh.timed(contentState, start: eventStartDate, now: now)
+        if shouldRun, !isUpdating, !forceRestart, alreadyDisplayed(next, now: now) { return }
+        let contentState = next.limitedForActivityPayload(maximumEncodedBytes: maximumContentStateEncodedBytes)
 
         commandRevision += 1
         shouldRun = true
@@ -169,6 +233,7 @@ extension LiveActivityManager {
 
     @MainActor
     private func endActivities() async {
+        lastPublication = nil
         for activity in Activity<XDripWidgetAttributes>.activities {
             trace("in endAll, ending live activity: %{public}@", log: self.log, category: ConstantsLog.categoryLiveActivityManager, type: .info, String(describing: activity.id))
             await activity.end(nil, dismissalPolicy: .immediate)
@@ -205,6 +270,8 @@ extension LiveActivityManager {
             let existing = Activity<XDripWidgetAttributes>.activities.first
             if let found = existing {
                 eventActivity = found
+                eventStartDate = found.content.state.eventStartDate
+                lastPublication = nil
                 trace("in recoverOrphanedActivityIfNeeded, recovered orphaned live activity: %{public}@", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .info, String(describing: found.id))
             }
         }
@@ -223,63 +290,31 @@ extension LiveActivityManager {
             return
         }
         
-        // If no activity, start one and return
-        if eventActivity == nil {
-            if !forceRestart && shouldDeferNewStart(contentState: contentState, context: "initial start") {
+        let activityState = eventActivity?.activityState
+        let needsStart = eventActivity == nil || activityState == .dismissed || activityState == .ended
+        let renew = forceRestart && LiveActivityRefresh.needsRenewal(start: eventStartDate, now: Date())
+        if needsStart || renew {
+            // Foreground requests can reach this queue after the app has left the screen.
+            // Never end a working activity if we cannot create the replacement.
+            guard UIApplication.shared.applicationState == .active else {
+                if !needsStart { await updateActivity(to: contentState) }
                 return
             }
-            let residualCount = Activity<XDripWidgetAttributes>.activities.count
-            if residualCount > 0 {
-                trace("in ensureActivity, found %{public}@ residual live activities, ending them before starting a new one", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .info, residualCount.description)
+            if !forceRestart && Date().timeIntervalSince(lastStartAttemptDate) < 2 { return }
+            if eventActivity != nil || !Activity<XDripWidgetAttributes>.activities.isEmpty {
                 await endActivities()
             }
-            guard shouldRun else { return }
+            guard shouldRun, UIApplication.shared.applicationState == .active else { return }
             await startActivity(contentState: contentState)
-            trace("in ensureActivity, started new live activity", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .info)
+            if activityState == .dismissed || activityState == .ended {
+                trace("in ensureActivity, restarted live activity after dismissal/end", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .info, troubleshooting: .detailed(.integration(name: .liveActivity, activity: .restarted)))
+            }
             return
         }
-        
-        // A replacement can only be created while the application is active. Recheck here, at the
-        // point of execution, because a foreground request may have waited behind another update
-        // while the application returned to the background. Preserve and update the existing
-        // activity in that case instead of ending it and leaving ActivityKit unable to replace it.
-        if forceRestart {
-            let activityAge = Date().timeIntervalSince(eventStartDate)
-            if activityAge >= minimumForceRestartAge {
-                guard UIApplication.shared.applicationState == .active else {
-                    trace("in ensureActivity, deferring forced restart because application is not active", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .info)
-                    await updateActivity(to: contentState)
-                    return
-                }
 
-                await endActivities()
-                guard shouldRun else { return }
-                await startActivity(contentState: contentState)
-                let activityAgeString = activityAge < 3600 ? activityAge.minutes.round(toDecimalPlaces: 1).description + " minutes" : activityAge.hours.round(toDecimalPlaces: 1).description + " hours"
-                trace("in ensureActivity, forceRestart triggered (existing Live Activity age: %{public}@)", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .info, activityAgeString)
-                return
-            } else {
-                let activityAgeString = activityAge < 3600 ? activityAge.minutes.round(toDecimalPlaces: 1).description + " minutes" : activityAge.hours.round(toDecimalPlaces: 1).description + " hours"
-                trace("in ensureActivity, forceRestart ignored (existing Live Activity age: %{public}@)", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .info, activityAgeString)
-            }
-        }
-        
-        // If activity is dismissed or ended, end them, start a new one and return
-        if eventActivity?.activityState == .dismissed || eventActivity?.activityState == .ended {
-            if !forceRestart && shouldDeferNewStart(contentState: contentState, context: "restart after dismissal/end") {
-                return
-            }
-            await endActivities()
-            guard shouldRun else { return }
-            await startActivity(contentState: contentState)
-            trace("in ensureActivity, restarted live activity after dismissal/end", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .info, troubleshooting: .detailed(.integration(name: .liveActivity, activity: .restarted)))
-            return
-        }
-        
-        // Otherwise, update the currently activity (this would be the normal path)
         await updateActivity(to: contentState)
     }
-    
+
     /// end all live activities that are spawned from the app
     @MainActor
     func endAllActivities() async {
@@ -296,9 +331,7 @@ extension LiveActivityManager {
         eventStartDate = now
         lastStartAttemptDate = now
         
-        var updatedContentState = contentState
-        updatedContentState.warnUserToOpenApp = false
-        updatedContentState.eventStartDate = eventStartDate
+        let updatedContentState = LiveActivityRefresh.timed(contentState, start: now, now: now)
         
         let content = ActivityContent(state: updatedContentState, staleDate: nil, relevanceScore: 1.0)
         
@@ -308,6 +341,7 @@ extension LiveActivityManager {
                 content: content,
                 pushType: nil
             )
+            lastPublication = (updatedContentState, now)
             
             // update the persistent content state with the new/updated content state
             persistentContentState = updatedContentState
@@ -324,60 +358,14 @@ extension LiveActivityManager {
     /// - Parameter contentState: the updated context state of the activity
     @MainActor
     private func updateActivity(to contentState: XDripWidgetAttributes.ContentState) async {
-        guard shouldRun else { return }
-
-        if eventActivity?.activityState == .ended {
-            trace("in updateActivity, detected .ended state. Starting a new live activity", log: self.log, category: ConstantsLog.categoryLiveActivityManager, type: .info)
-            if shouldDeferNewStart(contentState: contentState, context: "restart after .ended state") {
-                return
-            }
-            await endActivities()
-            guard shouldRun else { return }
-            await startActivity(contentState: contentState)
-            return
-        }
-        
-        // check if the activity is dismissed by the user (by swiping away the notification)
-        // if so, then end it completely and start a new one
-        if eventActivity?.activityState == .dismissed {
-            if shouldDeferNewStart(contentState: contentState, context: "restart after dismissal") {
-                return
-            }
-            await endActivities()
-            guard shouldRun else { return }
-            await startActivity(contentState: contentState)
-            trace("in updateActivity, previous live activity was dismissed by the user so it will be ended and will try to start a new one.", log: self.log, category: ConstantsLog.categoryLiveActivityManager, type: .info)
-        } else {
-            // update the warnUserToOpenApp flag if needed and then update the activity
-            var updatedContentState = contentState
-            
-            // if the event was started more than 'x' time ago, then let's inform the user that the live activity will soon end so that they open the app
-            updatedContentState.warnUserToOpenApp = eventStartDate < Date().addingTimeInterval(-ConstantsLiveActivity.warnLiveActivityAfterSeconds) ? true : false
-            
-            // update the persistent content state with the new/updated content state
-            persistentContentState = updatedContentState
-            
-            await eventActivity?.update(ActivityContent(state: updatedContentState, staleDate: nil))
-            trace("in updateActivity, live activity updated", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .debug, troubleshooting: .detailed(.integration(name: .liveActivity, activity: .succeeded(itemCount: nil))))
-        }
-    }
-    
-    @MainActor
-    private func shouldDeferNewStart(contentState: XDripWidgetAttributes.ContentState, context: String) -> Bool {
-        let restartThrottleInterval: TimeInterval = 2
+        guard shouldRun, let activity = eventActivity else { return }
         let now = Date()
-        let secondsSinceLastStartAttempt = now.timeIntervalSince(lastStartAttemptDate)
-        if secondsSinceLastStartAttempt < restartThrottleInterval {
-            persistentContentState = contentState
-            trace("in LiveActivityManager, throttling %{public}@ (last start %{public}@ seconds ago)", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .info, context, secondsSinceLastStartAttempt.description)
-            return true
-        }
-        if UIApplication.shared.applicationState != .active {
-            persistentContentState = contentState
-            trace("in LiveActivityManager, deferring %{public}@ until application becomes active", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .info, context)
-            return true
-        }
-        lastStartAttemptDate = now
-        return false
+        let next = LiveActivityRefresh.timed(contentState, start: eventStartDate, now: now)
+        // Recheck after queued updates and after payload trimming.
+        guard !alreadyDisplayed(next, now: now) else { return }
+        if persistentContentState != next { persistentContentState = next }
+        lastPublication = (next, now)
+        await activity.update(ActivityContent(state: next, staleDate: nil))
+        trace("in updateActivity, live activity updated", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .debug, troubleshooting: .detailed(.integration(name: .liveActivity, activity: .succeeded(itemCount: nil))))
     }
 }

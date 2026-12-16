@@ -300,6 +300,11 @@ struct InitialCalibrationRequestGate {
         super.init()
     }
 
+    func refreshAfterReadingForTesting() {
+        let publishedTherapy = publishReadingWidgets()
+        refreshLabelsAndChart(overrideApplicationState: true, forceReset: false, widgetTherapy: publishedTherapy)
+    }
+
     func handleBgPostProcessingDidUpdateForTesting() {
         handleBgPostProcessingDidUpdate()
     }
@@ -1523,7 +1528,7 @@ struct InitialCalibrationRequestGate {
                 sensorNoiseManager?.update(activeSensor: activeSensor)
 
                 // Publish the final stored value before optional downstream consumers perform their work.
-                updateLiveActivityAndWidgets(forceRestart: false)
+                let publishedTherapy = publishReadingWidgets()
                 
                 if !initialCalibrationIsRequired {
                     // check alerts, create notification, set app badge
@@ -1533,7 +1538,7 @@ struct InitialCalibrationRequestGate {
                     rootHomeStateModel.invalidateCharts()
                     
                     // The full Home refresh includes pump/AID and mini-chart state.
-                    updateLabelsAndChart(overrideApplicationState: false)
+                    refreshLabelsAndChart(overrideApplicationState: false, forceReset: false, widgetTherapy: publishedTherapy)
                     
                     // Statistics publish their own loading/result state. The latest reading was
                     // just published, and data-source metadata below gets its own full refresh.
@@ -2353,10 +2358,10 @@ struct InitialCalibrationRequestGate {
         // Keep the therapy/Watch publication, but publish widgets only once after this
         // event's complete Home refresh. Otherwise a due therapy update repeats the
         // same glucose fetch, encoding and WidgetKit reload immediately below.
-        refreshLabelsAndChart(overrideApplicationState: true, forceReset: true,
-                              publishesTherapyWidgets: false)
+        let snapshot = currentTherapyMetricsSnapshot()
+        refreshLabelsAndChart(overrideApplicationState: true, forceReset: true, widgetTherapy: snapshot)
         watchManager?.updateWatchApp(forceComplicationUpdate: true)
-        updateLiveActivityAndWidgets(forceRestart: false)
+        updateLiveActivityAndWidgets(forceRestart: false, therapyMetrics: snapshot)
     }
     
     /// - updates the labels and the chart
@@ -2373,8 +2378,16 @@ struct InitialCalibrationRequestGate {
         return TherapyMetricsManager.shared.snapshot()
     }
 
-    private func publishTherapyMetricsIfNeeded(publishesWidgets: Bool = true) {
+    /// Only share work within one synchronous reading event. A later correction, including
+    /// one with the same newest timestamp, must fetch the current chart again.
+    private func publishReadingWidgets() -> TherapyMetricsSnapshot {
         let snapshot = currentTherapyMetricsSnapshot()
+        updateLiveActivityAndWidgets(forceRestart: false, therapyMetrics: snapshot)
+        return snapshot
+    }
+
+    private func publishTherapyMetricsIfNeeded(widgetTherapy: TherapyMetricsSnapshot? = nil) {
+        let snapshot = widgetTherapy ?? currentTherapyMetricsSnapshot()
         let hasLocalMetrics = (snapshot.iob.source == .local && snapshot.iob.isVisible()) || (snapshot.cob.source == .local && snapshot.cob.isVisible())
         guard hasLocalMetrics || lastTherapyPublication != nil else { return }
         // Coalesce changing amounts too. Source/availability transitions remain immediate.
@@ -2400,20 +2413,19 @@ struct InitialCalibrationRequestGate {
         lastTherapyPublication = hasLocalMetrics ? snapshot : nil
         lastTherapyPublicationAt = .now
         watchManager?.updateTherapyMetrics(snapshot)
-        if publishesWidgets {
+        if widgetTherapy == nil {
             updateLiveActivityAndWidgets(forceRestart: false, therapyMetrics: snapshot)
         }
     }
 
     @objc private func updateLabelsAndChart(overrideApplicationState: Bool = false, forceReset: Bool = false) {
-        refreshLabelsAndChart(overrideApplicationState: overrideApplicationState,
-                              forceReset: forceReset, publishesTherapyWidgets: true)
+        refreshLabelsAndChart(overrideApplicationState: overrideApplicationState, forceReset: forceReset)
     }
 
     private func refreshLabelsAndChart(overrideApplicationState: Bool, forceReset: Bool,
-                                       publishesTherapyWidgets: Bool) {
+                                       widgetTherapy: TherapyMetricsSnapshot? = nil) {
         setNightscoutSyncRequiredToTrue(forceNow: false)
-        publishTherapyMetricsIfNeeded(publishesWidgets: publishesTherapyWidgets)
+        publishTherapyMetricsIfNeeded(widgetTherapy: widgetTherapy)
         
         guard UIApplication.shared.applicationState == .active || overrideApplicationState else {
             // Keep the existing background Home update without refreshing it again in the foreground.
@@ -4041,12 +4053,12 @@ extension RootApplicationCoordinator: @preconcurrency FollowerDelegate {
                 }
 
                 // Publish the final stored value before optional downstream consumers perform their work.
-                updateLiveActivityAndWidgets(forceRestart: false)
+                let publishedTherapy = publishReadingWidgets()
 
                 rootHomeStateModel.invalidateCharts()
 
                 // update all text in  first screen
-                updateLabelsAndChart(overrideApplicationState: false)
+                refreshLabelsAndChart(overrideApplicationState: false, forceReset: false, widgetTherapy: publishedTherapy)
 
                 // update the mini-chart
                 updateMiniChart()
