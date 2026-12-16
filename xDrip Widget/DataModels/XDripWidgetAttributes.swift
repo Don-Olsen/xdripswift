@@ -10,8 +10,39 @@ import Foundation
 import ActivityKit
 import WidgetKit
 import SwiftUI
+import AppIntents
+
+/// Display only. The phone owns the current one-use token and the actual calculation.
+struct LivePenAction: Codable, Hashable {
+    enum Phase: String, Codable { case offer, review, saved, unavailable, checkHistory }
+    let phase: Phase
+    let token: UUID
+    let units: String?
+    let validUntil: Date
+}
+
+@available(iOS 17.0, *)
+struct LivePenIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "Vurdér eller registrér taget insulin"
+    static var isDiscoverable: Bool { false }
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+
+    @Parameter(title: "Handling") var token: String
+    init() {}
+    init(token: UUID) { self.token = token.uuidString }
+
+    // The widget extension has no database access or handler. A cold start cannot
+    // restore an old grant from the activity, URL, defaults or a shortcut.
+    @MainActor static var handle: ((UUID) async -> Void)?
+
+    @MainActor func perform() async throws -> some IntentResult {
+        if let id = UUID(uuidString: token) { await Self.handle?(id) }
+        return .result()
+    }
+}
 
 struct XDripWidgetAttributes: ActivityAttributes {
+    static let penCalculatorURL = URL(string: "xdripswift://pen-calculator")!
     
     public struct ContentState: Codable, Hashable {
 
@@ -75,6 +106,7 @@ struct XDripWidgetAttributes: ActivityAttributes {
             sensorWarmupEndDate.map { $0 > Date() } ?? false
         }
         
+        var penAction: LivePenAction?
         var aidStatus: AIDStatus?
         var therapyMetrics: TherapyMetricsSnapshot? = nil
         // Optional so activities created before this preference still decode with metrics enabled.

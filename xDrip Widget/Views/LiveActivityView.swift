@@ -11,7 +11,7 @@ import WidgetKit
 
 // conditionally show a view with the activity families added if available
 struct LiveActivityView: View {
-    @State var context: ActivityViewContext<XDripWidgetAttributes>
+    let context: ActivityViewContext<XDripWidgetAttributes>
     
     var body: some View {
         if #available(iOS 18.0, *) {
@@ -25,7 +25,7 @@ struct LiveActivityView: View {
 @available(iOS 18.0, *)
 struct LiveActivityViewWithActivityFamily: View {
     @Environment(\.activityFamily) var activityFamily
-    @State var context: ActivityViewContext<XDripWidgetAttributes>
+    let context: ActivityViewContext<XDripWidgetAttributes>
     
     var body: some View {
         if #available(iOS 18.0, *) {
@@ -35,14 +35,14 @@ struct LiveActivityViewWithActivityFamily: View {
             case .medium:
                 LiveActivityViewContent(context: context)
             @unknown default:
-                LiveActivityViewContent(context: context)
+                LiveActivityViewContentState(state: context.state)
             }
         }
     }
 }
 
 struct LiveActivityViewWithoutActivityFamily: View {
-    @State var context: ActivityViewContext<XDripWidgetAttributes>
+    let context: ActivityViewContext<XDripWidgetAttributes>
     
     var body: some View {
         LiveActivityViewContent(context: context)

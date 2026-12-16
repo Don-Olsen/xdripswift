@@ -40,6 +40,16 @@ import SwiftUI
         applicationCoordinator.start(rootTabStateModel: stateModel)
     }
 
+    /// External links can request navigation only. Never accept dose or logging parameters.
+    static func routeIncomingURL(_ url: URL, quickActions: QuickActionsManager, receiveBackup: (URL) -> Void) {
+        if url.isFileURL {
+            receiveBackup(url)
+        } else if url.absoluteString == XDripWidgetAttributes.penCalculatorURL.absoluteString {
+            LiveActivityManager.shared.dismissPenReview()
+            quickActions.handleQuickAction(.penCalculator)
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             ZStack {
@@ -54,7 +64,9 @@ import SwiftUI
                 )
             }
             .background(ConstantsAppColors.background)
-            .onOpenURL(perform: stateModel.receiveIncomingBackup)
+            .onOpenURL { url in
+                Self.routeIncomingURL(url, quickActions: .shared, receiveBackup: stateModel.receiveIncomingBackup)
+            }
             .task(id: scenePhase == .active && stateModel.dependencies != nil) {
                 guard scenePhase == .active, let dependencies = stateModel.dependencies else { return }
                 GlucoseForecastMLTrainingCoordinator.shared.refreshAutomaticTraining(

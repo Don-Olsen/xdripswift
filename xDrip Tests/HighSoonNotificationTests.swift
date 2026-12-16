@@ -132,6 +132,22 @@ final class HighSoonNotificationTests: XCTestCase {
         XCTAssertEqual(harness.clearCount, 0)
     }
 
+    func testLivePenRequiresAcceptedCurrentAdvisoryUntilWithdrawal() async throws {
+        let harness = Harness()
+        defer { harness.finish() }
+        harness.evaluate(try outcome(at: now), at: now)
+        let request = try XCTUnwrap(harness.requests.first)
+        let id = try XCTUnwrap(request.content.userInfo["highSoonCurrentRequestID"] as? String)
+        XCTAssertFalse(AlertManager.isCurrentLiveHighAdvisory(id, defaults: harness.defaults))
+        harness.completions[0](nil)
+        await drainCallbacks()
+        XCTAssertTrue(AlertManager.isCurrentLiveHighAdvisory(id, defaults: harness.defaults))
+        XCTAssertFalse(AlertManager.isCurrentLiveHighAdvisory(UUID().uuidString, defaults: harness.defaults))
+        let next = now.addingTimeInterval(300)
+        harness.evaluate(try outcome(at: next, withRecentBolus: true), at: next)
+        XCTAssertFalse(AlertManager.isCurrentLiveHighAdvisory(id, defaults: harness.defaults))
+    }
+
     func testARequestStillAwaitingSystemAcceptanceCannotBeCalledAFollowUp() throws {
         let harness = Harness()
         defer { harness.finish() }

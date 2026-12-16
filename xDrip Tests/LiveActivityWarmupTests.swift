@@ -1,4 +1,6 @@
 import XCTest
+import AppIntents
+import SwiftUI
 @testable import xdrip
 
 final class LiveActivityWarmupTests: XCTestCase {
@@ -247,5 +249,158 @@ final class LiveActivityWarmupTests: XCTestCase {
             highLimitInMgDl: 180, urgentHighLimitInMgDl: 250,
             liveActivityType: .normal, aidStatus: nil
         )
+    }
+}
+
+extension LiveActivityWarmupTests {
+    private func liveSession(at now: Date, age: Double = 60, value: Double = 207.03,
+                             sensor: String? = "A", advisory: String? = nil) -> LiveHighSession? {
+        LiveHighSession(measuredAt: now.addingTimeInterval(-age), glucoseMgdl: value, sensorID: sensor,
+                        highLimitMgdl: 180, advisoryID: advisory, inputRevision: 7, now: now)
+    }
+
+    func testLivePenRequiresFreshMatchingHighReadingAndSource() throws {
+        let now = Date()
+        XCTAssertNil(liveSession(at: now, age: 330))
+        XCTAssertNil(liveSession(at: now, age: -1))
+        XCTAssertNil(liveSession(at: now, sensor: nil))
+        XCTAssertNil(liveSession(at: now, value: 160))
+        XCTAssertNil(liveSession(at: now, advisory: "advisory"))
+        XCTAssertNil(liveSession(at: now, value: 160, advisory: ""))
+        XCTAssertNotNil(liveSession(at: now, value: 160, advisory: "advisory"))
+        let session = try XCTUnwrap(liveSession(at: now))
+        let trigger = session.measuredAt
+        let start = now.addingTimeInterval(-60)
+        func display(_ values: [Double], _ dates: [Date]) -> XDripWidgetAttributes.ContentState {
+            LiveActivityRefresh.timed(makeState(values: values, dates: dates), start: start, now: now)
+        }
+        var state = display([session.glucoseMgdl, 185], [trigger, trigger.addingTimeInterval(-70.9)])
+        XCTAssertTrue(session.matches(state, revision: 7, now: now))
+        XCTAssertFalse(session.matches(state, revision: 8, now: now))
+        XCTAssertFalse(session.matches(state, revision: 7, now: now.addingTimeInterval(90)))
+        XCTAssertFalse(session.matches(display([210], [trigger]), revision: 7, now: now))
+        XCTAssertFalse(session.matches(display([session.glucoseMgdl], [now]), revision: 7, now: now))
+        state.warnUserToOpenApp = true
+        XCTAssertFalse(session.matches(state, revision: 7, now: now))
+        state.warnUserToOpenApp = false
+        state.sensorWarmupEndDate = now.addingTimeInterval(600)
+        XCTAssertFalse(session.matches(state, revision: 7, now: now))
+    }
+
+    func testLivePenDoubleTapCannotTurnReviewIntoInjectionOrLogTwice() throws {
+        let now = Date()
+        var session = try XCTUnwrap(liveSession(at: now))
+        let inspect = session.action.token
+        XCTAssertNil(session.action.units)
+        let proposal = LiveHighSession.Proposal(units: 1.5, signature: "original")
+        let when = session.measuredAt
+        func assess() -> LiveHighSession.Result {
+            session.assess(proposal, measuredAt: when, glucoseMgdl: 207.03, sensorID: "A", calculatedAt: now, now: now)
+        }
+        XCTAssertEqual(assess(), .reject)
+        XCTAssertFalse(session.consume(UUID()))
+        XCTAssertTrue(session.consume(inspect))
+        XCTAssertFalse(session.consume(inspect))
+        XCTAssertEqual(assess(), .display)
+        XCTAssertFalse(session.consume(inspect))
+        XCTAssertEqual(assess(), .reject)
+        XCTAssertEqual(session.action.phase, .review)
+        XCTAssertEqual(session.action.units, PenDoseDisplayFormatter.insulin(1.5))
+        XCTAssertTrue(session.consume(session.action.token))
+        XCTAssertFalse(session.consume(session.action.token))
+        XCTAssertEqual(assess(), .log)
+        XCTAssertEqual(assess(), .reject)
+    }
+
+    func testLivePenRequiresDisplayToRepresentTheEntireDose() throws {
+        let now = Date()
+        for (quantity, expected) in [(0.1 * 3, LiveHighSession.Result.display), (0.1234, .reject)] {
+            var session = try XCTUnwrap(liveSession(at: now))
+            let date = session.measuredAt
+            XCTAssertTrue(session.consume(session.action.token))
+            XCTAssertEqual(session.assess(.init(units: quantity, signature: "test"), measuredAt: date,
+                glucoseMgdl: 207.03, sensorID: "A", calculatedAt: now, now: now), expected)
+        }
+    }
+
+    func testLivePenRejectsEvenSmallCorrectionsChangedTherapyAndExpiredReviews() throws {
+        let now = Date()
+        var session = try XCTUnwrap(liveSession(at: now))
+        let date = session.measuredAt
+        XCTAssertTrue(session.consume(session.action.token))
+        XCTAssertEqual(session.assess(.init(units: 1, signature: "same"), measuredAt: date,
+            glucoseMgdl: 207.03, sensorID: "A", calculatedAt: now, now: now), .display)
+        func attempt(_ delay: Double = 1, units: Double = 1, signature: String = "same", value: Double = 207.03,
+                     sensor: String = "A", offset: Double = 0) -> LiveHighSession.Result {
+            var next = session
+            XCTAssertTrue(next.consume(next.action.token))
+            let tap = now.addingTimeInterval(delay)
+            return next.assess(.init(units: units, signature: signature), measuredAt: date.addingTimeInterval(offset),
+                glucoseMgdl: value, sensorID: sensor, calculatedAt: tap, now: tap)
+        }
+        XCTAssertEqual(attempt(), .log)
+        XCTAssertEqual(attempt(30), .reject)
+        XCTAssertEqual(attempt(units: 2), .reject)
+        XCTAssertEqual(attempt(signature: "changed"), .reject)
+        XCTAssertEqual(attempt(value: 207.031), .reject)
+        XCTAssertEqual(attempt(sensor: "B"), .reject)
+        XCTAssertEqual(attempt(offset: 0.1), .reject)
+    }
+
+    func testLivePenActionSurvivesChartTrimmingButCarriesNoRegistrationDetails() throws {
+        let now = Date()
+        let session = try XCTUnwrap(liveSession(at: now))
+        var state = makeState(values: Array(repeating: session.glucoseMgdl, count: 600),
+            dates: (0..<600).map { session.measuredAt.addingTimeInterval(-Double($0) * 60) })
+        state = LiveActivityRefresh.timed(state, start: now.addingTimeInterval(-90), now: now)
+        state.penAction = session.action
+        let trimmed = state.limitedForActivityPayload(maximumEncodedBytes: 3500)
+        let encoded = try JSONEncoder().encode(trimmed)
+        XCTAssertLessThanOrEqual(encoded.count, 3500)
+        let decoded = try JSONDecoder().decode(XDripWidgetAttributes.ContentState.self, from: encoded)
+        XCTAssertEqual(decoded.penAction, session.action)
+        XCTAssertNil(decoded.penAction?.units)
+        XCTAssertTrue(session.matches(decoded, revision: 7, now: now))
+        if #available(iOS 17.0, *) {
+            XCTAssertFalse(LivePenIntent.isDiscoverable)
+            guard case .requiresLocalDeviceAuthentication = LivePenIntent.authenticationPolicy else {
+                return XCTFail("Lock Screen registration requires local authentication")
+            }
+        }
+    }
+}
+
+extension LiveActivityWarmupTests {
+    @MainActor
+    func testLivePenLockScreenFitsSmallAndLargePhones() throws {
+        guard #available(iOS 17.0, *) else { return }
+        let now = Date()
+        let examples: [(CGFloat, DynamicTypeSize, LiveActivityType, LivePenAction.Phase)] = [
+            (320, .xxLarge, .normal, .offer), (320, .xxLarge, .minimal, .review),
+            (390, .large, .normal, .review), (390, .large, .large, .saved),
+            (320, .xxLarge, .minimal, .unavailable), (320, .xxLarge, .normal, .checkHistory)
+        ]
+        for (width, size, style, phase) in examples {
+            var state = makeState(values: (0..<90).map { 201.0 - Double($0) },
+                dates: (0..<90).map { now.addingTimeInterval(-Double($0) * 60) })
+            state.liveActivityType = style
+            state.isMgDl = false
+            state.slopeOrdinal = 3
+            state.deltaValueInUserUnit = 0.3
+            state.warnUserToOpenApp = false
+            let action = LivePenAction(phase: phase, token: UUID(),
+                units: phase == .review || phase == .saved ? "1,5" : nil, validUntil: now.addingTimeInterval(30))
+            let content = LiveActivityPenView(state: state, action: action).frame(width: width)
+                .background(Color.black).environment(\.colorScheme, .dark).environment(\.dynamicTypeSize, size)
+            let renderer = ImageRenderer(content: content)
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.uiImage)
+            XCTAssertLessThanOrEqual(image.size.height, 160, phase.rawValue)
+            XCTAssertGreaterThanOrEqual(image.size.height, 44, phase.rawValue)
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "LivePen-\(phase.rawValue)-\(Int(width))"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
     }
 }

@@ -10,6 +10,34 @@
 
 De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
 
+## Insulin fra en aktiv liveaktivitet efter 7.1.1 (4395)
+
+Når iOS accepterer et aktuelt "Højt om lidt" eller en almindelig, straks
+afsendt højalarm, kan iPhone vise **Se forslag** ved den tilhørende måling.
+Den bruger den eksisterende liveaktivitet på låseskærmen. Ingen ekstra besked,
+timer eller løbende beregning. På iOS 16 går genvejen til appen.
+
+På iOS 17 og nyere kræver knapperne lokal godkendelse. Første tryk kalder
+penberegneren med nul nye kulhydrater. Et positivt, kontrolleret samlet
+forslag kan også indeholde tidligere mad. Det er kun et forslag. **Ret i app**
+åbner beregneren uden at overføre dosis. Kun **Registrér … E taget** kan
+logge insulin, og kun når brugeren rent faktisk har taget den viste mængde.
+Appen kan ikke give insulin. Ved tvivl om lagring kontrolleres Historik.
+
+Tilbuddet gælder højst 90 sekunder. Forslaget gælder højst 30 sekunder
+inden for samme periode. Begge udløber ved ny måling eller ændret
+behandlingsgrundlag. Et særskilt engangstryk kræver en ny, identisk vurdering
+af sensor, måling, behandlingsdata, profil og dosis. En genstart kan ikke
+genskabe tilladelsen. Faldende trend, prognose med risiko for lavt blodsukker,
+afventende pizzavurdering, behov for ampulskift eller åben kladde
+henvises til appen. Alarmregler og penberegnerens doseringsformel er bevaret.
+
+Test med syntetiske data omfatter udløb, afvisning af ændrede data,
+gentagne tryk, en enkelt registrering, genveje og gengivelse ved to bredder.
+En låst fysisk iPhone skal stadig afprøves ved et reelt højvarsel for
+at verificere godkendelse, opdatering og placering på låseskærmen.
+Ingen testinjektion eller fiktiv behandling i den personlige historik.
+
 ## Liveaktivitet efter 7.1.1 (4394)
 
 Glukose og samtidige lokale IOB/COB-opdateringer deler graf og data inden

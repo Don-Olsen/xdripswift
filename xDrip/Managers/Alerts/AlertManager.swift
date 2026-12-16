@@ -485,6 +485,12 @@ public class AlertManager: NSObject {
         return defaults.string(forKey: highSoonCurrentRequestKey) == id
     }
 
+    static func isCurrentLiveHighAdvisory(_ requestID: String, defaults: UserDefaults = .standard) -> Bool {
+        return !requestID.isEmpty && HighSoonAdvisoryPolicy.isEnabled(defaults: defaults) &&
+            defaults.string(forKey: highSoonCurrentRequestKey) == requestID &&
+            defaults.object(forKey: highSoonPendingRequestKey) == nil
+    }
+
     static func isCurrentHighSoonNotification(_ content: UNNotificationContent,
                                               defaults: UserDefaults = .standard, at now: Date = .now) -> Bool {
         guard let scheduledAt = defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date else { return false }
@@ -526,12 +532,31 @@ public class AlertManager: NSObject {
     /// If advice exited before consulting its scheduled rule, the study still needs the
     /// threshold. Read the stored schedule without creating or migrating any alarm entries.
     @MainActor func storedHighLimit(at date: Date) -> Double? {
+        storedHighEntry(at: date).map { Double($0.value) }
+    }
+
+    /// Reading the rule for an interaction must not create entries or start another alarm.
+    @MainActor func permitsLiveHighReview(limit: Double, advisoryID: String?, at now: Date) -> Bool {
+        guard let entry = storedHighEntry(at: now), !entry.isDisabled, entry.alertType.enabled,
+              Double(entry.value) == limit, !SelectiveAlarmSilence.isActive(at: now, defaults: .standard),
+              !(UserDefaults.standard.snoozeAllAlertsUntilDate.map { $0 > now } ?? false),
+              !MealQuietManager.shared.shouldSuppressHighSoon() else { return false }
+        // An accepted measured alarm can already have started its own automatic snooze.
+        guard let advisoryID else { return true }
+        guard Self.isCurrentLiveHighAdvisory(advisoryID) else { return false }
+        let snooze = getSnoozeParameters(alertKind: .high)
+        if snooze.snoozePeriodInMinutes > 0, let start = snooze.snoozeTimeStamp,
+           start.addingTimeInterval(Double(snooze.snoozePeriodInMinutes) * 60) >= now { return false }
+        return true
+    }
+
+    @MainActor private func storedHighEntry(at date: Date) -> AlertEntry? {
         let request = AlertEntry.fetchRequest()
         request.predicate = NSPredicate(format: "alertkind = %i", Int32(AlertKind.high.rawValue))
         request.sortDescriptors = [NSSortDescriptor(key: #keyPath(AlertEntry.start), ascending: true)]
         guard let entries = try? coreDataManager.mainManagedObjectContext.fetch(request) else { return nil }
         let minutes = Int16(date.minutesSinceMidNightLocalTime())
-        return (entries.last { $0.start <= minutes } ?? entries.first).map { Double($0.value) }
+        return entries.last { $0.start <= minutes } ?? entries.first
     }
 
     /// Optional forecast advice uses the current ordinary high rule's threshold and schedule.
@@ -564,7 +589,8 @@ public class AlertManager: NSObject {
         guard HighSoonAdvisoryPolicy.isEnabled(defaults: defaults) else { skip("disabled"); return }
         let entry = alertEntriesAccessor.getCurrentAndNextAlertEntry(forAlertKind: .high,
             forWhen: now, alertTypesAccessor: alertTypesAccessor).currentAlertEntry
-        observedLimit?(Double(entry.value))
+        let highLimitMgdl = Double(entry.value)
+        observedLimit?(highLimitMgdl)
         guard !entry.isDisabled, entry.alertType.enabled else { skip("disabled"); return }
         guard !(defaults.snoozeAllAlertsUntilDate.map { $0 > now } ?? false) else { skip("snoozed"); return }
         let snooze = getSnoozeParameters(alertKind: .high)
@@ -573,7 +599,7 @@ public class AlertManager: NSObject {
            until >= now { skip("snoozed"); return }
         guard let prediction = HighSoonAdvisoryPolicy.prediction(from: outcome,
             expectedReferenceDate: expectedReferenceDate, expectedSensorID: expectedSensorID,
-            expectedGlucoseMgdl: expectedGlucoseMgdl, highLimitMgdl: Double(entry.value), at: now,
+            expectedGlucoseMgdl: expectedGlucoseMgdl, highLimitMgdl: highLimitMgdl, at: now,
             onSkip: { observe?(.skipped, $0, now) })
         else { withdraw(); return }
         observe?(.eligible, nil, now)
@@ -662,6 +688,9 @@ public class AlertManager: NSObject {
                     clear()
                 } else {
                     observe?(.accepted, nil, Date())
+                    LiveActivityManager.shared.offerHighReview(measuredAt: expectedReferenceDate,
+                        glucoseMgdl: expectedGlucoseMgdl, sensorID: expectedSensorID,
+                        highLimitMgdl: highLimitMgdl, advisoryID: requestID)
                 }
             }
         }
@@ -1589,6 +1618,24 @@ public class AlertManager: NSObject {
             
             // Capture only quietable requests; unrelated alarm replies remain unchanged.
             let quietRequest = quietRequestContext(for: alertKind)
+            let offerHighReview: (@Sendable () -> Void)?
+            if alertKind == .high, delayInSecondsToUse == 0, applicableAlertType.enabled,
+               quietRequest != nil, let reading = lastBgReading {
+                // Snapshot the triggering reading and scheduled threshold before leaving Core Data's queue.
+                let measuredAt = reading.timeStamp
+                let glucoseMgdl = reading.finalValue
+                let sensorID = reading.sensor?.id
+                let highLimitMgdl = Double(currentAlertEntry.value)
+                offerHighReview = {
+                    // A non-nil quiet request is always revalidated on main in handleNotificationReply.
+                    MainActor.assumeIsolated {
+                        LiveActivityManager.shared.offerHighReview(measuredAt: measuredAt, glucoseMgdl: glucoseMgdl,
+                            sensorID: sensorID, highLimitMgdl: highLimitMgdl, advisoryID: nil)
+                    }
+                }
+            } else {
+                offerHighReview = nil
+            }
             uNUserNotificationCenter.add(notificationRequest) { error in
                 self.handleNotificationReply(for: alertKind, context: quietRequest) {
                     if let error = error {
@@ -1601,12 +1648,14 @@ public class AlertManager: NSObject {
                                     if let fallbackError = fallbackError {
                                         trace("Unable to Add Notification Request without attachment %{public}@", log: self.log, category: ConstantsLog.categoryAlertManager, type: .error, fallbackError.localizedDescription)
                                     } else {
+                                        offerHighReview?()
                                         trace("in checkAlert, added notification request without attachment for alert '%{public}@'", log: self.log, category: ConstantsLog.categoryAlertManager, type: .info, alertKind.descriptionForLogging())
                                     }
                                 }
                             }
                         }
                     } else {
+                        offerHighReview?()
                         trace("in checkAlert, added notification request for alert '%{public}@'", log: self.log, category: ConstantsLog.categoryAlertManager, type: .info, alertKind.descriptionForLogging())
                     }
                 }

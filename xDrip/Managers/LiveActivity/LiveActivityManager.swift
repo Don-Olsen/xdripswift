@@ -75,6 +75,12 @@ public final class LiveActivityManager: ObservableObject {
     // If another request arrives while ActivityKit is updating, only the newest content needs to follow it.
     private var pendingUpdate: (contentState: XDripWidgetAttributes.ContentState, forceRestart: Bool)?
     private var isUpdating = false
+    private var publicationTask: Task<Void, Never>?
+    private weak var penStore: CoreDataManager?
+    private var allowsHighReview: ((Double, String?, Date) -> Bool)?
+    private var highSession: LiveHighSession?
+    private var lastOfferedReading: Date?
+    private var savingPenEntry = false
     private var shouldRun = false
     private var commandRevision = 0
     private var backgroundUpdateTaskIdentifier: UIBackgroundTaskIdentifier = .invalid
@@ -140,7 +146,8 @@ extension LiveActivityManager {
     @MainActor
     func update(contentState: XDripWidgetAttributes.ContentState, forceRestart: Bool = false) {
         let now = Date()
-        let next = LiveActivityRefresh.timed(contentState, start: eventStartDate, now: now)
+        var next = LiveActivityRefresh.timed(contentState, start: eventStartDate, now: now)
+        next.penAction = currentPenAction(for: next, now: now)
         if shouldRun, !isUpdating, !forceRestart, alreadyDisplayed(next, now: now) { return }
         let contentState = next.limitedForActivityPayload(maximumEncodedBytes: maximumContentStateEncodedBytes)
 
@@ -161,7 +168,7 @@ extension LiveActivityManager {
         guard shouldRun, pendingUpdate != nil, !isUpdating else { return }
 
         isUpdating = true
-        Task { @MainActor [weak self] in
+        publicationTask = Task { @MainActor [weak self] in
             await self?.processPendingUpdates()
         }
     }
@@ -170,6 +177,7 @@ extension LiveActivityManager {
     private func processPendingUpdates() async {
         defer {
             isUpdating = false
+            publicationTask = nil
             endBackgroundUpdateTaskIfNeeded()
         }
 
@@ -217,6 +225,8 @@ extension LiveActivityManager {
         commandRevision += 1
         let endRevision = commandRevision
         shouldRun = false
+        highSession = nil
+        persistentContentState.penAction = nil
         pendingUpdate = nil
         // clear the warm-up state so heartbeats don't keep updating an ended activity
         persistentContentState.sensorWarmupEndDate = nil
@@ -249,6 +259,9 @@ extension LiveActivityManager {
                 trace("in restartFromIntent, will try and end/restart current Live Activity", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .info)
                 Task { @MainActor [weak self] in
                     guard let self = self else { return }
+                    self.highSession = nil
+                    self.persistentContentState.penAction = nil
+                    self.pendingUpdate?.contentState.penAction = nil
                     self.commandRevision += 1
                     self.shouldRun = true
                     await self.endActivities()
@@ -333,7 +346,7 @@ extension LiveActivityManager {
         
         let updatedContentState = LiveActivityRefresh.timed(contentState, start: now, now: now)
         
-        let content = ActivityContent(state: updatedContentState, staleDate: nil, relevanceScore: 1.0)
+        let content = ActivityContent(state: updatedContentState, staleDate: updatedContentState.penAction?.validUntil, relevanceScore: 1.0)
         
         do {
             eventActivity = try Activity.request(
@@ -365,7 +378,126 @@ extension LiveActivityManager {
         guard !alreadyDisplayed(next, now: now) else { return }
         if persistentContentState != next { persistentContentState = next }
         lastPublication = (next, now)
-        await activity.update(ActivityContent(state: next, staleDate: nil))
+        await activity.update(ActivityContent(state: next, staleDate: next.penAction?.validUntil))
         trace("in updateActivity, live activity updated", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .debug, troubleshooting: .detailed(.integration(name: .liveActivity, activity: .succeeded(itemCount: nil))))
+    }
+}
+
+// MARK: - Authenticated pen review, only for an accepted high notification
+
+@MainActor extension LiveActivityManager {
+    func configurePenReview(coreDataManager: CoreDataManager,
+                            allows: @escaping (Double, String?, Date) -> Bool) {
+        penStore = coreDataManager
+        allowsHighReview = allows
+        if #available(iOS 17.0, *) {
+            LivePenIntent.handle = { [weak self] token in
+                guard let self else { return }
+                await self.handlePenAction(token)
+                // Keep the intent alive while the existing serialized publisher drains.
+                await self.publicationTask?.value
+            }
+        }
+    }
+
+    private var penAvailable: Bool {
+        let defaults = UserDefaults.standard
+        return shouldRun && defaults.isMaster && defaults.liveActivityType != .disabled &&
+            TherapyMetricsManager.doseSourceIsReady(defaults.dataFlowPolicy, cutover: TreatmentSourceCutover.current()) &&
+            !TherapyMetricsManager.shared.hasUncommittedForecastInputChanges
+    }
+
+    func offerHighReview(measuredAt: Date, glucoseMgdl: Double, sensorID: String?,
+                         highLimitMgdl: Double, advisoryID: String?) {
+        let now = Date()
+        let revision = TherapyMetricsManager.shared.forecastInputChangeRevision
+        guard penStore != nil, penAvailable, !savingPenEntry,
+              lastOfferedReading.map({ $0 < measuredAt }) ?? true,
+              let session = LiveHighSession(measuredAt: measuredAt, glucoseMgdl: glucoseMgdl,
+                  sensorID: sensorID, highLimitMgdl: highLimitMgdl, advisoryID: advisoryID,
+                  inputRevision: revision, now: now),
+              session.matches(persistentContentState, revision: revision, now: now) else { return }
+        lastOfferedReading = measuredAt
+        highSession = session
+        update(contentState: persistentContentState)
+    }
+
+    private func currentPenAction(for state: LiveActivityRefresh.State, now: Date) -> LivePenAction? {
+        if let session = highSession {
+            if penAvailable, session.matches(state, revision: TherapyMetricsManager.shared.forecastInputChangeRevision, now: now) {
+                return session.action
+            }
+            highSession = nil
+            return nil
+        }
+        // Never restore an interactive token from ActivityKit or from an old snapshot.
+        guard let feedback = state.penAction ?? persistentContentState.penAction,
+              feedback.phase != .offer, feedback.phase != .review, now < feedback.validUntil,
+              state.bgReadingDate == persistentContentState.bgReadingDate else { return nil }
+        return feedback
+    }
+
+    func invalidateChangedPenReview() {
+        guard highSession != nil, currentPenAction(for: persistentContentState, now: .now) == nil,
+              shouldRun else { return }
+        update(contentState: persistentContentState)
+    }
+
+    func dismissPenReview() {
+        guard highSession != nil else { return }
+        highSession = nil
+        if shouldRun { update(contentState: persistentContentState) }
+    }
+
+    // A calculator draft remains open even when its scene is behind the Lock Screen.
+    private var hasOpenSheet: Bool {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.contains { scene in
+            scene.windows.contains { $0.rootViewController?.presentedViewController != nil }
+        }
+    }
+
+    private func canReview(_ session: LiveHighSession, at now: Date) -> Bool {
+        guard !Task.isCancelled, penAvailable, UIApplication.shared.isProtectedDataAvailable,
+              !hasOpenSheet,
+              let activity = eventActivity, activity.activityState == .active,
+              activity.content.state.penAction?.token == session.action.token,
+              session.matches(persistentContentState, revision: TherapyMetricsManager.shared.forecastInputChangeRevision, now: now),
+              allowsHighReview?(session.highLimitMgdl, session.advisoryID, now) == true else { return false }
+        return true
+    }
+
+    private func finishPenReview(_ phase: LivePenAction.Phase, units: String? = nil) {
+        highSession = nil
+        guard shouldRun, UserDefaults.standard.liveActivityType != .disabled else { return }
+        var state = persistentContentState
+        state.penAction = LivePenAction(phase: phase, token: UUID(), units: units, validUntil: Date().addingTimeInterval(30))
+        update(contentState: state)
+    }
+
+    private func handlePenAction(_ token: UUID) async {
+        guard let store = penStore, !savingPenEntry, highSession?.consume(token) == true,
+              var session = highSession else { return }
+        guard canReview(session, at: .now) else { finishPenReview(.unavailable); return }
+        let fresh = await LivePenCalculation.review(coreDataManager: store)
+        // A refresh, a newer alert, opening the calculator or ending the activity wins over slow work.
+        guard highSession?.action.token == token else { return }
+        let now = Date()
+        guard let fresh, canReview(session, at: now),
+              session.advisoryID == nil || fresh.stillPredictsHigh(limitMgdl: session.highLimitMgdl, at: now)
+        else { finishPenReview(.unavailable); return }
+        switch session.assess(.init(units: fresh.units, signature: fresh.signature), measuredAt: fresh.measuredAt,
+                              glucoseMgdl: fresh.glucoseMgdl, sensorID: fresh.sensorID, calculatedAt: fresh.calculatedAt, now: now) {
+        case .reject:
+            finishPenReview(.unavailable)
+        case .display:
+            highSession = session
+            update(contentState: persistentContentState)
+        case .log:
+            highSession = nil
+            savingPenEntry = true
+            defer { savingPenEntry = false }
+            let saved = await fresh.logTaken()
+            finishPenReview(saved ? .saved : .checkHistory, units: saved ? session.action.units : nil)
+        }
     }
 }

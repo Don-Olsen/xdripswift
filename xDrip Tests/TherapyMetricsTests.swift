@@ -2127,10 +2127,11 @@ private actor DelayedPenDoseSnapshotFeed {
             }
         }
 
-        func model(profile: PenDoseProfile, reminder: String? = nil,
+        func model(profile: PenDoseProfile, reminder: String? = nil, forLiveActivity: Bool = false,
                    beforeReturn: (() async -> Void)? = nil) -> PenDoseCalculatorViewModel {
             PenDoseCalculatorViewModel(coreDataManager: core, reminderMealUUID: reminder,
                 logJournal: PenDoseLogJournal(directory: directory.appendingPathComponent("log")),
+                metadataStore: forLiveActivity ? MealPlanMetadataStore(directory: directory) : nil,
                 profileProvider: { profile }, sourceReadyOverride: { true },
                 snapshotProvider: { [self] date, _ in
                     reads += 1
@@ -2141,8 +2142,9 @@ private actor DelayedPenDoseSnapshotFeed {
                             horizonMinutes: 120, defaults: defaults))
                     await beforeReturn?()
                     return result
-                }, automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true,
-                carbohydrateAdviceJournal: journal, forecastDefaults: defaults, mealShortcutDefaults: defaults)
+                }, automaticallyFillMealDose: !forLiveActivity, enablesCarbohydrateAdvice: !forLiveActivity,
+                carbohydrateAdviceJournal: journal, forecastDefaults: defaults, mealShortcutDefaults: defaults,
+                cartridgeMonitor: forLiveActivity ? PenCartridgeMonitor(defaults: defaults) : .shared)
         }
 
         func cleanup() {
@@ -2150,6 +2152,127 @@ private actor DelayedPenDoseSnapshotFeed {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: directory)
         }
+    }
+
+    func testLivePenReviewDoesNotLogUntilConfirmationAndLogsOnlyOnce() async throws {
+        let fixture = ScenarioFixture()
+        defer { fixture.cleanup() }
+        fixture.samples = [31.0, 26, 21, 16, 11, 6, 1].map { sample($0, value: 225, at: fixture.now) }
+        let profile = confirmedProfile()
+        let model = fixture.model(profile: profile, forLiveActivity: true)
+        let initial = await LivePenCalculation.review(model: model)
+        let review = try XCTUnwrap(initial)
+        let entries = TreatmentEntryAccessor(coreDataManager: fixture.core)
+        XCTAssertEqual(model.suggestedUnits, review.units)
+        XCTAssertEqual(review.measuredAt, fixture.samples.last?.date)
+        XCTAssertEqual(review.sensorID, "sensor-a")
+        XCTAssertFalse(review.stillPredictsHigh(limitMgdl: 230, at: .now), "A flat line is not a rising advisory")
+        XCTAssertTrue(model.insulinToLogText.isEmpty)
+        XCTAssertTrue(entries.getLatestTreatments(howOld: nil).isEmpty)
+        let refreshed = await LivePenCalculation.review(model: fixture.model(profile: profile, forLiveActivity: true))
+        let current = try XCTUnwrap(refreshed)
+        XCTAssertEqual(review.signature, current.signature)
+        XCTAssertEqual(review.units, current.units)
+        let saved = await current.logTaken()
+        let repeated = await current.logTaken()
+        XCTAssertTrue(saved)
+        XCTAssertFalse(repeated)
+        let logged = entries.getLatestTreatments(howOld: nil)
+        XCTAssertEqual(logged.count, 1)
+        XCTAssertEqual(logged.first?.treatmentType, .Insulin)
+        XCTAssertEqual(logged.first?.value, current.units)
+    }
+
+    func testLivePenHighSoonUsesFreshRisingCurveOnceAndRequiresActualCrossing() async throws {
+        let fixture = ScenarioFixture()
+        defer { fixture.cleanup() }
+        fixture.samples = [31.0, 26, 21, 16, 11, 6, 1].map {
+            sample($0, value: 177 - ($0 - 1) * 2, at: fixture.now)
+        }
+        let model = fixture.model(profile: confirmedProfile(), forLiveActivity: true)
+        let result = await LivePenCalculation.review(model: model)
+        let review = try XCTUnwrap(result)
+        XCTAssertTrue(review.stillPredictsHigh(limitMgdl: 180, at: .now))
+        XCTAssertFalse(review.stillPredictsHigh(limitMgdl: 170, at: .now), "Already high")
+        XCTAssertFalse(review.stillPredictsHigh(limitMgdl: 200, at: .now), "No forecast crossing")
+        XCTAssertFalse(review.stillPredictsHigh(limitMgdl: 180, at: review.calculatedAt.addingTimeInterval(31)))
+        XCTAssertEqual(fixture.reads, 1)
+        XCTAssertTrue(TreatmentEntryAccessor(coreDataManager: fixture.core).getLatestTreatments(howOld: nil).isEmpty)
+    }
+
+    func testLivePenDefersToAppWhenCheckedCalculationIsBelowPreventiveLimit() async {
+        let fixture = ScenarioFixture()
+        defer { fixture.cleanup() }
+        fixture.samples = [31.0, 26, 21, 16, 11, 6, 1].map { sample($0, value: 76, at: fixture.now) }
+        var profile = PenDoseProfile.prefilledUnconfirmed
+        profile.settings.targetsMmol = [.init(startMinute: 0, value: 3)]
+        XCTAssertTrue(profile.confirm())
+        let model = fixture.model(profile: profile, forLiveActivity: true)
+        let result = await LivePenCalculation.review(model: model)
+        guard case .checked? = model.calculation?.safety else { return XCTFail("Expected regular checked result") }
+        XCTAssertGreaterThan(model.suggestedUnits ?? 0, 0)
+        XCTAssertNil(result)
+    }
+
+    func testLivePenRejectsFallingStaleIncompleteOrChangedInputsAndPostReadingTreatment() async throws {
+        let fixture = ScenarioFixture()
+        defer { fixture.cleanup() }
+        let profile = confirmedProfile()
+        func review() async -> LivePenReview? {
+            await LivePenCalculation.review(model: fixture.model(profile: profile, forLiveActivity: true))
+        }
+        let ages = [31.0, 26, 21, 16, 11, 6, 1]
+        fixture.samples = ages.map { sample($0, value: 220 + $0, at: fixture.now) }
+        let falling = await review()
+        XCTAssertNil(falling)
+        fixture.samples = ages.map { sample($0 + 6, value: 220, at: fixture.now) }
+        let stale = await review()
+        XCTAssertNil(stale)
+        fixture.samples = ages.suffix(5).map { sample($0, value: 220, at: fixture.now) }
+        let incomplete = await review()
+        XCTAssertNil(incomplete)
+        fixture.samples = ages.map { sample($0, value: 220, at: fixture.now) }
+        fixture.revisionOffset = 1
+        let changed = await review()
+        XCTAssertNil(changed)
+        fixture.revisionOffset = 0
+        for insulin in [true, false] {
+            fixture.treatments = [.init(date: fixture.now.addingTimeInterval(-15), amount: 1, isIOB: insulin)]
+            let postReading = await review()
+            XCTAssertNil(postReading)
+        }
+        fixture.treatments = []
+        let original = await review()
+        let checked = try XCTUnwrap(original)
+        checked.model.carbohydratesText = "15"
+        let edited = await checked.logTaken()
+        XCTAssertFalse(edited)
+        XCTAssertTrue(TreatmentEntryAccessor(coreDataManager: fixture.core).getLatestTreatments(howOld: nil).isEmpty)
+    }
+
+    func testLivePenDefersToCalculatorWhileConfirmedPizzaIsPending() async throws {
+        let fixture = ScenarioFixture()
+        defer { fixture.cleanup() }
+        fixture.samples = [31.0, 26, 21, 16, 11, 6, 1].map { sample($0, value: 220, at: fixture.now) }
+        let loggedAt = fixture.now.addingTimeInterval(-45 * 60)
+        let mealID = UUID().uuidString
+        let meal = TreatmentEntry(date: loggedAt, value: 80, treatmentType: .Carbs,
+            nightscoutEventType: nil, enteredBy: "Synthetic test",
+            nsManagedObjectContext: fixture.core.mainManagedObjectContext)
+        meal.localTreatmentUUID = mealID
+        meal.mealKindRaw = TreatmentMealKind.slow.rawValue
+        meal.carbohydrateDurationMinutes = NSNumber(value: TreatmentMealKind.slow.durationMinutes)
+        meal.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+        XCTAssertTrue(fixture.core.saveChangesSynchronously())
+        let plans = MealPlanMetadataStore(directory: fixture.directory)
+        try plans.stage(.init(mealUUID: mealID, bolusUUID: nil, loggedAt: loggedAt,
+            plannedAt: nil, grams: 80, pizzaSettings: .init(isEnabled: true, percentageNow: 50,
+                reminderMinutes: 90), mealKind: .slow))
+        let model = fixture.model(profile: confirmedProfile(), forLiveActivity: true)
+        let review = await LivePenCalculation.review(model: model)
+        XCTAssertNil(review)
+        XCTAssertEqual(fixture.reads, 0)
+        XCTAssertEqual(TreatmentEntryAccessor(coreDataManager: fixture.core).getLatestTreatments(howOld: nil).count, 1)
     }
 
     func testScenarioManualInsulinEditsOnlyChangeTheOverlayAndClosingDiscardsIt() async throws {

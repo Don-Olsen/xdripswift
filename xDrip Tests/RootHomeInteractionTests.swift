@@ -985,6 +985,55 @@ final class RootHomeInteractionTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveActivityCalculatorLinkOpensOnceAfterColdStartWithoutLogging() async throws {
+        let harness = try HostedHomeCalculatorHarness(attachRootImmediately: false)
+        defer { harness.finish() }
+        let url = try XCTUnwrap(URL(string: "xdripswift://pen-calculator"))
+        XCTAssertEqual(XDripWidgetAttributes.penCalculatorURL, url)
+        XdripApp.routeIncomingURL(url, quickActions: harness.quickActions) { _ in XCTFail("Unexpected backup") }
+        XCTAssertNil(harness.root.penCalculatorQuickActionRequest)
+        harness.quickActions.attachRoot(harness.root)
+        let request = try XCTUnwrap(harness.root.penCalculatorQuickActionRequest)
+        XdripApp.routeIncomingURL(url, quickActions: harness.quickActions) { _ in XCTFail("Unexpected backup") }
+        XCTAssertEqual(harness.root.penCalculatorQuickActionRequest, request)
+        let appeared = expectation(description: "Live Activity opens one calculator")
+        harness.onConsumption = { _ in appeared.fulfill() }
+
+        await harness.mount(in: self)
+        await fulfillment(of: [appeared], timeout: 2)
+
+        XCTAssertNotNil(harness.host?.presentedViewController)
+        XCTAssertEqual(harness.consumedRequests, [request])
+        XCTAssertNil(harness.root.penCalculatorQuickActionRequest)
+        XCTAssertTrue(try harness.core.mainManagedObjectContext.fetch(TreatmentEntry.fetchRequest()).isEmpty)
+        XCTAssertFalse(harness.core.mainManagedObjectContext.hasChanges)
+    }
+
+    @MainActor
+    func testLiveActivityCalculatorLinkRejectsParametersAndInvalidSourceAndPreservesBackups() throws {
+        let harness = try HostedHomeCalculatorHarness()
+        defer { harness.finish() }
+        var backups: [URL] = []
+        for value in ["xdripswift://open", "https://pen-calculator", "xdripswift://user@pen-calculator",
+                      "xdripswift://pen-calculator:12", "xdripswift://pen-calculator/",
+                      "xdripswift://pen-calculator/log", "xdripswift://pen-calculator?units=2",
+                      "xdripswift://pen-calculator#log"] {
+            let url = try XCTUnwrap(URL(string: value))
+            XdripApp.routeIncomingURL(url, quickActions: harness.quickActions) { backups.append($0) }
+            XCTAssertNil(harness.root.penCalculatorQuickActionRequest, value)
+        }
+        let file = URL(fileURLWithPath: "/tmp/restore.xdripbackup")
+        XdripApp.routeIncomingURL(file, quickActions: harness.quickActions) { backups.append($0) }
+        UserDefaults.standard.removeObject(forKey: TreatmentSourceCutover.defaultsKey)
+        XdripApp.routeIncomingURL(XDripWidgetAttributes.penCalculatorURL, quickActions: harness.quickActions) {
+            backups.append($0)
+        }
+        XCTAssertEqual(backups, [file])
+        XCTAssertNil(harness.root.penCalculatorQuickActionRequest)
+        XCTAssertFalse(harness.core.mainManagedObjectContext.hasChanges)
+    }
+
+    @MainActor
     func testHostedHighSoonDefaultTapBeforeRootAttachmentSurvivesColdStart() async throws {
         let harness = try HostedHomeCalculatorHarness(attachRootImmediately: false)
         defer { harness.finish() }

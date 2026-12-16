@@ -1093,6 +1093,7 @@ struct PenDoseScenarioForecast {
     private let snapshotProvider: ((Date, Bool) async -> Result<PenDoseInputSnapshot, PenDoseUnavailableReason>)?
     private var calculatedDraftSignature: String?
     private var snapshotAtCalculation: PenDoseInputSnapshot?
+    private var reviewedSafetyForecast: GlucoseForecastResult?
     private var calculatedAt: Date?
     private var logOperation: PenDoseLogOperation?
     private var selectedManualRecord: ManualDoseGlucoseRecord?
@@ -1267,9 +1268,13 @@ struct PenDoseScenarioForecast {
     }
 
     var cartridgeNeedsReplacement: Bool {
+        guard let total = parsedUnits else { return false }
+        return cartridgeNeedsReplacement(for: total)
+    }
+
+    private func cartridgeNeedsReplacement(for total: Double) -> Bool {
         guard cartridgeAllocation == nil, cartridgeMonitor.isEnabled,
-              let remaining = cartridgeMonitor.snapshot.remainingUnits,
-              let total = parsedUnits, total > 0 else { return false }
+              let remaining = cartridgeMonitor.snapshot.remainingUnits, total > 0 else { return false }
         return remaining < total + 2
     }
 
@@ -1661,6 +1666,7 @@ struct PenDoseScenarioForecast {
         let values = chosenProfile.values(at: now)
         calculation = result
         snapshotAtCalculation = snapshot
+        reviewedSafetyForecast = safety
         calculatedAt = now
         calculatedDraftSignature = signature
         if let values {
@@ -2187,6 +2193,7 @@ struct PenDoseScenarioForecast {
         carbohydrateAdviceContext = nil
         carbohydrateAdviceEvidence = nil
         snapshotAtCalculation = nil
+        reviewedSafetyForecast = nil
         calculatedDraftSignature = nil
         statusMessage = message
         isCalculating = false
@@ -2293,6 +2300,123 @@ struct PenDoseScenarioForecast {
                 ? details?.suggestedNowUnits : nil,
             pizzaReminderMinutes: available ? details?.pizzaReminderMinutes : nil,
             profileSignature: profileSignature, dataSignature: dataSignature)
+    }
+}
+
+/// Never a dose supplied by an intent. Only the authenticated, freshly rechecked
+/// review in the phone process can create an insulin-only log draft.
+@MainActor struct LivePenReview {
+    let units: Double
+    let measuredAt: Date
+    let glucoseMgdl: Double
+    let sensorID: String
+    let signature: String
+    let calculatedAt: Date
+    let model: PenDoseCalculatorViewModel
+    fileprivate let outcome: GlucoseForecastSafetyOutcome
+
+    func stillPredictsHigh(limitMgdl: Double, at now: Date) -> Bool {
+        guard model.isReviewCurrent, model.calculationDetails?.calculatedAt == calculatedAt,
+              model.liveSignature(at: now) == signature else { return false }
+        return HighSoonAdvisoryPolicy.prediction(from: outcome, expectedReferenceDate: measuredAt,
+            expectedSensorID: sensorID, expectedGlucoseMgdl: glucoseMgdl,
+            highLimitMgdl: limitMgdl, at: now) != nil
+    }
+
+    func logTaken() async -> Bool {
+        await model.logLiveReview(self)
+    }
+}
+
+@MainActor enum LivePenCalculation {
+    static func review(coreDataManager: CoreDataManager) async -> LivePenReview? {
+        await review(model: PenDoseCalculatorViewModel(coreDataManager: coreDataManager))
+    }
+
+    static func review(model: PenDoseCalculatorViewModel) async -> LivePenReview? {
+        guard let before = model.liveSignature(at: .now) else { return nil }
+        await model.calculate()
+        return model.liveReview(matching: before, at: .now)
+    }
+}
+
+fileprivate extension PenDoseCalculatorViewModel {
+    /// Include the active schedule slot. The saved profile itself need not change
+    /// when a different target or ratio takes effect between display and tap.
+    func liveSignature(at now: Date) -> String? {
+        let therapy = TherapyMetricsManager.shared
+        let importer = HealthKitTherapyImportManager.shared
+        guard !Task.isCancelled, !isOpen, !isSaving, confirmationDraft == nil,
+              logOperation == nil, cartridgeAllocation == nil,
+              glucoseChoice == .currentCGM, carbohydratesText.isEmpty, insulinToLogText.isEmpty,
+              !isPlannedMeal, !splitRequested, reminderMealUUID == nil,
+              PlannedMealReminder.pendingOpenUUID == nil, PizzaSplitReminder.pendingOpenUUID == nil,
+              localLoggingIsActive, !therapy.hasUncommittedForecastInputChanges,
+              !importer.localInputIsIncomplete(.insulin), !importer.localInputIsIncomplete(.carbohydrates),
+              storageGateState == .ready, logJournal.recoveryState(coreDataManager: coreDataManager) == .ready,
+              let values = profile.values(at: now) else { return nil }
+        do {
+            guard try MealPlanReminderCoordinator.pendingPizzaUntil(coreDataManager: coreDataManager,
+                store: metadataStore, now: now) == nil else { return nil }
+        } catch { return nil }
+        let source = WatchPenPhoneService.dataSignature(coreDataManager: coreDataManager)
+        let fields = [source, WatchPenPhoneService.profileSignature(profile),
+                      String(values.carbohydrateRatio), String(values.targetMmol),
+                      String(metadataStore.revision), String(cartridgeMonitor.isEnabled),
+                      cartridgeMonitor.snapshot.baselineID?.uuidString ?? ""]
+        return SHA256.hash(data: Data(fields.joined(separator: "|").utf8))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
+    func liveReview(matching signature: String, at now: Date) -> LivePenReview? {
+        guard isReviewCurrent, let calculation, case .checked? = calculation.safety,
+              !calculation.trendWasIntentionallyZero,
+              let units = suggestedUnits, units.isFinite, units > 0, units == calculation.suggestedUnits,
+              unitsAreOnPenStep(units), units <= profile.settings.maximumSuggestionUnits,
+              let calculatedAt, (0...30).contains(now.timeIntervalSince(calculatedAt)),
+              let input = snapshotAtCalculation, (0...30).contains(now.timeIntervalSince(input.capturedAt)),
+              input.treatmentRevision == TherapyMetricsManager.shared.treatmentChangeRevision,
+              input.sourceSignature == GlucoseForecastDataAdapter.presentationInputSignature(
+                horizonMinutes: 120, defaults: forecastDefaults),
+              let latest = input.glucose.last, let sensor = latest.sensorID, !sensor.isEmpty,
+              calculation.glucoseMeasuredAt == latest.date, calculation.glucoseSensorID == sensor,
+              calculation.glucoseMgdl == latest.glucoseMgdl,
+              let trend = PenBolusCalculator.twentyMinuteChange(input.glucose, at: latest.date), trend >= 0,
+              let slope = GlucoseForecastDataAdapter.rawSlope15(input.glucose), slope >= 0,
+              let forecast = reviewedSafetyForecast,
+              let minimum = calculation.forecastMinimumMgdl, minimum >= LowSoonAlertPolicy.currentMinimumMgdl,
+              liveSignature(at: now) == signature else { return nil }
+        // Check the whole next half-hour from the actual tap, including interpolated
+        // endpoints. Reuse the same 120-minute curve, without triggering ML or alerts.
+        let context = HighSoonAdvisoryContext(capturedAt: input.capturedAt,
+            treatmentRevision: input.treatmentRevision,
+            forecastInputChangeRevision: TherapyMetricsManager.shared.forecastInputChangeRevision,
+            sourceSignature: input.sourceSignature, profile: profile, safetyForecast: forecast,
+            calculation: calculation)
+        let outcome = GlucoseForecastSafetyOutcome(result: forecast, referenceGlucoseMgdl: latest.glucoseMgdl,
+            activeInsulinUnits: input.iobUnits, slope15MgdlPerMinute: slope, highAdvisory: context)
+        guard let window = LowSoonAlertPolicy.validatedPrediction(from: outcome,
+            expectedReferenceDate: latest.date, expectedSensorID: sensor,
+            expectedGlucoseMgdl: latest.glucoseMgdl, at: now),
+            window.minimumMgdl >= LowSoonAlertPolicy.predictedLimitMgdl else { return nil }
+        guard !cartridgeMonitor.isEnabled || (cartridgeMonitor.snapshot.remainingUnits?.isFinite == true &&
+              !cartridgeNeedsReplacement(for: units)) else { return nil }
+        return LivePenReview(units: units, measuredAt: latest.date, glucoseMgdl: latest.glucoseMgdl,
+            sensorID: sensor, signature: signature, calculatedAt: calculatedAt, model: self, outcome: outcome)
+    }
+
+    func logLiveReview(_ review: LivePenReview) async -> Bool {
+        guard let current = liveReview(matching: review.signature, at: .now),
+              current.calculatedAt == review.calculatedAt, current.measuredAt == review.measuredAt,
+              current.glucoseMgdl == review.glucoseMgdl, current.sensorID == review.sensorID,
+              current.units == review.units else { return false }
+        // Consume before creating an operation or suspending, even if persistence fails.
+        reviewedSafetyForecast = nil
+        defer { calculatedDraftSignature = nil }
+        insulinToLogText = String(current.units)
+        guard !requestLog(), let draft = confirmationDraft, draft.insulinUnits == current.units,
+              draft.carbohydrateGrams == 0, draft.plannedDate == nil else { return false }
+        return await confirmLog()
     }
 }
 

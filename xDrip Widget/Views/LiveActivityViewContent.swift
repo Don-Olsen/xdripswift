@@ -6,15 +6,170 @@
 //  Copyright © 2025 Johan Degraeve. All rights reserved.
 //
 
+import AppIntents
 import SwiftUI
 import WidgetKit
 
 // Standard Lock Screen Live Activity view.
 struct LiveActivityViewContent: View {
-    @State var context: ActivityViewContext<XDripWidgetAttributes>
+    let context: ActivityViewContext<XDripWidgetAttributes>
+    @Environment(\.isActivityFullscreen) private var isFullscreen
+    @Environment(\.redactionReasons) private var redactionReasons
 
     var body: some View {
-        LiveActivityViewContentState(state: context.state)
+        let state = context.state
+        let now = Date()
+        if !isFullscreen, !context.isStale, !state.warnUserToOpenApp, !state.showsSensorWarmupStatus,
+           state.liveActivityType != .disabled, let action = state.penAction, now < action.validUntil,
+           action.phase != .review || !redactionReasons.contains(.privacy),
+           let reading = state.bgReadingDate,
+           (0..<ConstantsWidgetExtension.bgReadingDateStaleInMinutes).contains(now.timeIntervalSince(reading)) {
+            LiveActivityPenView(state: state, action: action)
+                .id(action.token)
+        } else {
+            LiveActivityViewContentState(state: state)
+        }
+    }
+}
+
+/// Only the iPhone Lock Screen receives the short-lived action. Settings and the small
+/// activity family continue to render the ordinary glucose presentation.
+struct LiveActivityPenView: View {
+    let state: XDripWidgetAttributes.ContentState
+    let action: LivePenAction
+
+    // Keep the offer and edit targets aligned. A second tap in the same place cannot log.
+    private let trailingWidth: CGFloat = 110
+
+    var body: some View {
+        Group {
+            if #available(iOS 17.0, *), action.phase == .review, let units = action.units, !units.isEmpty {
+                VStack(spacing: 6) {
+                    reading
+                    HStack {
+                        Text("Samlet forslag")
+                        Spacer(minLength: 4)
+                        Text("\(units) E").bold().monospacedDigit()
+                    }
+                    .font(.headline)
+                    .accessibilityElement(children: .combine)
+                    .privacySensitive()
+                    HStack(spacing: 8) {
+                        Button(intent: LivePenIntent(token: action.token)) {
+                            pill("Registrér \(units)\u{00A0}E\u{00A0}taget")
+                        }
+                        .privacySensitive()
+                        Link(destination: XDripWidgetAttributes.penCalculatorURL) {
+                            pill("Ret i app", secondary: true)
+                        }
+                        .frame(width: trailingWidth)
+                    }
+                }
+            } else if state.liveActivityType == .minimal {
+                HStack(spacing: 8) {
+                    reading
+                    status.frame(width: trailingWidth)
+                }
+            } else {
+                VStack(spacing: 6) {
+                    reading
+                    HStack(spacing: 8) {
+                        GeometryReader { geometry in
+                            GlucoseChartView(glucoseChartType: .liveActivity,
+                                bgReadingValues: state.bgReadingValues, bgReadingDates: state.bgReadingDates,
+                                isMgDl: state.isMgDl, urgentLowLimitInMgDl: state.urgentLowLimitInMgDl,
+                                lowLimitInMgDl: state.lowLimitInMgDl, highLimitInMgDl: state.highLimitInMgDl,
+                                urgentHighLimitInMgDl: state.urgentHighLimitInMgDl, liveActivityType: state.liveActivityType,
+                                hoursToShowScalingHours: nil, glucoseCircleDiameterScalingHours: nil,
+                                overrideChartHeight: geometry.size.height, overrideChartWidth: geometry.size.width, highContrast: nil)
+                        }
+                        .frame(height: ConstantsGlucoseChartSwiftUI.viewHeightLiveActivityNormal)
+                        status.frame(width: trailingWidth)
+                    }
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .activityBackgroundTint(.black)
+    }
+
+    private var reading: some View {
+        HStack(spacing: 8) {
+            Text("\(state.bgValueStringInUserChosenUnit()) \(state.trendArrow())")
+                .font(.title.bold())
+                .foregroundStyle(state.bgTextColor())
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(state.deltaChangeStringInUserChosenUnit()) \(state.bgUnitString)")
+                    .font(.footnote.weight(.semibold))
+                if let date = state.bgReadingDate {
+                    Text(date, style: .time)
+                        .font(.caption)
+                        .foregroundStyle(Color("colorSecondary"))
+                }
+            }
+            Spacer(minLength: 0)
+            if state.liveActivityType == .large, state.showsTherapyMetrics {
+                let metrics = state.resolvedTherapyMetrics
+                VStack(alignment: .trailing, spacing: 1) {
+                    if metrics.iob.isVisible() {
+                        Text("IOB \(metrics.iob.number(isIOB: true)) E")
+                    }
+                    if metrics.cob.isVisible() {
+                        Text("COB \(metrics.cob.number(isIOB: false)) g")
+                    }
+                }
+                .font(.footnote)
+                .privacySensitive()
+            }
+        }
+        .monospacedDigit()
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var status: some View {
+        if #available(iOS 17.0, *), action.phase == .offer {
+            Button(intent: LivePenIntent(token: action.token)) {
+                pill("Se forslag")
+            }
+        } else if action.phase == .saved {
+            VStack(spacing: 2) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true)
+                Text("Registreret")
+                if let units = action.units { Text("\(units) E").bold().monospacedDigit() }
+            }
+            .font(.footnote)
+            .accessibilityElement(children: .combine)
+            .privacySensitive()
+        } else if action.phase == .checkHistory {
+            Text("Tjek historikken i appen")
+                .font(.footnote.bold())
+                .foregroundStyle(.orange)
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+        } else {
+            Link(destination: XDripWidgetAttributes.penCalculatorURL) {
+                pill("Åbn beregner")
+            }
+        }
+    }
+
+    private func pill(_ title: String, secondary: Bool = false) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(secondary ? Color.white : .black)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(secondary ? Color.white.opacity(0.18) : .cyan, in: Capsule())
+            .contentShape(Capsule())
     }
 }
 

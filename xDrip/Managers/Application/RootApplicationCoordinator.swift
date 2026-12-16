@@ -812,10 +812,14 @@ struct InitialCalibrationRequestGate {
             if policy.importsTherapyFromCareLink { return CareLinkAccountState.shared.snapshot.aidStatus }
             return policy.importsStatusFromNightscout ? self?.nightscoutSyncManager?.deviceStatus.aidStatus : nil
         }
+        LiveActivityManager.shared.configurePenReview(coreDataManager: coreDataManager) { [weak self] limit, id, now in
+            self?.alertManager?.permitsLiveHighReview(limit: limit, advisoryID: id, at: now) == true
+        }
         if therapyMetricsObserver == nil {
             therapyMetricsObserver = NotificationCenter.default.addObserver(forName: TherapyMetricsManager.changed, object: nil, queue: .main) { [weak self] notification in
                 let bolusRevision = notification.userInfo?[TherapyMetricsManager.committedBolusRevisionKey] as? Int
                 Task { @MainActor [weak self] in
+                    LiveActivityManager.shared.invalidateChangedPenReview()
                     if let bolusRevision { self?.alertManager?.withdrawHighSoonAdvice(afterBolusAtRevision: bolusRevision) }
                     if UIApplication.shared.applicationState == .active { self?.publishRootHomeState() }
                     self?.publishTherapyMetricsIfNeeded()
