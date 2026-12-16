@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4395:start -->
+### TestFlight 7.1.1 (4395)
+
+- Kildecommit og tag: `f947fa2a6c979a373c88db52185eefe430d28ac7` / `testflight-7.1.1-4395`.
+- Tests: 2215/2215 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-16T11:57:14.769829+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/d74e3394-a0d1-4732-84e2-69d23115c539).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4395:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Liveaktivitet efter 7.1.1 (4394)
 
 Glukose og samtidige lokale IOB/COB-opdateringer deler graf og data inden
