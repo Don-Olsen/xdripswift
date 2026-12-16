@@ -22,6 +22,11 @@ struct MealCourseHistory: Sendable {
     struct FavoriteSummary: Sendable {
         let count: Int
         let medianPeakMinutes: Int
+        let lastMinimumMgdl: Double
+        let lastMaximumMgdl: Double
+        let lastPeakMinutes: Int
+        let mealsBelowRange: Int
+        let mealsAboveRange: Int
     }
     var favoriteSummary: FavoriteSummary? = nil
 
@@ -159,8 +164,8 @@ struct MealCourseHistory: Sendable {
                     events: events, segments: segments)
             }
             guard var current = try course(mealUUID, metadata) else { return nil }
-            let reference = current.observation
-            var peaks = reference.map { [$0.peakMinutes] } ?? []
+            let reference = favoriteID == nil ? nil : current.observation
+            var comparable = reference.map { [$0] } ?? []
             var priorCourses = [(String, CourseRead)]()
             if reference != nil || period != nil {
                 for plan in previous {
@@ -169,17 +174,23 @@ struct MealCourseHistory: Sendable {
                           old.grams == current.grams, old.mealKind == current.mealKind, old.duration == current.duration
                     else { continue }
                     if let reference, let observed = old.observation, observed.isComparable(to: reference) {
-                        peaks.append(observed.peakMinutes)
+                        comparable.append(observed)
                     }
                     if period?.includes(old.mealDate) == true {
                         priorCourses.append((plan.mealUUID, old))
                     }
                 }
             }
-            if peaks.count >= 2 {
-                peaks.sort()
+            if let reference {
+                let peaks = comparable.map(\.peakMinutes).sorted()
                 let median = (peaks[(peaks.count - 1) / 2] + peaks[peaks.count / 2]) / 2
-                current.summary = FavoriteSummary(count: peaks.count, medianPeakMinutes: Int(median.rounded()))
+                // Count each course at most once per direction. The standard report
+                // boundaries are inclusive, and this is independent of alert settings.
+                current.summary = FavoriteSummary(count: peaks.count, medianPeakMinutes: Int(median.rounded()),
+                    lastMinimumMgdl: reference.minimum, lastMaximumMgdl: reference.maximum,
+                    lastPeakMinutes: Int(reference.peakMinutes.rounded()),
+                    mealsBelowRange: comparable.filter { $0.minimum < GlucoseReportClinicalConstants.timeInRangeLowMgDl }.count,
+                    mealsAboveRange: comparable.filter { $0.maximum > GlucoseReportClinicalConstants.timeInRangeHighMgDl }.count)
             }
             return (current, priorCourses)
         }
@@ -241,6 +252,8 @@ struct MealCourseHistory: Sendable {
         let dose: Double?
         let bolusOffset: TimeInterval?
         let peakMinutes: Double
+        let minimum: Double
+        let maximum: Double
 
         func isComparable(to other: Self) -> Bool {
             guard abs(baseline - other.baseline) <= PenBolusCalculator.mgdlPerMmol, dose == other.dose else { return false }
@@ -276,11 +289,13 @@ struct MealCourseHistory: Sendable {
                   let line = segments.first(where: { ($0.last?.date ?? .distantPast) >= mealDate }),
                   let first = line.first(where: { $0.date >= mealDate }), first.date.timeIntervalSince(mealDate) <= gap,
                   let last = line.last, end.timeIntervalSince(last.date) <= gap,
-                  let peak = line.lazy.filter({ $0.date >= mealDate }).max(by: { $0.glucoseMgdl < $1.glucoseMgdl })
+                  let peak = line.lazy.filter({ $0.date >= mealDate }).max(by: { $0.glucoseMgdl < $1.glucoseMgdl }),
+                  let minimum = line.lazy.filter({ $0.date >= mealDate }).map(\.glucoseMgdl).min()
             else { return nil }
             return Observation(baseline: first.glucoseMgdl, dose: linked?.amount,
                 bolusOffset: linked?.date.timeIntervalSince(mealDate),
-                peakMinutes: peak.date.timeIntervalSince(mealDate) / 60)
+                peakMinutes: peak.date.timeIntervalSince(mealDate) / 60,
+                minimum: minimum, maximum: peak.glucoseMgdl)
         }
 
         func savedForecast(mealUUID: String, log: GlucoseForecastLog) async -> GlucoseForecastLogSnapshot? {

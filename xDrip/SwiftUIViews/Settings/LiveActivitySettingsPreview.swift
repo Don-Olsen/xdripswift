@@ -27,6 +27,7 @@ struct LiveActivitySettingsPreview: View {
             isMgDl: isMgDl
         )
         state.liveActivityType = liveActivityType
+        state.penAction = nil
         state.showIOBCOB = showIOBCOB
         state.warnUserToOpenApp = false
         return state
@@ -48,7 +49,7 @@ struct LiveActivitySettingsPreview: View {
 
     var body: some View {
         if liveActivityType != .disabled {
-            LiveActivityViewContentState(state: previewState)
+            LiveActivityViewContentState(state: previewState, shortcut: .preview)
                 .frame(maxWidth: .infinity)
                 .frame(height: liveActivityPreviewHeight)
                 .background(.black)

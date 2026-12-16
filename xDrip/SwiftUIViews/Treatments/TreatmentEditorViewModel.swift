@@ -927,6 +927,7 @@ struct PenDoseLogDraft {
     let pizzaSettings: PizzaSplitSettings
     let favoriteID: UUID?
     let favoriteSplitPreference: Bool?
+    let mealName: String?
 }
 
 /// Values captured with the calculation; an open explanation never mixes newer inputs in.
@@ -962,6 +963,9 @@ struct YesterdayMealShortcut: Equatable {
     let grams: Double
     let kind: TreatmentMealKind
     let originalDurationMinutes: Double
+    var mealName: String?
+    var favoriteID: UUID?
+    var thumbnail: Data?
 
     var title: String {
         let symbol: String
@@ -1058,6 +1062,26 @@ struct PenDoseScenarioForecast {
         }
     }
     @Published private(set) var selectedFavorite: PenFavoriteMeal?
+    @Published private(set) var repeatedMeal: YesterdayMealShortcut?
+    @Published var manualMealName = ""
+    var currentFavoriteID: UUID? { selectedFavorite?.id ?? repeatedMeal?.favoriteID }
+    var currentMealName: String? {
+        selectedFavorite?.name ?? repeatedMeal?.mealName ?? MealPlanMetadata.displayName(manualMealName)
+    }
+
+    func clearMealSelection() {
+        guard !isSaving, confirmationDraft == nil else { return }
+        selectedFavorite = nil
+        repeatedMeal = nil
+        scannedFood = nil
+        manualMealName = ""
+        carbohydratesText = ""
+        mealKind = .normal
+        isPlannedMeal = false
+        expiredPlan = false
+        splitRequested = false
+        favoriteSplitWasEdited = false
+    }
     private var scannedFood: (reviewed: PenFavoriteMeal, original: PenFavoriteMeal?)?
     @Published private(set) var yesterdayMeal: YesterdayMealShortcut?
     @Published private(set) var calculation: PenDoseCalculation?
@@ -1123,6 +1147,7 @@ struct PenDoseScenarioForecast {
 
     private struct MealShortcutRefreshKey: Equatable {
         let minute: Int
+        let metadataRevision: UInt
         let calendar: Calendar
         let revision: Int
         let pending: Bool
@@ -1402,6 +1427,7 @@ struct PenDoseScenarioForecast {
         let cutover = TreatmentSourceCutover.current(defaults: defaults)
         let manager = mealShortcutTherapyManager
         let key = MealShortcutRefreshKey(minute: Int(now.timeIntervalSince1970 / 60),
+            metadataRevision: metadataStore.revision,
             calendar: calendar, revision: manager.treatmentChangeRevision,
             pending: manager.hasUncommittedTreatmentChanges,
             source: Int(policy.therapyDataSource.rawValue),
@@ -1438,14 +1464,47 @@ struct PenDoseScenarioForecast {
             YesterdayMealShortcut(objectID: $0.objectID, originalMealUUID: $0.localTreatmentUUID,
                 date: $0.date, grams: $0.value, kind: $0.mealKind, originalDurationMinutes: $0.effectiveCarbohydrateDurationMinutes)
         }
-        let candidate = candidates.min { lhs, rhs in
+        var candidate = candidates.min { lhs, rhs in
             let left = abs(YesterdayMealShortcut.clockSeconds(lhs.date, calendar: calendar) - target)
             let right = abs(YesterdayMealShortcut.clockSeconds(rhs.date, calendar: calendar) - target)
             if left != right { return left < right }
             if lhs.date != rhs.date { return lhs.date < rhs.date }
             return lhs.objectID.uriRepresentation().absoluteString < rhs.objectID.uriRepresentation().absoluteString
         }
+        // Only the winning row needs a lookup. Do not infer identity from similar grams.
+        if let uuid = candidate?.originalMealUUID, let plan = try? metadataStore.metadata(for: uuid) {
+            candidate?.favoriteID = plan.favoriteID
+            candidate?.mealName = plan.mealName
+            if plan.mealName == nil, plan.favoriteID != nil {
+                let favorites = try? PenFavoriteMealStore(defaults: defaults).meals()
+                candidate?.mealName = plan.resolvedName(in: favorites ?? [])
+            }
+            candidate?.thumbnail = metadataStore.thumbnail(for: uuid)
+        }
         publishYesterdayMealIfChanged(candidate)
+    }
+
+    /// Queried only when opening Min mad. Rank existing favorites, never estimate a
+    /// portion or assign an identity based on grams, meal type or time alone.
+    func recentFavorites(now: Date = .now) -> [UUID: Date] {
+        refreshYesterdayMeal(now: now)
+        guard reminderMealUUID == nil, let key = mealShortcutRefreshKey,
+              !key.pending, key.sourceIsConsistent,
+              let start = key.calendar.date(byAdding: .day, value: -7, to: now) else { return [:] }
+        let rows = TreatmentEntryAccessor(coreDataManager: coreDataManager).getTreatments(
+            fromDate: start, toDate: now, on: coreDataManager.mainManagedObjectContext)
+        let eligible = TherapyMetricsManager.eligibleTreatments(rows,
+            policy: mealShortcutDefaults.dataFlowPolicy, insulinSource: nil, carbsSource: key.carbsSource,
+            insulinEnabled: false, carbsEnabled: key.importsCarbs, cutover: key.cutover)
+        var dates: [UUID: Date] = [:]
+        for row in eligible where row.treatmentType == .Carbs && row.isConfirmedMeal &&
+            row.mealKind != .fast && row.effectiveCarbohydrateDurationMinutes > TreatmentMealKind.fast.durationMinutes &&
+            !row.treatmentdeleted && !row.hasChanges && !row.isDeleted && row.date <= now && row.value > 0 {
+            guard let uuid = row.localTreatmentUUID,
+                  let id = try? metadataStore.metadata(for: uuid)?.favoriteID else { continue }
+            dates[id] = max(dates[id] ?? .distantPast, row.date)
+        }
+        return dates
     }
 
     private func publishYesterdayMealIfChanged(_ candidate: YesterdayMealShortcut?) {
@@ -1456,6 +1515,8 @@ struct PenDoseScenarioForecast {
     @discardableResult func useFavoriteMeal(_ meal: PenFavoriteMeal) -> Bool {
         guard reminderMealUUID == nil, !isSaving, confirmationDraft == nil, meal.isValid else { return false }
         scannedFood = nil
+        manualMealName = ""
+        repeatedMeal = nil
         selectedFavorite = meal
         carbohydratesText = meal.gramsInput
         mealKind = meal.kind
@@ -1473,6 +1534,7 @@ struct PenDoseScenarioForecast {
 
     /// Edits in the picker can rename or remove the selected favorite while its draft stays open.
     func favoritesDidChange(_ favorites: [PenFavoriteMeal]) {
+        refreshYesterdayMeal(force: true)
         guard let selectedFavorite else { return }
         let current = favorites.first { $0.id == selectedFavorite.id }
         if let scannedFood, current == scannedFood.original { return }
@@ -1493,7 +1555,7 @@ struct PenDoseScenarioForecast {
         var repeatSplit = displayed.kind == .slow
         if repeatSplit, let uuid = displayed.originalMealUUID {
             do {
-                if let saved = try metadataStore.metadata(for: uuid) {
+                if let saved = try metadataStore.metadata(for: uuid), saved.nameOnly != true {
                     repeatSplit = saved.pizzaReminderEligible ?? (saved.pizzaPercentageNow != nil)
                 }
             } catch {
@@ -1503,6 +1565,8 @@ struct PenDoseScenarioForecast {
         }
         scannedFood = nil
         selectedFavorite = nil
+        manualMealName = ""
+        repeatedMeal = displayed
         carbohydratesText = PenDoseDisplayFormatter.profileInput(displayed.grams)
         mealKind = displayed.kind
         splitRequested = repeatSplit
@@ -1935,8 +1999,9 @@ struct PenDoseScenarioForecast {
             carbohydrateGrams: reminderMealUUID == nil ? carbs : 0,
             mealKind: mealKind, plannedDate: isPlannedMeal ? plannedDate : nil,
             operation: operation, pizzaSettings: effectivePizzaSettings,
-            favoriteID: reminderMealUUID == nil && carbs > 0 ? selectedFavorite?.id : nil,
-            favoriteSplitPreference: rememberSplit ? splitRequested : nil)
+            favoriteID: reminderMealUUID == nil && carbs > 0 ? currentFavoriteID : nil,
+            favoriteSplitPreference: rememberSplit ? splitRequested : nil,
+            mealName: reminderMealUUID == nil && carbs > 0 ? currentMealName : nil)
         let reviewCurrent = isReviewCurrent
         pendingPenObservation = penObservation(for: draft, reviewCurrent: reviewCurrent)
         confirmationDraft = draft
@@ -1994,7 +2059,7 @@ struct PenDoseScenarioForecast {
             mealKind: draft.mealKind, plannedDate: draft.plannedDate,
             operation: draft.operation, now: draft.loggedAt, journal: logJournal,
             penSettings: profile.settings,
-            pizzaSettings: draft.pizzaSettings, favoriteID: draft.favoriteID,
+            pizzaSettings: draft.pizzaSettings, favoriteID: draft.favoriteID, mealName: draft.mealName,
             metadataStore: metadataStore,
             onReminderIssue: { [weak self] message in
                 Task { @MainActor in
@@ -2010,6 +2075,12 @@ struct PenDoseScenarioForecast {
                 penObservationLog.observeCommittedPenDose(capture, committedAt: Date())
             }
             var foodWarning: String?
+            if let photo = scannedFood?.reviewed.draftThumbnail,
+               let uuid = receipt.confirmedMealUUID, uuid == draft.operation.mealUUID,
+               draft.favoriteID == scannedFood?.reviewed.id, draft.plannedDate == nil {
+                do { try metadataStore.saveThumbnail(photo, for: uuid) }
+                catch { foodWarning = "Måltidet er registreret. Fotoet kunne ikke gemmes." }
+            }
             let favoriteStore = PenFavoriteMealStore(defaults: mealShortcutDefaults)
             do {
                 if let scan = scannedFood, draft.favoriteID == scan.reviewed.id,
@@ -2037,6 +2108,8 @@ struct PenDoseScenarioForecast {
             hasManualInsulinEntry = false
             setAutomaticInsulin("")
             selectedFavorite = nil
+            repeatedMeal = nil
+            manualMealName = ""
             splitRequested = false
             favoriteSplitWasEdited = false
             carbohydratesText = ""
@@ -2743,6 +2816,7 @@ struct PenDoseLogIntent: Codable, Equatable {
                     enteredBy: String = ConstantsHomeView.applicationName,
                     manualWithoutCurrentSuggestion: Bool = false,
                     pizzaSettings: PizzaSplitSettings = .load(), favoriteID: UUID? = nil,
+                    mealName: String? = nil,
                     metadataStore: MealPlanMetadataStore? = nil,
                     onReminderIssue: ((String) -> Void)? = nil,
                     saveOverride: (() -> Bool)? = nil,
@@ -2790,7 +2864,8 @@ struct PenDoseLogIntent: Codable, Equatable {
                 bolusUUID: insulinUnits > 0 ? operation.bolusUUID : nil,
                 loggedAt: now, plannedAt: plannedDate,
                 grams: carbohydrateGrams,
-                pizzaSettings: pizzaSettings, mealKind: mealKind, favoriteID: favoriteID)
+                pizzaSettings: pizzaSettings, mealKind: mealKind, favoriteID: favoriteID,
+                mealName: mealName)
             do { try metadataStore.stage(metadata) }
             catch MealPlanMetadataStore.StoreError.conflictingOperation { return .failure(.invalidInput) }
             catch { return .failure(.metadataFailed) }

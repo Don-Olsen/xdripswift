@@ -114,6 +114,27 @@ final class GenericHeartbeatSubscriptionTests: XCTestCase {
 }
 
 final class BluetoothPeripheralDisplayStatusTests: XCTestCase {
+    @MainActor
+    func testDeviceSummaryCapsExpiredSensorAndOmitsInvalidDurations() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func remaining(_ elapsed: TimeInterval, _ days: Double) -> Double? {
+            BluetoothPeripheralsViewModel.minutesLeft(start: now.addingTimeInterval(-elapsed), days: days, now: now)
+        }
+        XCTAssertEqual(remaining(3600, 1.5), 35 * 60)
+        XCTAssertEqual(remaining(86401, 1), 0)
+        XCTAssertEqual(remaining(86399, 1), 1)
+        XCTAssertNil(remaining(-1, 1))
+        XCTAssertNil(remaining(60, 0))
+        XCTAssertNil(remaining(60, .nan))
+        XCTAssertNil(remaining(60, .infinity))
+    }
+
+    func testDeviceReadingFreshnessUsesTheExistingHomeBoundary() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertFalse(RootHomeGlucoseState.isStale(now.addingTimeInterval(-660), now: now))
+        XCTAssertTrue(RootHomeGlucoseState.isStale(now.addingTimeInterval(-661), now: now))
+    }
+
     func testConnectedTakesPrecedenceOverEveryOtherInput() {
         XCTAssertEqual(status(isConnected: true), .connected)
     }

@@ -1,7 +1,7 @@
 import SwiftUI
 import ImageIO
 
-/// The only exit to the calculator is the reviewed draft. No photo is retained on disk.
+/// Only a reviewed draft leaves this view. The original photo is never retained.
 struct FoodScanView: View {
     // “Min mad” already has the library. Direct camera entry needs it only after capture.
     @State var meals: [PenFavoriteMeal]? = nil
@@ -111,7 +111,21 @@ struct FoodReviewView: View {
     @State private var selectingFood: FoodLine?
     @State private var manualLineID: UUID?
     @State private var requestedPortion: UUID?
+    @State private var keepThumbnail = false
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    static func thumbnail(_ image: UIImage) -> Data? {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let ratio = min(1, 160 / max(size.width, size.height))
+        let target = CGSize(width: size.width * ratio, height: size.height * ratio)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: target, format: format).jpegData(withCompressionQuality: 0.72) { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+    }
 
     var body: some View {
         NavigationStack { reviewForm }
@@ -124,8 +138,13 @@ struct FoodReviewView: View {
                     Section {
                         Image(uiImage: preview)
                             .resizable().scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: typeSize.isAccessibilitySize ? 126 : 200)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: typeSize.isAccessibilitySize ? 144 : 218)
                             .accessibilityLabel("Dit madfoto")
+                            .listRowInsets(EdgeInsets())
+                        Toggle("Gem lille foto ved Log nu", isOn: $keepThumbnail)
+                            .font(.subheadline)
+                            .accessibilityHint("Kun på denne iPhone, når du logger mad nu.")
                     }
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
@@ -230,7 +249,11 @@ struct FoodReviewView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         Button {
                             editing = false
-                            select(meal, review.original)
+                            var draft = meal
+                            if keepThumbnail, !review.isPackage, let preview {
+                                draft.draftThumbnail = Self.thumbnail(preview)
+                            }
+                            select(draft, review.original)
                         } label: {
                             Text("Brug i beregneren").font(.headline)
                                 .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: 34)

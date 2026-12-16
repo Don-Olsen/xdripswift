@@ -282,6 +282,9 @@ import XCTest
         let history = try XCTUnwrap(result)
         XCTAssertEqual(history.favoriteSummary?.count, 2)
         XCTAssertEqual(history.favoriteSummary?.medianPeakMinutes, 165)
+        XCTAssertEqual(history.favoriteSummary?.lastPeakMinutes, 180)
+        XCTAssertEqual(history.favoriteSummary?.mealsBelowRange, 0)
+        XCTAssertEqual(history.favoriteSummary?.mealsAboveRange, 0)
         XCTAssertEqual(history.events.count, 2)
         XCTAssertTrue(history.forecast.isEmpty)
         try renderCharts(history, slowFavorite: true)
@@ -291,6 +294,52 @@ import XCTest
         XCTAssertNil(mixed?.favoriteSummary)
         XCTAssertEqual(mixed?.events.last?.kind, .carbohydrates)
         XCTAssertEqual(mixed?.endDate, f.minute(10 * 1440 + 300))
+    }
+
+    func testFavoriteRangeCountsMealsOncePerDirectionFromEatingTimeOnly() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let favorite = UUID()
+        let older = UUID().uuidString
+        let latest = f.mealID
+        for (start, id) in [(0, older), (1440, latest)] {
+            let dose = UUID().uuidString
+            let meal = f.row(.Carbs, 28, at: f.minute(start), id: id)
+            meal.mealKindRaw = TreatmentMealKind.normal.rawValue
+            meal.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+            f.row(.Insulin, 2, at: f.minute(start - 10), id: dose)
+            try f.store.stage(.init(mealUUID: id, bolusUUID: dose, loggedAt: f.minute(start - 10),
+                plannedAt: f.minute(start), grams: 28, pizzaSettings: nil, mealKind: .normal, favoriteID: favorite))
+            for minute in stride(from: -10, through: 300, by: 5) {
+                let mgdl: Double
+                switch minute {
+                case -10: mgdl = 54
+                case -5: mgdl = 225
+                case 60, 65: mgdl = id == older ? 65 : 70
+                case 145, 150: mgdl = id == older ? 190 : 180
+                default: mgdl = 110
+                }
+                f.reading(mgdl, minute: start + minute)
+            }
+        }
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let single = try await f.load(1740, favoriteID: favorite)
+        XCTAssertEqual(single?.favoriteSummary?.count, 1)
+        XCTAssertEqual(single?.favoriteSummary?.lastMinimumMgdl, 70)
+        XCTAssertEqual(single?.favoriteSummary?.lastMaximumMgdl, 180)
+        XCTAssertEqual(single?.favoriteSummary?.mealsBelowRange, 0)
+        XCTAssertEqual(single?.favoriteSummary?.mealsAboveRange, 0)
+        let combined = try await MealCourseHistory.load(mealUUID: latest, coreDataManager: f.core,
+            favoriteID: favorite, previousMealIDs: [older, older, latest], store: f.store,
+            now: f.minute(1740), log: f.log, defaults: f.defaults)
+        let summary = try XCTUnwrap(combined?.favoriteSummary)
+        XCTAssertEqual(summary.count, 2)
+        XCTAssertEqual(summary.mealsBelowRange, 1)
+        XCTAssertEqual(summary.mealsAboveRange, 1)
+        XCTAssertEqual(summary.lastMinimumMgdl, 70)
+        XCTAssertEqual(summary.lastMaximumMgdl, 180)
+        let reminder = try await f.load(1740)
+        XCTAssertNil(reminder?.favoriteSummary)
     }
 
     func testReminderOnlyShowsActuallyCommittedTreatmentsAcrossBothSnackPathsAndReopening() async throws {
@@ -594,7 +643,7 @@ extension MealCourseHistoryTests {
 
     private func renderCharts(_ history: MealCourseHistory, slowFavorite: Bool) throws {
         for (width, large) in [(360.0, false), (320.0, true)] {
-            let chart = MealCourseHistoryChart(title: (slowFavorite || large) ? "Sidste gang du spiste dette" : "Siden måltidet",
+            let chart = MealCourseHistoryChart(title: (slowFavorite || large) ? "Hvordan gik det sidst?" : "Siden måltidet",
                                               history: history, usesMgdl: large)
                 .padding().frame(width: width).background(Color(.systemBackground))
                 .environment(\.colorScheme, .dark).environment(\.dynamicTypeSize, large ? .accessibility2 : .large)

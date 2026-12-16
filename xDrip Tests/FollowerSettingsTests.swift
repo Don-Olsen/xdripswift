@@ -54,6 +54,32 @@ final class FollowerSettingsTests: XCTestCase {
         XCTAssertNil(search("lydløs"))
     }
 
+    func testRecentSettingsReopenOnlyCurrentEnabledRootDestinations() {
+        func screen(_ id: String) -> SettingsRow {
+            SettingsRow(id: id, title: id, action: .settingsScreen { SettingsScreen(title: id, providers: { [] }) })
+        }
+        var a = screen("a"), b = screen("b")
+        let c = screen("c")
+        let visited = [a, b, a, c].reduce("") { RecentSettings.adding($1, sectionID: 10, to: $0) }
+        let sections = [SettingsSectionModel(id: 10) { SettingsSection(rows: [a, b, c]) }]
+        XCTAssertEqual(RecentSettings.rows(visited, in: sections).map(\.row.id), ["c", "a"])
+        XCTAssertTrue(RecentSettings.rows(visited, in: []).isEmpty)
+        a.isVisible = false
+        b.isEnabled = false
+        XCTAssertEqual(RecentSettings.rows(visited, in: sections).map(\.row.id), ["c"])
+        XCTAssertEqual(RecentSettings.adding(b, sectionID: 10, to: visited), visited)
+        let action = SettingsRow(id: "reset", title: "Reset", action: .run { XCTFail("Search must not run actions") })
+        XCTAssertEqual(RecentSettings.adding(action, sectionID: 10, to: visited), visited)
+        XCTAssertTrue(RecentSettings.rows("invalid|10:reset", in: [.init(id: 10) { .init(rows: [action]) }]).isEmpty)
+    }
+
+    func testSearchFindsLiveActivityViaNotificationSettings() {
+        let row = SettingsRow(id: "alertsAndNotifications.notifications", title: "Notifications")
+        for term in ["liveaktivitet", "Låseskærm", "Live Activity", "dynamic island"] {
+            XCTAssertTrue(SettingsRootSearch.matches(row, sectionTitle: nil, terms: term.split(separator: " ")))
+        }
+    }
+
     func testInstalledVersionUsesBundleBuildWhenAvailable() {
         var info = ["CFBundleShortVersionString": "7.1.1"]
         XCTAssertEqual(SettingsAppInfo.installedVersion(info: info), "7.1.1")

@@ -112,7 +112,16 @@ private struct SettingsNavigationActionsKey: EnvironmentKey {
     static let defaultValue: SettingsNavigationActions? = nil
 }
 
+private struct RecentSettingsKey: EnvironmentKey {
+    static let defaultValue: Binding<String>? = nil
+}
+
 extension EnvironmentValues {
+    fileprivate var recentSettings: Binding<String>? {
+        get { self[RecentSettingsKey.self] }
+        set { self[RecentSettingsKey.self] = newValue }
+    }
+
     var settingsNavigationActions: SettingsNavigationActions? {
         get { self[SettingsNavigationActionsKey.self] }
         set { self[SettingsNavigationActionsKey.self] = newValue }
@@ -669,6 +678,28 @@ struct SettingsDatePickerContent: Identifiable {
     let cancel: (() -> Void)?
 }
 
+/// Persist only root navigation IDs. Resolve the real row on each visit so a
+/// disabled or hidden destination cannot be reopened via a previous shortcut.
+enum RecentSettings {
+    static func adding(_ row: SettingsRow, sectionID: Int, to stored: String) -> String {
+        guard row.isVisible, row.isEnabled, row.control == nil, case .settingsScreen = row.action else { return stored }
+        let key = "\(sectionID):\(row.id)"
+        let other = stored.split(separator: "|").first { $0 != key }
+        return other.map { key + "|" + $0 } ?? key
+    }
+
+    static func rows(_ stored: String, in sections: [SettingsSectionModel]) -> [(id: Int, row: SettingsRow)] {
+        stored.split(separator: "|").prefix(2).compactMap { key in
+            let parts = key.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2, let id = Int(parts[0]),
+                  let section = sections.first(where: { $0.id == id }),
+                  let row = section.section().rows.first(where: { $0.id == parts[1] }),
+                  row.isVisible, row.isEnabled, row.control == nil, case .settingsScreen = row.action else { return nil }
+            return (id, row)
+        }
+    }
+}
+
 struct SettingsListView: View {
     @ObservedObject var listModel: SettingsListModel
     @ObservedObject var presenter: SettingsActionPresenter
@@ -680,6 +711,7 @@ struct SettingsListView: View {
     var introduction: (() -> String)? = nil
     var showsRootSearch = false
     @State private var query = ""
+    @AppStorage("settings.recentScreens") private var recent = ""
     @Environment(\.settingsNavigationActions) private var navigation
 
     private var terms: [Substring] {
@@ -701,7 +733,19 @@ struct SettingsListView: View {
                     }
                 }
             }
-            if terms.isEmpty, let headerView {
+            if terms.isEmpty, showsRootSearch {
+                let shortcuts = RecentSettings.rows(recent, in: listModel.sections)
+                if !shortcuts.isEmpty {
+                    Section {
+                        ForEach(shortcuts, id: \.row.id) { item in
+                            SettingsNativeRowView(sectionID: item.id, row: item.row, presenter: presenter, reload: listModel.reload)
+                        }
+                    } header: {
+                        Label(SettingsRootSearch.text("recent", fallback: "Recently used"), systemImage: "clock")
+                    }
+                }
+            }
+            if terms.isEmpty, !showsRootSearch, let headerView {
                 Section {
                     headerView()
                 }
@@ -726,10 +770,14 @@ struct SettingsListView: View {
                         showsSectionHeader: showsSectionHeaders
                     )
                 }
+                if showsRootSearch, let headerView {
+                    Section { headerView() }
+                }
             } else {
                 searchResults
             }
         }
+        .environment(\.recentSettings, showsRootSearch ? $recent : nil)
         .settingsListStyle(title: title, titleDisplayMode: titleDisplayMode)
         .settingsPresentation(presenter: presenter)
         // Attach refresh behavior to the List, never around a Section: a container such as
@@ -794,6 +842,7 @@ enum SettingsRootSearch {
     static func matches(_ row: SettingsRow, sectionTitle: String?, terms: [Substring]) -> Bool {
         let aliases: String
         switch row.id {
+        case "alertsAndNotifications.notifications": aliases = "liveaktivitet liveaktiviteter live activity live activities låseskærm lock screen dynamic island carplay"
         case "alertsAndNotifications.alerts": aliases = "lyd vibration sound alarm snooze sensor " + scheduleTerms.joined(separator: " ")
         case "dataSource.masterFollower": aliases = "sensor modtager receiver master follower følger"
         case "display.bloodGlucoseUnit": aliases = "blodsukker glukoseenhed mmol/l mg/dl units"
@@ -955,6 +1004,7 @@ private struct SettingsNativeSectionView: View {
 }
 
 private struct SettingsNativeRowView: View {
+    @Environment(\.recentSettings) private var recentSettings
     let sectionID: Int
     let row: SettingsRow
     @ObservedObject var presenter: SettingsActionPresenter
@@ -1171,6 +1221,10 @@ private struct SettingsNativeRowView: View {
         case let .selectionList(selectionList):
             presenter.show(selectionList: selectionList())
         case let .settingsScreen(settingsScreen):
+            if let recentSettings {
+                let updated = RecentSettings.adding(row, sectionID: sectionID, to: recentSettings.wrappedValue)
+                if updated != recentSettings.wrappedValue { recentSettings.wrappedValue = updated }
+            }
             presenter.show(settingsScreen: settingsScreen())
         case let .dataManagement(flow):
             presenter.show(dataManagementFlow: flow)

@@ -2503,6 +2503,26 @@ final class RootHomeInteractionTests: XCTestCase {
     }
 
     @MainActor
+    func testPhoneLocalSummaryKeepsMetricTargetsSeparateAndStacksForLargeText() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        var state = RootHomeLoopState()
+        state.showsAIDStatus = false
+        let metric = TherapyMetricState(amount: 2, source: .local, referenceDate: .now)
+        state.therapyMetrics = TherapyMetricsSnapshot(iob: metric, cob: metric)
+        state.iob = RootHomeMetricState(title: "IOB", value: "2 E")
+        state.cob = RootHomeMetricState(title: "COB", value: "2 g")
+        func height(_ type: DynamicTypeSize) -> CGFloat {
+            let host = UIHostingController(rootView: RootHomeLoopView(state: state, actions: RootHomeActions())
+                .environment(\.dynamicTypeSize, type).frame(width: 320))
+            let size = host.sizeThatFits(in: CGSize(width: 320, height: 800))
+            XCTAssertEqual(size.width, 320, accuracy: 1)
+            return size.height
+        }
+        XCTAssertGreaterThanOrEqual(height(.large), 44)
+        XCTAssertGreaterThanOrEqual(height(.accessibility3), 88)
+    }
+
+    @MainActor
     func testHomeCalculatorTapAndHoldSelectDistinctActionsWithoutActingOnCancellation() {
         var events = [String]()
         let row = RootHomeLoopView(state: RootHomeLoopState(),

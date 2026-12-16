@@ -27,7 +27,7 @@ struct LiveActivityViewContent: View {
             LiveActivityPenView(state: state, action: action)
                 .id(action.token)
         } else {
-            LiveActivityViewContentState(state: state)
+            LiveActivityViewContentState(state: state, shortcut: isFullscreen ? .hidden : .link)
         }
     }
 }
@@ -177,6 +177,36 @@ struct LiveActivityPenView: View {
 /// show the exact selected presentation in Settings.
 struct LiveActivityViewContentState: View {
     let state: XDripWidgetAttributes.ContentState
+    enum Shortcut { case hidden, preview, link }
+    var shortcut: Shortcut = .hidden
+
+    func showsCalculator(at now: Date) -> Bool {
+        shortcut != .hidden && state.showPenCalculator == true && state.liveActivityType != .disabled
+            && state.followerPatientName == nil && !state.warnUserToOpenApp && !state.showsSensorWarmupStatus
+            && (state.penAction?.validUntil ?? .distantPast) <= now
+    }
+
+    // The ordinary shortcut never carries a proposal, a dose or an authorization.
+    @ViewBuilder private var calculatorShortcut: some View {
+        if showsCalculator(at: Date()) {
+            let label = Text("Beregn")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.cyan)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(width: 68, height: 34)
+                .background(Color.cyan.opacity(0.17), in: Capsule())
+                .frame(height: 44)
+                .contentShape(Rectangle())
+            if shortcut == .link {
+                Link(destination: XDripWidgetAttributes.penCalculatorURL) { label }
+                    .accessibilityLabel("Åbn bolusberegner i xDrip")
+                    .buttonStyle(.plain)
+            } else {
+                label
+            }
+        }
+    }
 
     var body: some View {
         if state.liveActivityType != .disabled, state.showsSensorWarmupStatus, let endDate = state.sensorWarmupEndDate {
@@ -213,6 +243,7 @@ struct LiveActivityViewContentState: View {
                                 .font(.title2).bold()
                                 .foregroundStyle(deviceStatusColor)
                         }
+                        calculatorShortcut
                     }
                 }
 
@@ -266,6 +297,7 @@ struct LiveActivityViewContentState: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                calculatorShortcut
             }
             .padding(.horizontal, 15)
             .frame(maxWidth: .infinity)
@@ -316,8 +348,11 @@ struct LiveActivityViewContentState: View {
                     .padding(.leading, 15)
                     .padding(.trailing, 15)
 
-                    GeometryReader { chartGeometry in
-                        GlucoseChartView(glucoseChartType: .liveActivity, bgReadingValues: state.bgReadingValues, bgReadingDates: state.bgReadingDates, isMgDl: state.isMgDl, urgentLowLimitInMgDl: state.urgentLowLimitInMgDl, lowLimitInMgDl: state.lowLimitInMgDl, highLimitInMgDl: state.highLimitInMgDl, urgentHighLimitInMgDl: state.urgentHighLimitInMgDl, liveActivityType: .large, hoursToShowScalingHours: nil, glucoseCircleDiameterScalingHours: nil, overrideChartHeight: nil, overrideChartWidth: max(chartGeometry.size.width, 0), highContrast: nil)
+                    HStack(spacing: 10) {
+                        GeometryReader { chartGeometry in
+                            GlucoseChartView(glucoseChartType: .liveActivity, bgReadingValues: state.bgReadingValues, bgReadingDates: state.bgReadingDates, isMgDl: state.isMgDl, urgentLowLimitInMgDl: state.urgentLowLimitInMgDl, lowLimitInMgDl: state.lowLimitInMgDl, highLimitInMgDl: state.highLimitInMgDl, urgentHighLimitInMgDl: state.urgentHighLimitInMgDl, liveActivityType: .large, hoursToShowScalingHours: nil, glucoseCircleDiameterScalingHours: nil, overrideChartHeight: nil, overrideChartWidth: max(chartGeometry.size.width, 0), highContrast: nil)
+                        }
+                        calculatorShortcut
                     }
                     .frame(height: ConstantsGlucoseChartSwiftUI.viewHeightLiveActivityLarge)
                     .padding(.horizontal, 15)

@@ -167,13 +167,34 @@ struct DexcomManualSensorCodeEntry {
     @Published var pendingAlert: BluetoothPeripheralsAlert?
 
     private weak var bluetoothPeripheralManager: BluetoothPeripheralManaging?
+    private weak var sensorProvider: ActiveSensorProviding?
     private var statusRefreshTimer: AnyCancellable?
 
-    init(bluetoothPeripheralManager: BluetoothPeripheralManaging) {
+    init(bluetoothPeripheralManager: BluetoothPeripheralManaging, sensorProvider: ActiveSensorProviding? = nil) {
         self.bluetoothPeripheralManager = bluetoothPeripheralManager
+        self.sensorProvider = sensorProvider
 
         initializeBluetoothTransmitterDelegates()
         reload()
+    }
+
+    /// Use the same lifespan source as Home. Unknown receivers and follower
+    /// streams must not inherit the duration of a previously paired sensor.
+    var sensorMinutesLeft: Double? {
+        guard UserDefaults.standard.isMaster, let active = sensorProvider?.activeSensor,
+              !active.isDeleted, active.endDate == nil,
+              let transmitter = bluetoothPeripheralManager?.getCGMTransmitter(),
+              let days = transmitter.maxSensorAgeInDays() ?? UserDefaults.standard.activeSensorMaxSensorAgeInDays
+        else { return nil }
+        return Self.minutesLeft(start: active.startDate, days: days)
+    }
+
+    static func minutesLeft(start: Date, days: Double, now: Date = .now) -> Double? {
+        guard now >= start, days.isFinite, days > 0 else { return nil }
+        let elapsed = now.timeIntervalSince(start) / 60
+        let minutes = days * 24 * 60 - elapsed
+        guard minutes < Double(Int.max) else { return nil }
+        return max(0, ceil(minutes))
     }
 
     var receiverTitle: String {
@@ -191,7 +212,7 @@ struct DexcomManualSensorCodeEntry {
         }
     }
 
-    static func text(_ key: String, fallback: String) -> String {
+    nonisolated static func text(_ key: String, fallback: String) -> String {
         NSLocalizedString("devices.summary." + key, tableName: "BluetoothPeripheralsView", value: fallback, comment: "")
     }
 

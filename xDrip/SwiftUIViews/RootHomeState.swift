@@ -58,6 +58,11 @@ struct RootHomeState {
 
 /// Formatted glucose value, age and delta shown by portrait and landscape Home views.
 struct RootHomeGlucoseState {
+    /// Display only. Home and Devices flag the same last reading as out of date.
+    static func isStale(_ reading: Date, now: Date = .now) -> Bool {
+        reading < now.addingTimeInterval(-60 * 11)
+    }
+
     var currentReading: GlucoseForecastSample?
     var valueText = "---"
     var valueColor = ConstantsAppColors.disabledText
@@ -803,7 +808,7 @@ final class RootHomeStateModel: ObservableObject {
         guard let latestReading = latestReadings.first else { return RootHomeGlucoseState() }
 
         let isMgDl = UserDefaults.standard.bloodGlucoseUnitIsMgDl
-        let isStale = latestReading.timeStamp < Date(timeIntervalSinceNow: -60 * 11)
+        let isStale = RootHomeGlucoseState.isStale(latestReading.timeStamp)
         var valueText = RootHomeNumberFormatting.glucoseText(latestReading.unitizedString(unitIsMgDl: isMgDl), isMgDl: isMgDl)
 
         if !isStale && !latestReading.hideSlope {

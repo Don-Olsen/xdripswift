@@ -106,6 +106,8 @@ struct XDripWidgetAttributes: ActivityAttributes {
             sensorWarmupEndDate.map { $0 > Date() } ?? false
         }
         
+        // Navigation only. Older activities have no source eligibility flag.
+        var showPenCalculator: Bool?
         var penAction: LivePenAction?
         var aidStatus: AIDStatus?
         var therapyMetrics: TherapyMetricsSnapshot? = nil

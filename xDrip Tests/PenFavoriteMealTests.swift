@@ -1,7 +1,165 @@
 import XCTest
+import SwiftUI
 @testable import xdrip
 
 @MainActor final class PenFavoriteMealTests: XCTestCase {
+    func testMealNamesAndPicturesAreLocalToReviewedMeals() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "MealPicture." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let store = MealPlanMetadataStore(directory: directory)
+        let vm = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: .init(directory: directory),
+            metadataStore: store, profileProvider: { .prefilledUnconfirmed }, sourceReadyOverride: { true },
+            mealShortcutDefaults: defaults)
+        defer { vm.stop() }
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 210, height: 360)).image { painter in
+            UIColor.systemOrange.setFill()
+            painter.fill(CGRect(x: 0, y: 0, width: 210, height: 360))
+        }
+        let thumbnail = try XCTUnwrap(FoodReviewView.thumbnail(image))
+        XCTAssertLessThanOrEqual(try XCTUnwrap(UIImage(data: thumbnail)).size.height, 160)
+        let part = FoodPortion.Part(name: "Test", basis: .init(carbs: 20, amount: 100, unit: .g), quantity: 150)
+        let food = FoodPortion(barcode: nil, packageAmount: nil, parts: [part], correctedGrams: nil)
+        let favorite = PenFavoriteMeal(name: "  Min  frokost ", grams: 30, kind: .normal,
+                                       food: food, draftThumbnail: thumbnail)
+        XCTAssertTrue(vm.useScannedFood(favorite, original: nil))
+        vm.insulinToLogText = "0"
+        vm.requestLog()
+        let cancelled = try XCTUnwrap(vm.confirmationDraft?.operation.mealUUID)
+        vm.cancelLogConfirmation()
+        XCTAssertNil(store.thumbnail(for: cancelled))
+        XCTAssertTrue(try store.allMetadata().isEmpty)
+        vm.carbohydratesText = "32"
+        vm.requestLog()
+        let logged = try XCTUnwrap(vm.confirmationDraft?.operation.mealUUID)
+        let result = await vm.confirmLog()
+        XCTAssertTrue(result)
+        let reopened = MealPlanMetadataStore(directory: directory)
+        let metadata = try XCTUnwrap(reopened.metadata(for: logged))
+        XCTAssertEqual(metadata.mealName, "Min frokost")
+        XCTAssertEqual(metadata.lastStoredMealGrams, 32)
+        XCTAssertEqual(reopened.thumbnail(for: logged), thumbnail)
+        XCTAssertNil(metadata.bolusUUID)
+        let library = PenFavoriteMealStore(defaults: defaults)
+        let saved = try XCTUnwrap(library.meals().first)
+        XCTAssertNil(saved.draftThumbnail)
+        try library.delete(id: saved.id)
+        XCTAssertEqual(metadata.resolvedName(in: try library.meals()), "Min frokost")
+        try reopened.remove(uuid: logged)
+        XCTAssertNil(reopened.thumbnail(for: logged))
+    }
+
+    func testRepeatPreservesIdentityActualPortionAndManualInsulinWithoutLoggingPriorDose() async throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "MealRepeat." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        defaults.therapyDataSourceType = .none
+        defaults.nightscoutEnabled = false
+        let now = Date()
+        XCTAssertTrue(TreatmentSourceCutover.persist(.init(cutoff: now.addingTimeInterval(-8 * 86400),
+            insulinSourceBundleID: "synthetic.insulin", carbohydrateSourceBundleID: "synthetic.carbs"),
+            defaults: defaults))
+        let manager = TherapyMetricsManager()
+        manager.configure(coreDataManager: core, externalStatus: { nil })
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: now))
+        let store = MealPlanMetadataStore(directory: directory)
+        let original = TreatmentEntry(date: yesterday, value: 40, treatmentType: .Carbs, nightscoutEventType: nil,
+            enteredBy: "Synthetic", nsManagedObjectContext: core.mainManagedObjectContext)
+        let uuid = UUID().uuidString
+        original.localTreatmentUUID = uuid
+        original.mealKindRaw = TreatmentMealKind.slow.rawValue
+        original.carbohydrateDurationMinutes = NSNumber(value: TreatmentMealKind.slow.durationMinutes)
+        original.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let vm = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: .init(directory: directory),
+            metadataStore: store, profileProvider: { .prefilledUnconfirmed }, sourceReadyOverride: { true },
+            mealShortcutDefaults: defaults, mealShortcutTherapyManager: manager)
+        defer { vm.stop() }
+        vm.refreshYesterdayMeal(now: now)
+        XCTAssertTrue(vm.useYesterdayMeal(now: now))
+        XCTAssertTrue(vm.splitRequested)
+        vm.isPlannedMeal = true
+        vm.insulinToLogText = "1,5"
+        vm.clearMealSelection()
+        XCTAssertFalse(vm.isPlannedMeal)
+        XCTAssertEqual(vm.insulinToLogText, "1,5")
+        let history = TreatmentsViewModel(coreDataManager: core, therapyMetricsManager: manager, reconcileReminders: {})
+        let row = TreatmentSnapshot(treatmentEntry: original)
+        XCTAssertTrue(history.nameMeal(row, name: "Rugbrød med ost", store: store))
+        XCTAssertFalse(original.hasChanges)
+        XCTAssertNil(try store.metadata(for: uuid)?.pizzaReminderAt)
+        XCTAssertFalse(vm.useYesterdayMeal(now: now), "Do not replace an outdated suggestion on tap")
+        XCTAssertTrue(vm.useYesterdayMeal(now: now))
+        XCTAssertEqual(vm.currentMealName, "Rugbrød med ost")
+        XCTAssertTrue(vm.splitRequested, "Giving an older meal a name must not change its split default")
+        vm.clearMealSelection()
+        let favorite = PenFavoriteMeal(name: "Min aftensmad", grams: 72, kind: .slow)
+        let other = PenFavoriteMeal(name: "Samme gram", grams: 40, kind: .slow)
+        let library = PenFavoriteMealStore(defaults: defaults)
+        try library.save(other)
+        try library.save(favorite)
+        try store.replace(.init(mealUUID: uuid, bolusUUID: UUID().uuidString,
+            loggedAt: yesterday, plannedAt: nil, grams: 40, pizzaSettings: nil,
+            mealKind: .slow, favoriteID: favorite.id))
+        vm.refreshYesterdayMeal(now: now, force: true)
+        XCTAssertEqual(vm.yesterdayMeal?.mealName, favorite.name)
+        XCTAssertEqual(vm.recentFavorites(now: now), [favorite.id: yesterday])
+        vm.insulinToLogText = "1,5"
+        XCTAssertTrue(vm.useYesterdayMeal(now: now))
+        XCTAssertEqual(vm.insulinToLogText, "1,5")
+        XCTAssertEqual(vm.carbohydratesText, "40")
+        XCTAssertFalse(vm.splitRequested)
+        XCTAssertEqual(vm.currentFavoriteID, favorite.id)
+        vm.insulinToLogText = "0"
+        vm.carbohydratesText = "32"
+        vm.requestLog()
+        let id = try XCTUnwrap(vm.confirmationDraft?.operation.mealUUID)
+        XCTAssertNotEqual(id, uuid)
+        let success = await vm.confirmLog()
+        XCTAssertTrue(success)
+        let plan = try XCTUnwrap(store.metadata(for: id))
+        XCTAssertEqual(plan.favoriteID, favorite.id)
+        XCTAssertEqual(plan.mealName, favorite.name)
+        XCTAssertEqual(plan.lastStoredMealGrams, 32)
+        XCTAssertNil(plan.bolusUUID)
+        XCTAssertNil(vm.currentMealName)
+        XCTAssertEqual(try store.metadata(for: uuid)?.lastStoredMealGrams, 40)
+        XCTAssertEqual(try library.meals().last?.grams, 72)
+    }
+
+    func testRepeatRowAdaptsToNarrowAndAccessibleSizes() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let entry = TreatmentEntry(date: .now, value: 40, treatmentType: .Carbs, nightscoutEventType: nil,
+            enteredBy: "Synthetic", nsManagedObjectContext: core.mainManagedObjectContext)
+        let meal = YesterdayMealShortcut(objectID: entry.objectID, originalMealUUID: nil,
+            date: .now, grams: 40, kind: .normal, originalDurationMinutes: 240,
+            mealName: "Rugbrød med ost og agurk")
+        for width in [CGFloat(254), 346] {
+            for size in [DynamicTypeSize.large, .accessibility2] {
+                let view = MealRepeatRow(meal: meal).frame(width: width).padding(16)
+                    .background(Color(.secondarySystemGroupedBackground))
+                    .environment(\.dynamicTypeSize, size).environment(\.colorScheme, width < 300 ? .light : .dark)
+                let image = try XCTUnwrap(ImageRenderer(content: view).uiImage)
+                XCTAssertGreaterThanOrEqual(image.size.height, 76)
+                XCTAssertLessThanOrEqual(image.size.width, width + 33)
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "RepeatMeal-\(Int(width))-\(size)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+    }
+
     func testFavoriteSplitMigratesByMealTypeAndPersistsOnlyWhenLogged() async throws {
         let suite = "MealSplit.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

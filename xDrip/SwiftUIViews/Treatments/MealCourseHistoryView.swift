@@ -9,7 +9,7 @@ struct MealCourseHistoryView: View {
         var title: String {
             switch self {
             case .reminder: return "Siden måltidet"
-            case .favorite: return "Sidste gang du spiste dette"
+            case .favorite: return "Hvordan gik det sidst?"
             }
         }
     }
@@ -152,10 +152,7 @@ struct MealCourseHistoryChart: View {
                 }
                 .font(.caption)
             }
-            if let summary = history.favoriteSummary {
-                Text("Højeste måling efter \(summary.medianPeakMinutes) min. (median for \(summary.count) lignende måltider).")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
+            if let summary = history.favoriteSummary { favoriteResults(summary) }
             if history.glucoseSegments.isEmpty {
                 Text("Ingen sensormålinger i perioden.").font(.footnote).foregroundStyle(.secondary)
             } else if history.hasGlucoseGaps {
@@ -184,6 +181,27 @@ struct MealCourseHistoryChart: View {
         }
         .padding(.horizontal, 4)
         .accessibilityIdentifier("calculator.mealCourseHistory")
+    }
+
+    private func favoriteResults(_ summary: MealCourseHistory.FavoriteSummary) -> some View {
+        let low = PenDoseDisplayFormatter.glucose(GlucoseReportClinicalConstants.timeInRangeLowMgDl, mgdl: usesMgdl)
+        let high = PenDoseDisplayFormatter.glucose(GlucoseReportClinicalConstants.timeInRangeHighMgDl, mgdl: usesMgdl)
+        let minimum = PenDoseDisplayFormatter.glucose(summary.lastMinimumMgdl, mgdl: usesMgdl)
+        let peak = PenDoseDisplayFormatter.glucose(summary.lastMaximumMgdl, mgdl: usesMgdl)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("De første 5 timer").fontWeight(.semibold)
+            Text("Lavest \(minimum) · Højest \(peak) efter \(summary.lastPeakMinutes) min.")
+            if summary.count > 1 {
+                Divider().padding(.vertical, 3)
+                Text("\(summary.count) lignende måltider").fontWeight(.semibold)
+                Text("Højeste måling efter \(summary.medianPeakMinutes) min. (median)")
+                Text("Under \(low) ved \(summary.mealsBelowRange) af \(summary.count) · Over \(high) ved \(summary.mealsAboveRange) af \(summary.count)")
+            }
+        }
+        .font(.footnote)
+        .monospacedDigit()
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
     }
 
     private var chart: some View {

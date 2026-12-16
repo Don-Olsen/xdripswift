@@ -321,15 +321,31 @@ private struct StatisticsPageScrollView<Content: View>: View {
 
 private struct StatisticsCGMDataPage: View {
     let analytics: GlucoseReportAnalytics
+    @State private var showsDetails = false
 
     var body: some View {
         StatisticsSection(title: Texts_Common.statisticsTimeInRange, detail: "TIR") {
             StatisticsRangeCard(usesMgDl: analytics.usesMgDl, buckets: analytics.rangeDistribution.timeInRangeBuckets(usesMgDl: analytics.usesMgDl))
         }
-        StatisticsSummaryView(analytics: analytics)
-        StatisticsSection(title: Texts_Common.statisticsTimeInTightRange, detail: "TITR") {
-            StatisticsRangeCard(usesMgDl: analytics.usesMgDl, buckets: analytics.tightRangeDistribution.tightRangeBuckets(usesMgDl: analytics.usesMgDl))
+        StatisticsSummaryView(analytics: analytics, metrics: .overview)
+        DisclosureGroup(isExpanded: $showsDetails) {
+            VStack(spacing: 12) {
+                StatisticsSummaryView(analytics: analytics, metrics: .additional)
+                StatisticsSection(title: Texts_Common.statisticsTimeInTightRange, detail: "TITR") {
+                    StatisticsRangeCard(usesMgDl: analytics.usesMgDl, buckets: analytics.tightRangeDistribution.tightRangeBuckets(usesMgDl: analytics.usesMgDl))
+                }
+            }
+        } label: {
+            Label(RootHomeText.label("statisticsMoreMetrics", "More metrics · CV, GMI, TITR"),
+                  systemImage: "chart.bar")
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
         }
+        .padding(.horizontal, 12)
+        .padding(.bottom, showsDetails ? 12 : 0)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -345,64 +361,71 @@ private struct StatisticsCGMStatisticsPage: View {
 }
 
 private struct StatisticsSummaryView: View {
+    enum Metrics { case all, overview, additional }
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage("useIFCCA1C") private var usesIFCC = false
     let analytics: GlucoseReportAnalytics
     var columnCount = 2
+    var metrics: Metrics = .all
 
     private let tileSpacing: CGFloat = 10
     private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: tileSpacing), count: dynamicTypeSize.isAccessibilitySize ? 1 : columnCount)
+        Array(repeating: GridItem(.flexible(), spacing: tileSpacing), count: dynamicTypeSize >= .xxLarge ? 1 : columnCount)
     }
 
     var body: some View {
         LazyVGrid(columns: columns, spacing: tileSpacing) {
-            tile(
-                Texts_Common.statisticsDataCapture,
-                GlucoseReportFormatting.percentage(analytics.dataCapturePercentage),
-                String(format: Texts_Common.statisticsTargetGreaterThanOrEqual, GlucoseReportFormatting.percentage(GlucoseReportClinicalConstants.minimumDataCapturePercentage)),
-                gauge: StatisticsGauge(
-                    value: analytics.dataCapturePercentage,
-                    target: GlucoseReportClinicalConstants.minimumDataCapturePercentage,
-                    upperBound: 100,
-                    isLowerBetter: false
+            if metrics != .additional {
+                tile(
+                    Texts_Common.statisticsDataCapture,
+                    GlucoseReportFormatting.percentage(analytics.dataCapturePercentage),
+                    String(format: Texts_Common.statisticsTargetGreaterThanOrEqual, GlucoseReportFormatting.percentage(GlucoseReportClinicalConstants.minimumDataCapturePercentage)),
+                    gauge: StatisticsGauge(
+                        value: analytics.dataCapturePercentage,
+                        target: GlucoseReportClinicalConstants.minimumDataCapturePercentage,
+                        upperBound: 100,
+                        isLowerBetter: false
+                    )
                 )
-            )
-            tile(
-                Texts_Common.cvStatistics,
-                GlucoseReportFormatting.percentage(analytics.coefficientOfVariation),
-                String(format: Texts_Common.statisticsTargetLessThanOrEqual, GlucoseReportFormatting.percentage(GlucoseReportClinicalConstants.coefficientOfVariationTargetPercentage)),
-                gauge: StatisticsGauge(
-                    value: analytics.coefficientOfVariation,
-                    target: GlucoseReportClinicalConstants.coefficientOfVariationTargetPercentage,
-                    upperBound: 50,
-                    isLowerBetter: true
+                tile(Texts_Common.averageStatistics, GlucoseReportFormatting.glucose(analytics.averageMgDl, usesMgDl: analytics.usesMgDl), Texts_Common.statisticsAverageGlucose)
+            }
+            if metrics != .overview {
+                tile(
+                    Texts_Common.cvStatistics,
+                    GlucoseReportFormatting.percentage(analytics.coefficientOfVariation),
+                    String(format: Texts_Common.statisticsTargetLessThanOrEqual, GlucoseReportFormatting.percentage(GlucoseReportClinicalConstants.coefficientOfVariationTargetPercentage)),
+                    gauge: StatisticsGauge(
+                        value: analytics.coefficientOfVariation,
+                        target: GlucoseReportClinicalConstants.coefficientOfVariationTargetPercentage,
+                        upperBound: 50,
+                        isLowerBetter: true
+                    )
                 )
-            )
-            tile(Texts_Common.averageStatistics, GlucoseReportFormatting.glucose(analytics.averageMgDl, usesMgDl: analytics.usesMgDl), Texts_Common.statisticsAverageGlucose)
-            tile(Texts_Common.statisticsGMI, GlucoseReportFormatting.gmi(analytics.gmiPercentage, usesIFCC: usesIFCC), Texts_Common.statisticsCGMEstimate)
+                tile(Texts_Common.statisticsGMI, GlucoseReportFormatting.gmi(analytics.gmiPercentage, usesIFCC: usesIFCC), Texts_Common.statisticsCGMEstimate)
+            }
         }
     }
 
     private func tile(_ title: String, _ value: String, _ detail: String, gauge: StatisticsGauge? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title.uppercased())
-                .font(.caption2.weight(.semibold))
+            Text(title)
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(Color(.colorSecondary))
             Text(value)
                 .font(.title3.weight(.bold))
                 .monospacedDigit()
                 .foregroundStyle(Color(.colorPrimary))
             Text(detail)
-                .font(.caption2)
-                .foregroundStyle(Color(.colorTertiary))
+                .font(.caption)
+                .foregroundStyle(Color(.colorSecondary))
             if let gauge {
                 StatisticsTargetGauge(gauge: gauge)
             }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityElement(children: .combine)
     }
 }
 

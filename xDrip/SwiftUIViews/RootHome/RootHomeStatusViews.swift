@@ -144,7 +144,7 @@ struct RootHomeEntryActions: View {
         let title = RootHomeText.label("homeCalculator", "Calculator")
         let estimate = grams.map { "Ca. \($0) g hurtige kulhydrater" }
         layout {
-            entryLabel("function", text: title, prominent: true, estimate: estimate)
+            entryLabel("plus.forwardslash.minus", text: title, prominent: true, estimate: estimate)
                 .gesture(LongPressGesture(minimumDuration: 0.35).exclusively(before: TapGesture())
                     .onEnded { result in
                         RootHomeCalculatorShortcutPolicy.perform(result, calculator: openCalculator,
@@ -174,19 +174,21 @@ struct RootHomeEntryActions: View {
     }
 
     private func entryLabel(_ icon: String, text: String, prominent: Bool, estimate: String? = nil) -> some View {
-        VStack(spacing: 2) {
+        let filled = prominent && estimate == nil
+        let blue = Color(red: 0.02, green: 0.39, blue: 0.79)
+        return VStack(spacing: 2) {
             Label(text, systemImage: icon)
+                .foregroundStyle(filled ? Color.white : prominent ? Color.primary : Color(.systemBlue))
             if let estimate {
                 Text(estimate).font(.caption.weight(.semibold)).foregroundStyle(.orange)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
         }
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Color.primary)
             .padding(.horizontal, 6)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(prominent ? ConstantsAppColors.accent.opacity(0.22) : Color.secondary.opacity(0.14),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(filled ? blue : ConstantsAppColors.accent.opacity(0.16),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(Rectangle())
     }
 }
@@ -390,7 +392,47 @@ struct RootHomeLoopView: View {
                                                  camera: onFoodCamera, haptic: actions.toolbarLongPressActivated)
     }
 
+    // The local phone layout has dedicated action buttons directly below it. Keep
+    // the compact strip on iPad and whenever pump or remote status shares the row.
+    private var usesLocalSummary: Bool {
+        guard UIDevice.current.userInterfaceIdiom == .phone, !showsCalculatorShortcut,
+              !state.showsAIDStatus, let metrics = state.therapyMetrics else { return false }
+        return (!state.showsIOB || metrics.iob.source == .local)
+            && (!state.showsCOB || metrics.cob.source == .local)
+    }
+
     var body: some View {
+        Group {
+            if usesLocalSummary {
+                let stacked = dynamicTypeSize >= .xxLarge
+                let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    if state.showsIOB { metricButton(isIOB: true) }
+                    if state.showsIOB && state.showsCOB {
+                        if stacked { Divider() } else { Divider().frame(height: 27) }
+                    }
+                    if state.showsCOB { metricButton(isIOB: false) }
+                }
+                .padding(.horizontal, 14)
+                .background(panelBackground(isHistorical: state.isHistorical), in: RoundedRectangle(cornerRadius: 14))
+            } else {
+                compactStrip
+            }
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $showsMetricDetails) {
+            NavigationStack {
+                if let isIOB = selectedMetric, let metrics = state.therapyMetrics {
+                    TherapyMetricDetailsView(metric: isIOB ? metrics.iob : metrics.cob, isIOB: isIOB)
+                }
+            }
+        }
+        .transaction { transaction in
+            transaction.animation = nil
+        }
+    }
+
+    private var compactStrip: some View {
         HStack(spacing: 0) {
             if state.showsIOB {
                 metricButton(isIOB: true)
@@ -434,18 +476,6 @@ struct RootHomeLoopView: View {
                 .frame(height: showsCalculatorShortcut && dynamicTypeSize.isAccessibilitySize
                     ? Layout.calculatorTouchSize : Layout.height)
         }
-        .buttonStyle(.plain)
-        .sheet(isPresented: $showsMetricDetails) {
-            NavigationStack {
-                if let isIOB = selectedMetric, let metrics = state.therapyMetrics {
-                    TherapyMetricDetailsView(metric: isIOB ? metrics.iob : metrics.cob, isIOB: isIOB)
-                }
-            }
-        }
-        .transaction { transaction in
-            // Calculation updates replace label text immediately. Threshold colors animate separately.
-            transaction.animation = nil
-        }
     }
 
     private func metricButton(isIOB: Bool) -> some View {
@@ -457,22 +487,39 @@ struct RootHomeLoopView: View {
         } label: {
             HStack(spacing: 4) {
                 VStack(alignment: .leading, spacing: 0) {
-                    RootHomeInlineMetricView(metric: displayed, valueOpacity: state.isHistorical.rootHomeHistoricalValueOpacity)
+                    if usesLocalSummary {
+                        Text(displayed.value)
+                            .font(.body.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(displayed.valueColor)
+                            .opacity(state.isHistorical.rootHomeHistoricalValueOpacity)
+                        Text(isIOB ? RootHomeText.label("homeActiveInsulin", "Active insulin")
+                                   : RootHomeText.label("homeActiveCarbs", "Active carbs"))
+                            .font(.caption)
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        RootHomeInlineMetricView(metric: displayed, valueOpacity: state.isHistorical.rootHomeHistoricalValueOpacity)
+                    }
                     if let date = displayed.lastCalculatedAt {
                         Text(Self.lastCalculatedCaption(at: date))
-                            .font(.system(size: 10))
+                            .font(usesLocalSummary ? .caption2 : .system(size: 10))
                             .foregroundStyle(ConstantsAppColors.secondaryText)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                             .accessibilityHidden(true)
                     }
                 }
+                if usesLocalSummary { Spacer(minLength: 0) }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(ConstantsAppColors.secondaryText)
                     .accessibilityHidden(true)
             }
-            .frame(maxWidth: .infinity, minHeight: Layout.height, alignment: isIOB ? .leading : .trailing)
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, usesLocalSummary ? 5 : 0)
+            .frame(maxWidth: .infinity, minHeight: usesLocalSummary ? 44 : Layout.height,
+                   alignment: isIOB || usesLocalSummary ? .leading : .trailing)
             .contentShape(Rectangle())
         }
         .accessibilityLabel(metric?.accessibilityName(isIOB: isIOB) ?? (isIOB ? "IOB" : "COB"))

@@ -676,12 +676,15 @@ private extension BluetoothPeripheralDetailState {
             return BluetoothPeripheralConnectButtonState(title: Texts_BluetoothPeripheralView.donotconnect, isEnabled: false, isStopAction: true, tintColor: .disabledGray)
         }
 
+        let scanTitle = expectedBluetoothPeripheralType.needsNFCScanToConnect()
+            ? BluetoothPeripheralsViewModel.text("scanSensor", fallback: "Scan sensor")
+            : Texts_BluetoothPeripheralView.scan
         if activationIsBlockedForCurrentPeripheral() {
-            return BluetoothPeripheralConnectButtonState(title: Texts_BluetoothPeripheralView.scan, isEnabled: false, tintColor: .disabledGray)
+            return BluetoothPeripheralConnectButtonState(title: scanTitle, isEnabled: false, tintColor: .disabledGray)
         }
 
         if !isScanning {
-            return BluetoothPeripheralConnectButtonState(title: Texts_BluetoothPeripheralView.scan, isEnabled: true)
+            return BluetoothPeripheralConnectButtonState(title: scanTitle, isEnabled: true)
         }
 
         return BluetoothPeripheralConnectButtonState(title: Texts_BluetoothPeripheralView.scanning, isEnabled: false, tintColor: .disabledGray)

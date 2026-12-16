@@ -8,6 +8,11 @@ struct PenFavoriteMeal: Identifiable, Codable, Hashable {
     var food: FoodPortion? = nil
     // Older slow favorites used the global pizza setting; keep that choice on upgrade.
     var splitPreference: Bool? = nil
+    // Transient hand-off from Madfoto to the pending calculator draft only.
+    var draftThumbnail: Data? = nil
+    private enum CodingKeys: String, CodingKey {
+        case id, name, grams, kind, food, splitPreference
+    }
 
     var prefersMealSplit: Bool { kind == .slow && (splitPreference ?? true) }
 
@@ -56,9 +61,9 @@ struct PenFavoriteMeal: Identifiable, Codable, Hashable {
 private extension TreatmentMealKind {
     var favoriteLabel: String {
         switch self {
-        case .fast: return "🍭 Hurtig"
-        case .normal: return "🌮 Normal"
-        case .slow: return "🍕 Langsom"
+        case .fast: return "Hurtig"
+        case .normal: return "Normal"
+        case .slow: return "Langsom"
         }
     }
 }
@@ -70,6 +75,10 @@ struct PenFavoriteMealPicker: View {
     let select: (PenFavoriteMeal) -> Bool
     let selectFood: (PenFavoriteMeal, PenFavoriteMeal?) -> Bool
     let favoritesDidChange: ([PenFavoriteMeal]) -> Void
+    let yesterdayMeal: YesterdayMealShortcut?
+    let useYesterday: () -> Bool
+    let recentFavorites: () -> [UUID: Date]
+    @State private var recentlyEaten: [UUID: Date] = [:]
 
     @Environment(\.dismiss) private var dismiss
     @State private var meals = [PenFavoriteMeal]()
@@ -77,48 +86,66 @@ struct PenFavoriteMealPicker: View {
     @State private var showsError = false
     @State private var scanning = false
     @State private var closeAfterScan = false
+    @State private var unavailableMeal: YesterdayMealShortcut?
     private let store = PenFavoriteMealStore(defaults: .standard)
+
+    @ViewBuilder private var foodActions: some View {
+        Button { scanning = true } label: {
+            Label("Madfoto", systemImage: "camera").frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("calculator.scanFood")
+        .accessibilityHint("Scan mad eller vælg foto")
+        Button {
+            editorPath.append(PenFavoriteMeal(name: "", grams: 0, kind: draftKind, splitPreference: draftSplit))
+        } label: {
+            Label("Tilføj favorit", systemImage: "plus").frame(minHeight: 44)
+        }
+    }
 
     var body: some View {
         NavigationStack(path: $editorPath) {
             List {
                 Section {
-                    Button { scanning = true } label: {
-                        Label("Madfoto", systemImage: "camera").frame(minHeight: 44)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 28) { foodActions }.fixedSize()
+                        VStack(alignment: .leading, spacing: 4) { foodActions }
                     }
-                    .accessibilityIdentifier("calculator.scanFood")
-                    .accessibilityHint("Scan mad eller vælg foto")
-                    Button {
-                        editorPath.append(PenFavoriteMeal(name: "", grams: 0, kind: draftKind, splitPreference: draftSplit))
-                    } label: {
-                        Label("Tilføj favorit", systemImage: "plus").frame(minHeight: 44)
-                    }
+                    .frame(maxWidth: .infinity)
+                    .buttonStyle(.borderless)
                 }
-                let splitEnabled = PizzaSplitSettings.load().isEnabled
-                ForEach(meals) { meal in
-                    HStack {
+                // Use the calculator's already validated suggestion. Before applying it,
+                // the calculator checks the original committed portion once more.
+                if let yesterdayMeal, yesterdayMeal != unavailableMeal {
+                    Section("Omkring dette tidspunkt") {
                         Button {
-                            if select(meal) { dismiss() }
+                            if useYesterday() { dismiss() }
+                            else { unavailableMeal = yesterdayMeal }
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(meal.name).font(.headline)
-                                Text("\(meal.gramsInput) g · \(meal.kind.favoriteLabel)")
-                                    .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
-                                if splitEnabled && meal.prefersMealSplit {
-                                    Label("Delt forslag", systemImage: "clock")
-                                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                                }
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
+                            MealRepeatRow(meal: yesterdayMeal)
                         }
                         .buttonStyle(.plain)
-                        Button { editorPath.append(meal) } label: {
-                            Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("calculator.repeatFromFavorites")
+                    }
+                }
+                if !meals.isEmpty {
+                    let splitEnabled = PizzaSplitSettings.load().isEnabled
+                    let recent = meals.filter { recentlyEaten[$0.id] != nil }.sorted {
+                        recentlyEaten[$0.id, default: .distantPast] > recentlyEaten[$1.id, default: .distantPast]
+                    }.prefix(3)
+                    if !recent.isEmpty {
+                        Section("Senest spist · favoritter") {
+                            ForEach(recent) { meal in
+                                favoriteRow(meal, splitEnabled: splitEnabled)
+                            }
                         }
-                        .accessibilityLabel("Rediger \(meal.name)")
-                        .buttonStyle(.borderless)
+                    }
+                    let rest = meals.filter { meal in !recent.contains { $0.id == meal.id } }
+                    if !rest.isEmpty {
+                        Section(recent.isEmpty ? "Favoritter" : "Andre favoritter") {
+                            ForEach(rest) { meal in
+                                favoriteRow(meal, splitEnabled: splitEnabled)
+                            }
+                        }
                     }
                 }
             }
@@ -147,11 +174,46 @@ struct PenFavoriteMealPicker: View {
             }
         }
         .onAppear {
-            do { meals = try store.meals() }
+            do {
+                meals = try store.meals()
+                if !meals.isEmpty { recentlyEaten = recentFavorites() }
+            }
             catch { showsError = true }
         }
         .alert("Favoritmåltider kunne ikke læses eller gemmes.", isPresented: $showsError) {
             Button("OK") {}
+        }
+    }
+
+    private func favoriteRow(_ meal: PenFavoriteMeal, splitEnabled: Bool) -> some View {
+        HStack {
+            Button {
+                if select(meal) { dismiss() }
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(meal.name).font(.headline)
+                    Text("\(meal.gramsInput) g kulhydrat · \(meal.kind.favoriteLabel) optagelse")
+                        .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                    if let date = recentlyEaten[meal.id] {
+                        Text("Sidst \(date.formatted(.dateTime.weekday(.wide).hour().minute())) · Standardportion")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if splitEnabled && meal.prefersMealSplit {
+                        Label("Delt forslag", systemImage: "clock")
+                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Udfylder måltidet i beregneren")
+            Button { editorPath.append(meal) } label: {
+                Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("Rediger \(meal.name)")
+            .buttonStyle(.borderless)
         }
     }
 

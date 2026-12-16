@@ -651,6 +651,7 @@
 "settingsviews_forecastSettingsSectionFooter" = "Disse parametre hører til prognosen. Doseringsprofilen indstilles særskilt under Behandling og pen.";
 
 "settings.search.prompt" = "Søg i indstillinger";
+"settings.search.recent" = "Senest brugt";
 "settings.search.clear" = "Ryd søgning";
 "settings.search.empty" = "Ingen indstillinger matcher søgningen";
 "settings.search.cartridge" = "Insulinampul";

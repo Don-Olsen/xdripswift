@@ -243,6 +243,10 @@ struct TreatmentsListView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showScrollToTopButton = false
     @State private var pendingLocalDeletion: TreatmentSnapshot?
+    @State private var namingMeal: TreatmentSnapshot?
+    @State private var proposedName = ""
+    @State private var nameSaveFailed = false
+    @State private var photoRemovalFailed = false
     private let topScrollAnchorID = "treatmentsTop"
     private let scrollToTopButtonThresholdIndex = 4
 
@@ -476,6 +480,22 @@ struct TreatmentsListView: View {
                                 showScrollToTopButton = true
                             }
                         }
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                            if treatment.canNameMeal {
+                                Button {
+                                    beginNaming(treatment)
+                                } label: {
+                                    Label(treatment.mealName == nil ? "Giv navn" : "Ret navn", systemImage: "pencil")
+                                }.tint(.accentColor)
+                            }
+                            if treatment.mealThumbnail != nil {
+                                Button {
+                                    photoRemovalFailed = !viewModel.removeMealPhoto(treatment)
+                                } label: {
+                                    Label("Fjern foto", systemImage: "photo.badge.minus")
+                                }.tint(.orange)
+                            }
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             if !treatment.isHealthKitImported {
                                 Button(role: .destructive) {
@@ -515,6 +535,25 @@ struct TreatmentsListView: View {
         } message: {
             Text("Behandlingen slettes først i xDrip. En tidligere eksporteret kopi fjernes derefter fra Sundhed, når adgang er tilgængelig. Se status under Apple Health, hvis fjernelsen afventer eller fejler.")
         }
+        .alert("Måltidets navn", isPresented: Binding(
+            get: { namingMeal != nil }, set: { if !$0 { namingMeal = nil } }
+        ), presenting: namingMeal) { meal in
+            TextField("Fx rugbrød med ost", text: $proposedName)
+            Button("Annuller", role: .cancel) {}
+            Button("Gem navn") {
+                nameSaveFailed = !viewModel.nameMeal(meal, name: proposedName)
+            }.disabled(MealPlanMetadata.displayName(proposedName) == nil)
+        } message: { meal in
+            Text("Kl. \(meal.timeString) · \(PenDoseDisplayFormatter.carbs(meal.rawValue)) g kulhydrat")
+        }
+        .alert("Fotoet kunne ikke fjernes", isPresented: $photoRemovalFailed) {
+            Button("OK", role: .cancel) {}
+        }
+        .alert("Navnet kunne ikke gemmes", isPresented: $nameSaveFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Genåbn historikken. Behandlingen er uændret.")
+        }
         .alert("Lagring usikker", isPresented: Binding(
             get: { viewModel.deletionFailureMessage != nil },
             set: { if !$0 { viewModel.deletionFailureMessage = nil } }
@@ -525,14 +564,28 @@ struct TreatmentsListView: View {
         }
     }
 
+    private func beginNaming(_ treatment: TreatmentSnapshot) {
+        proposedName = treatment.mealName ?? ""
+        namingMeal = treatment
+    }
+
     @ViewBuilder private func treatmentRow(for treatment: TreatmentSnapshot) -> some View {
         if treatment.isEditable {
-            Button {
-                onSelectTreatment(treatment)
-            } label: {
-                TreatmentRowView(treatment: treatment, continuesMeal: viewModel.mealContinuations.contains(treatment.objectID))
+            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
+                                                            : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                Button {
+                    onSelectTreatment(treatment)
+                } label: {
+                    TreatmentRowView(treatment: treatment, continuesMeal: viewModel.mealContinuations.contains(treatment.objectID))
+                }
+                .buttonStyle(.plain)
+                if treatment.canNameMeal, treatment.mealName == nil {
+                    Button("Giv navn") { beginNaming(treatment) }
+                        .buttonStyle(.borderless).font(.footnote.weight(.medium))
+                        .fixedSize().frame(minHeight: 44)
+                }
             }
-            .buttonStyle(.plain)
         } else {
             TreatmentRowView(treatment: treatment, continuesMeal: viewModel.mealContinuations.contains(treatment.objectID))
         }
@@ -675,12 +728,27 @@ private struct TreatmentRowView: View {
                         Text(treatment.timeString)
                             .foregroundStyle(treatment.primaryTextColor)
                     }
-                    treatment.treatmentType.iconView(size: treatment.iconSize)
-                        .opacity(treatment.date > Date() ? 0.5 : 1)
-                        .frame(width: 16)
+                    if let image = treatment.mealThumbnail {
+                        MealThumbnail(data: image)
+                    } else {
+                        treatment.treatmentType.iconView(size: treatment.iconSize)
+                            .opacity(treatment.date > Date() ? 0.5 : 1)
+                            .frame(width: 16)
+                    }
                 }
                 .font(.subheadline.monospacedDigit())
-                treatmentTitleView
+                VStack(alignment: .leading, spacing: 2) {
+                    treatmentTitleView
+                    if treatment.treatmentType == .Carbs, let name = treatment.mealName {
+                        if treatment.isPlannedMeal || treatment.isCancelledMeal {
+                            Text(verbatim: name).font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Text(treatment.mealKind == .slow ? "Langsom optagelse" :
+                                treatment.mealKind == .fast ? "Hurtig optagelse" : "Normal optagelse")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
 

@@ -147,6 +147,13 @@ extension LiveActivityManager {
     func update(contentState: XDripWidgetAttributes.ContentState, forceRestart: Bool = false) {
         let now = Date()
         var next = LiveActivityRefresh.timed(contentState, start: eventStartDate, now: now)
+        // Reuse the current snapshot. The URL handler and Home check ownership again on tap.
+        let defaults = UserDefaults.standard
+        let metrics = next.therapyMetrics
+        next.showPenCalculator = defaults.isMaster && RootHomeCalculatorShortcutPolicy.isVisible(
+            policy: defaults.dataFlowPolicy, cutover: TreatmentSourceCutover.current(),
+            iobSource: metrics?.iob.source, cobSource: metrics?.cob.source,
+            isHistorical: false, localInputsComplete: metrics?.iob.reason != .readFailed && metrics?.cob.reason != .readFailed)
         next.penAction = currentPenAction(for: next, now: now)
         if shouldRun, !isUpdating, !forceRestart, alreadyDisplayed(next, now: now) { return }
         let contentState = next.limitedForActivityPayload(maximumEncodedBytes: maximumContentStateEncodedBytes)

@@ -1,3 +1,22 @@
+## Måltidsnavne og navigation efter 7.1.1 (4396)
+
+Hjem fremhæver beregner, madfoto og de lokale tal for aktiv insulin og
+kulhydrater. Historik og beregneren viser måltidsnavn og faktisk portion.
+Se [Min mad](MIN-MAD.md) om lokale navne, frivillige miniaturebilleder,
+genbrug, seneste favoritter og dokumenterede femtimersforløb.
+Statistik samler ekstra nøgletal under detaljer. Enheder viser seneste
+måling på telefonen og eventuel resterende sensortid. Indstillinger viser
+op til to seneste tilgængelige sider og genkender flere søgeord.
+
+En understøttet aktiv liveaktivitet på iPhones låseskærm kan åbne den
+eksisterende beregner via **Beregn**. Genvejen indeholder ingen dosis,
+bekræftelse eller logning. Aktuelle højhandlinger fra 4396, sensoropvarmning
+og beskeden om at åbne appen har forrang. Uændrede doserings- og alarmregler.
+
+Åbne fysiske kontroller omfatter skift mellem genvejen og en reel
+højhandling på låst iPhone, optagelse af madfoto, tilvalg af miniature,
+genåbning og sletning samt aflæsning under et faktisk sensorskift.
+
 <!-- testflight-7.1.1-4396:start -->
 ### TestFlight 7.1.1 (4396)
 

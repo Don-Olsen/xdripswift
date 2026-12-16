@@ -7,6 +7,10 @@ import UIKit
 struct MealPlanMetadata: Codable, Equatable {
     let mealUUID: String
     let favoriteID: UUID?
+    // A display-only snapshot survives renaming or deleting the favorite. Never exported.
+    var mealName: String?
+    // Older, manually logged meals have no calculator choices to restore.
+    var nameOnly: Bool?
     var bolusUUID: String?
     let loggedAt: Date
     var plannedAt: Date?
@@ -19,8 +23,10 @@ struct MealPlanMetadata: Codable, Equatable {
     var pizzaReminderAt: Date?
 
     init(mealUUID: String, bolusUUID: String?, loggedAt: Date, plannedAt: Date?, grams: Double,
-         pizzaSettings: PizzaSplitSettings?, mealKind: TreatmentMealKind, favoriteID: UUID? = nil) {
+         pizzaSettings: PizzaSplitSettings?, mealKind: TreatmentMealKind, favoriteID: UUID? = nil,
+         mealName: String? = nil) {
         self.favoriteID = favoriteID
+        self.mealName = Self.displayName(mealName)
         self.mealUUID = mealUUID
         self.bolusUUID = bolusUUID
         self.loggedAt = loggedAt
@@ -34,6 +40,18 @@ struct MealPlanMetadata: Codable, Equatable {
         self.pizzaReminderEligible = split
         self.pizzaReminderAt = plannedAt == nil && split
             ? loggedAt.addingTimeInterval(TimeInterval((pizzaSettings?.reminderMinutes ?? 0) * 60)) : nil
+    }
+
+    static func displayName(_ name: String?) -> String? {
+        guard let name else { return nil }
+        let trimmed = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return trimmed.isEmpty ? nil : String(trimmed.prefix(90))
+    }
+
+    func resolvedName(in favorites: [PenFavoriteMeal]) -> String? {
+        Self.displayName(mealName) ?? favoriteID.flatMap { id in
+            Self.displayName(favorites.first { $0.id == id }?.name)
+        }
     }
 
     func matchesLogAttempt(_ other: Self) -> Bool {
@@ -146,11 +164,39 @@ struct MealPlanMetadata: Codable, Equatable {
 
     func remove(uuid: String) throws {
         let url = try fileURL(for: uuid)
+        try removeThumbnail(for: uuid)
         guard fileManager.fileExists(atPath: url.path) else { return }
         revision &+= 1
         try fileManager.removeItem(at: url)
         pizzaIndex?.uuids.remove(uuid)
         favoriteIDsByMeal?[uuid] = nil
+    }
+
+    // Optional, separate from the JSON read by reminders. No image bytes in favorites,
+    // the treatment store, notification payloads, or background reconciliation.
+    private func thumbnailURL(_ uuid: String) throws -> URL {
+        try fileURL(for: uuid).deletingPathExtension().appendingPathExtension("jpg")
+    }
+
+    func saveThumbnail(_ jpeg: Data, for uuid: String) throws {
+        guard !jpeg.isEmpty, jpeg.count <= 64 * 1024, let plan = try metadata(for: uuid),
+              plan.plannedAt == nil else { throw StoreError.invalidIdentity }
+        var url = try thumbnailURL(uuid)
+        try jpeg.write(to: url, options: [.atomic, .completeFileProtection])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+    }
+
+    func thumbnail(for uuid: String) -> Data? {
+        guard let url = try? thumbnailURL(uuid), fileManager.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url), data.count <= 64 * 1024 else { return nil }
+        return data
+    }
+
+    func removeThumbnail(for uuid: String) throws {
+        let url = try thumbnailURL(uuid)
+        if fileManager.fileExists(atPath: url.path) { try fileManager.removeItem(at: url) }
     }
 
     func allMetadata() throws -> [MealPlanMetadata] {

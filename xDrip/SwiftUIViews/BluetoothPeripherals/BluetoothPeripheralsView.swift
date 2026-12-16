@@ -34,7 +34,7 @@ struct BluetoothPeripheralsNavigationView: View {
         self.sensorHealthDetailRequest = sensorHealthDetailRequest
         _router = StateObject(wrappedValue: BluetoothPeripheralsRouter())
         _viewModel = StateObject(wrappedValue: BluetoothPeripheralsViewModel(
-            bluetoothPeripheralManager: bluetoothPeripheralManager
+            bluetoothPeripheralManager: bluetoothPeripheralManager, sensorProvider: sensorProvider
         ))
     }
 
@@ -253,19 +253,65 @@ struct BluetoothPeripheralsView: View {
                                  ignoreCalculatedValue: false).first?.timeStamp
     }
 
+    // The existing status refresh updates this view. A connected radio does
+    // not necessarily mean that a recent reading has arrived on this iPhone.
+    private var readingSummary: some View {
+        let now = Date()
+        let outdated = lastReading.map { RootHomeGlucoseState.isStale($0, now: now) || $0 > now } ?? true
+        return HStack(spacing: 12) {
+            Image(systemName: outdated ? "clock.badge.exclamationmark" : "waveform.path.ecg")
+                .font(.title2)
+                .foregroundStyle(outdated ? Color.orange : ConstantsAppColors.accent)
+                .frame(width: 30)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(BluetoothPeripheralsViewModel.text("last", fallback: "Latest reading on iPhone"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if let lastReading {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            readingTime(lastReading, now: now)
+                        }.fixedSize()
+                        VStack(alignment: .leading, spacing: 2) {
+                            readingTime(lastReading, now: now)
+                        }
+                    }
+                } else {
+                    Text(BluetoothPeripheralsViewModel.text("missing", fallback: "No reading available"))
+                        .font(.headline)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func readingTime(_ date: Date, now: Date) -> some View {
+        if date <= now {
+            Text(date, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+                .font(.headline)
+                .monospacedDigit()
+        }
+        Text(date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened))
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+    }
+
     var body: some View {
         List {
             Section {
+                readingSummary
                 LabeledContent(BluetoothPeripheralsViewModel.text("receiver", fallback: "Sensor receiver"),
                                value: viewModel.receiverTitle)
-                LabeledContent(BluetoothPeripheralsViewModel.text("last", fallback: "Latest reading on iPhone")) {
-                    if let lastReading {
-                        Text(lastReading.formatted(date: .abbreviated, time: .shortened))
-                    } else {
-                        Text("—")
+                if let minutes = viewModel.sensorMinutesLeft {
+                    LabeledContent(BluetoothPeripheralsViewModel.text("lifetime", fallback: "Sensor lifespan")) {
+                        Text(Texts_HomeView.sensorLifetimeRemaining(minutes.minutesToDaysAndHours()))
+                            .monospacedDigit()
+                            .foregroundStyle(minutes <= ConstantsHomeView.sensorProgressViewWarningInMinutes
+                                             ? Color.orange : Color.secondary)
                     }
                 }
-                .foregroundStyle(.secondary)
             }
             if viewModel.sections.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {

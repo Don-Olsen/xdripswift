@@ -53,7 +53,8 @@ import OSLog
 
     private var allTreatments: [TreatmentSnapshot] = []
     private var displayedMealLinkRevision: UInt?
-    private var linkedBolusIDs: [String: String] = [:]
+    // Keep only this day's visible meals. No history-wide file scan or per-row body I/O.
+    private var visiblePlans: [String: MealPlanMetadata] = [:]
     private var didInitializeView = false
     private var loadedTreatmentRevision: Int?
     private var loadedCalendar: Calendar?
@@ -443,19 +444,64 @@ import OSLog
         }
         hiddenByFilters = dayRows.count - matchingRows.count
         if hiddenByFilters == 0 { showingAllForDay = false }
-        let visibleRows = showingAllForDay ? dayRows : matchingRows
+        var visibleRows = showingAllForDay ? dayRows : matchingRows
         let store = MealPlanMetadataStore.shared
         if store.revision != displayedMealLinkRevision {
-            linkedBolusIDs.removeAll(keepingCapacity: true)
+            visiblePlans.removeAll(keepingCapacity: true)
             displayedMealLinkRevision = store.revision
         }
+        var plans = [String: MealPlanMetadata]()
+        var library: [PenFavoriteMeal]?
+        for i in visibleRows.indices where visibleRows[i].treatmentType == .Carbs {
+            guard let uuid = visibleRows[i].localTreatmentUUID,
+                  let plan = visiblePlans[uuid] ?? (try? store.metadata(for: uuid)) else { continue }
+            plans[uuid] = plan
+            if plan.mealName == nil, plan.favoriteID != nil, library == nil {
+                library = (try? PenFavoriteMealStore(defaults: .standard).meals()) ?? []
+            }
+            visibleRows[i].mealName = plan.resolvedName(in: library ?? [])
+            visibleRows[i].mealThumbnail = store.thumbnail(for: uuid)
+        }
+        visiblePlans = plans
         mealContinuations = TreatmentSnapshot.mealContinuations(in: visibleRows) { mealID in
-            if let cached = linkedBolusIDs[mealID] { return cached }
-            let bolusID = try? store.metadata(for: mealID)?.bolusUUID
-            linkedBolusIDs[mealID] = bolusID
-            return bolusID
+            plans[mealID]?.bolusUUID
         }
         filteredTreatments = visibleRows
+    }
+
+    func removeMealPhoto(_ row: TreatmentSnapshot) -> Bool {
+        guard row.treatmentType == .Carbs, let uuid = row.localTreatmentUUID,
+              row.mealThumbnail != nil,
+              treatmentEntryAccessor.getTreatment(objectID: row.objectID)?.localTreatmentUUID == uuid
+        else { return false }
+        do {
+            try MealPlanMetadataStore.shared.removeThumbnail(for: uuid)
+            applyFilters()
+            return true
+        } catch { return false }
+    }
+
+    /// Edit only the local display label. No treatment mutation, upload or reminder change.
+    @discardableResult
+    func nameMeal(_ row: TreatmentSnapshot, name: String, store: MealPlanMetadataStore? = nil) -> Bool {
+        let store = store ?? MealPlanMetadataStore.shared
+        guard row.canNameMeal, let uuid = row.localTreatmentUUID,
+              let name = MealPlanMetadata.displayName(name),
+              let entry = treatmentEntryAccessor.getTreatment(objectID: row.objectID),
+              entry.localTreatmentUUID == uuid, entry.isAppLocalTreatment,
+              entry.treatmentType == .Carbs, entry.isConfirmedMeal,
+              !entry.treatmentdeleted, !entry.isDeleted, !entry.hasChanges else { return false }
+        do {
+            let existing = try store.metadata(for: uuid)
+            var plan = existing ?? MealPlanMetadata(
+                mealUUID: uuid, bolusUUID: nil, loggedAt: entry.date, plannedAt: nil,
+                grams: entry.value, pizzaSettings: nil, mealKind: entry.mealKind)
+            if existing == nil { plan.nameOnly = true }
+            plan.mealName = name
+            try store.replace(plan)
+            applyFilters()
+            return true
+        } catch { return false }
     }
 
     private func updateDayName() {
@@ -514,6 +560,12 @@ struct TreatmentSnapshot: Hashable {
     let isCancelledMeal: Bool
     let mealKind: TreatmentMealKind
     let deletionMayLeaveHealthCopy: Bool
+    var mealName: String?
+    var mealThumbnail: Data?
+    var canNameMeal: Bool {
+        treatmentType == .Carbs && localTreatmentUUID != nil && !isHealthKitImported &&
+            !isPlannedMeal && !isCancelledMeal && mealKind != .fast
+    }
 
     init(treatmentEntry: TreatmentEntry) {
         objectID = treatmentEntry.objectID
@@ -590,6 +642,8 @@ struct TreatmentSnapshot: Hashable {
             }
             if isPlannedMeal { return "\(mealSymbol) Planlagt" }
             if isCancelledMeal { return "\(mealSymbol) Annulleret" }
+            if let mealName { return mealName }
+            if canNameMeal { return "Måltid uden navn" }
             return "\(mealSymbol) \(treatmentType.asString())"
         }
         return treatmentType.asString()

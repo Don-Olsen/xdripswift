@@ -189,6 +189,9 @@
 
 /* Home controls and current alarm status */
 "homeCalculator" = "Beregner";
+"homeActiveInsulin" = "Aktiv insulin";
+"homeActiveCarbs" = "Aktive kulhydrater";
+"statisticsMoreMetrics" = "Flere nøgletal · CV, GMI og TITR";
 "homeFoodPhoto" = "Madfoto";
 "homeAlerts" = "Alarmer";
 "homeReadings" = "Målinger";

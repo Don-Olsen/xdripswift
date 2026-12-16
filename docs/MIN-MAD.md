@@ -58,6 +58,43 @@ tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
   En senere ændring i behandlingshistorikken træner ikke madgenkendelsen.
   Appen hverken gemmer billeder i favoritlisten eller sender dem til behandlingsintegrationer.
 
+## Genbrug et måltid
+
+I den tomme beregner viser **Brug igen** det nærmeste bekræftede måltid
+i går inden for en time på hver side af det aktuelle klokkeslæt. Her står
+tidspunktet, det registrerede antal gram kulhydrat og navnet, hvis det kendes.
+Hurtige kulhydrater er fortsat udeladt. Ved tryk kontrolleres måltidet igen.
+Portionen bliver en redigerbar kladde. Det tidligere måltids insulin følger
+aldrig med. Beregnerens almindelige regler for et nyt forslag gælder fortsat.
+**Ryd** fjerner madkladden og en eventuel planlagt spisetid.
+
+**Min mad** viser også genvejen. Op til tre favoritter spist i de seneste
+syv dage står først i favoritlisten. Her bruges favoritternes standardportioner.
+Det er måltidets gemte favorit-ID, der knytter det til tidligere forløb.
+Ens gram alene er aldrig tilstrækkeligt. Ved et nyt Log følger navnet med
+som en lokal kopi. Ved gamle registreringer uden kopi vises eventuelt den
+tilknyttede favorits nuværende navn.
+
+Ved manuel indtastning i beregneren kan du skrive et navn under gramfeltet.
+I Historik kan du vælge **Giv navn** eller stryge en lokal måltidsrække mod
+højre for at ændre navnet. Det ændrer hverken behandlingen, favoritten eller
+en gemt prognose.
+
+På et tallerkenfoto kan du tilvælge **Gem lille foto ved Log nu**.
+Tilvalget gælder kun dette billede og er som standard slået fra. En lille
+gengivelse uden originale metadata gemmes i en separat beskyttet fil på
+iPhone ved bekræftet logning af mad nu. Ingen billedkopi ved annullering,
+planlagt mad eller genbrug. Billedet følger den oprindelige registrering
+og fjernes ved sletning af dette måltid. Stryg mod højre i Historik og vælg
+**Fjern foto** for at fjerne billedet alene. Ingen overførsel til integrationer.
+
+**Hvordan gik det sidst?** bruger den eksisterende måltidskurve. Ved
+tilstrækkelige femtimersforløb vises laveste og højeste måling og tid til
+højeste måling. Flere sammenlignelige forløb giver også medianen for
+tidspunktet og antal forløb med målinger under eller over rapportens
+målområde. Senere mad, insulin og huller i data begrænser sammenligningen.
+Det er historik, som ikke styrer dosisforslag eller alarmer.
+
 ## Valgfri afprøvning af Apple Private Cloud Compute
 
 Funktionen er forberedt og slået fra. Der kræves både

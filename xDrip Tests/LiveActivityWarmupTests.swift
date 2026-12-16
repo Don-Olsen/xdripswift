@@ -372,6 +372,76 @@ extension LiveActivityWarmupTests {
 
 extension LiveActivityWarmupTests {
     @MainActor
+    func testRoutineLiveCalculatorLinkDoesNotOfferOrLogInsulin() throws {
+        let now = Date()
+        var state = makeState(values: [120], dates: [now])
+        state.warnUserToOpenApp = false
+        let legacy = try JSONDecoder().decode(XDripWidgetAttributes.ContentState.self, from: JSONEncoder().encode(state))
+        XCTAssertNil(legacy.showPenCalculator)
+        func visible() -> Bool {
+            LiveActivityViewContentState(state: state, shortcut: .link).showsCalculator(at: now)
+        }
+        XCTAssertFalse(visible())
+        state.showPenCalculator = true
+        XCTAssertTrue(visible())
+        XCTAssertNil(state.penAction)
+        XCTAssertFalse(LiveActivityViewContentState(state: state).showsCalculator(at: now))
+        XCTAssertTrue(LiveActivityViewContentState(state: state, shortcut: .preview).showsCalculator(at: now))
+        XCTAssertFalse(LiveActivityRefresh.isDuplicate(state, displayed: legacy, publishedAt: now, now: now))
+        let restored = try JSONDecoder().decode(XDripWidgetAttributes.ContentState.self, from: JSONEncoder().encode(state))
+        XCTAssertTrue(LiveActivityRefresh.isDuplicate(state, displayed: restored, publishedAt: now, now: now))
+        for phase in [LivePenAction.Phase.offer, .review, .checkHistory, .saved, .unavailable] {
+            state.penAction = LivePenAction(phase: phase, token: UUID(), units: nil, validUntil: now.addingTimeInterval(30))
+            let view = LiveActivityViewContentState(state: state, shortcut: .link)
+            XCTAssertFalse(view.showsCalculator(at: now))
+            XCTAssertTrue(view.showsCalculator(at: now.addingTimeInterval(30)))
+        }
+        state.penAction = nil
+        state.followerPatientName = "Test"
+        XCTAssertFalse(visible())
+        state.followerPatientName = nil
+        state.warnUserToOpenApp = true
+        XCTAssertFalse(visible())
+        state.warnUserToOpenApp = false
+        state.sensorWarmupEndDate = now.addingTimeInterval(300)
+        XCTAssertFalse(visible())
+        state.sensorWarmupEndDate = nil
+        state.liveActivityType = .disabled
+        XCTAssertFalse(visible())
+    }
+
+    @MainActor
+    func testRoutineLiveCalculatorLayoutsAtTwoWidths() throws {
+        let now = Date()
+        var state = makeState(values: (0..<90).map { 135 - Double($0) / 2 },
+                              dates: (0..<90).map { now.addingTimeInterval(-Double($0) * 60) })
+        state.isMgDl = false
+        state.slopeOrdinal = 3
+        state.deltaValueInUserUnit = 0.3
+        state.warnUserToOpenApp = false
+        state.showPenCalculator = true
+        state.dataSourceDescription = "Libre 2+ EU"
+        for style in [LiveActivityType.minimal, .normal, .large] {
+            state.liveActivityType = style
+            let view = LiveActivityViewContentState(state: state, shortcut: .link)
+            XCTAssertTrue(view.showsCalculator(at: now))
+            for width in [CGFloat(320), 390] {
+                let content = view.frame(width: width)
+                    .background(Color.black).environment(\.colorScheme, .dark).environment(\.dynamicTypeSize, .large)
+                let renderer = ImageRenderer(content: content)
+                renderer.scale = 2
+                let image = try XCTUnwrap(renderer.uiImage)
+                XCTAssertLessThanOrEqual(image.size.height, 160)
+                XCTAssertGreaterThanOrEqual(image.size.height, 44)
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "LiveCalculator-\(style.rawValue)-\(Int(width))"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+    }
+
+    @MainActor
     func testLivePenLockScreenFitsSmallAndLargePhones() throws {
         guard #available(iOS 17.0, *) else { return }
         let now = Date()
