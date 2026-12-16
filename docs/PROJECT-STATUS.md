@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4397:start -->
+### TestFlight 7.1.1 (4397)
+
+- Kildecommit og tag: `4ee0cee18d0653b66ae488ffc2de6738a50fa3b0` / `testflight-7.1.1-4397`.
+- Tests: 2240/2240 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-16T18:58:59.433419+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/63ee61c6-3e5e-4c44-8519-6c8b5d99e991).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4397:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Måltidsnavne og navigation efter 7.1.1 (4396)
 
 Hjem fremhæver beregner, madfoto og de lokale tal for aktiv insulin og
