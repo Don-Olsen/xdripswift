@@ -8,7 +8,23 @@ I den almindelige bolusberegner kan du trykke på kameraet ved tandhjulet
 eller vælge **Scan mad eller vælg foto** under stjernen ved Kulhydrater.
 Annullering her bevarer den åbne kladde. Pizzapåmindelsens genberegning har
 ingen madindtastning. Ved et kamerafoto kan brugbar LiDAR-dybde og en kendt
-fødevaretæthed give et portionsskøn for én madvare. Portionslinjen viser kilden.
+fødevaretæthed give et portionsskøn for én madvare. Under **Jeg spiser** står
+kilden til den valgte vægt. Skriver du selv gram, står der **Indtastet vægt**.
+
+Fotograferer du ét helt råt æble lige oppefra på et fladt underlag, kan du
+sammenligne **Helt æble · LiDAR** med køkkenvægtens tal. Skønnet kræver
+brugbar dybde på samme foto og en sammenhængende, rundet form. Appen
+anslår frugtens ydre volumen ud fra dens omrids og højde. Hvis du vælger
+**Brug … g uden kernehus**, overføres den anslåede spiselige del til
+madkladden. Gram kan rettes inden registrering. Et almindeligt foto fra
+biblioteket kan stadig give et fotoskøn.
+
+Omregningen bruger 0,83 g/ml for et helt æble og ca. 90 % som spiselig
+andel med skræl. Begge er gennemsnitlige skøn. Sammenlign det første tal
+med vægten af hele æblet og det andet med vægten af den spiste del.
+Den fysiske nøjagtighed kræver flere vejede æbler og nye kameraoptagelser.
+[Målt tæthed for æblesorter](https://doi.org/10.1007/s10341-016-0316-4) ·
+[DTU's målinger af fraskåret kernehus m.m., bilag B1 og C1](https://www.food.dtu.dk/-/media/institutter/foedevareinstituttet/publikationer/pub-2023/rapport-naeringsstofindhold-i-frugter.pdf#page=31).
 
 Vælg kamera eller foto. Kontrollér resultatet og tryk **Brug … g i beregneren**.
 Dette erstatter madkladden. Det registrerer ingen behandling. Kontrollér madtype,
@@ -17,6 +33,15 @@ tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
 
 ## Vare og tallerken
 
+- Vælg **Tilføj ingrediens** efter et madfoto eller en etiket. Skriv først
+  varens navn og den mængde du spiser. Søg derefter efter næste ingrediens,
+  og angiv dens mængde. Når en vare indgår i en ret, beholder den sin
+  næringsdeklaration. Stregkoden og pakkestørrelsen følger kun enkeltvaren.
+- Giv retten et navn, og tryk **Gem i Min mad** for at gemme ingredienserne
+  uden at registrere et måltid. En gemt ret kan få et nyt navn for at gemme
+  en variant. **Brug i beregneren** overfører summen til kladden.
+  Vælg **Ret ingredienser** under navnet for at tilføje flere eller ændre
+  mængderne. **Luk** bevarer den tidligere kladde i beregneren.
 - Vision læser EAN-8/EAN-13 og tekst lokalt. En entydig stregkode slår kun op i
   egne gemte varer. Tag evt. et nyt foto af næringsdeklarationen og kontrollér
   at den hører til samme kode. Kontrollér altid originaletiketten, også ved genkøb.

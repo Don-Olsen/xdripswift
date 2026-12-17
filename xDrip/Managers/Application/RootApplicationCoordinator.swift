@@ -3118,11 +3118,7 @@ struct InitialCalibrationRequestGate {
             
             let isMgDl = UserDefaults.standard.bloodGlucoseUnitIsMgDl
             
-            // create two simple arrays to send to the live activiy. One with the bg values in mg/dL and another with the corresponding timestamps
-            // this is needed due to the not being able to pass structs that are not codable/hashable
-            let hoursOfBgReadingsToSend: Double = 12
-            
-            let allBgReadings = bgReadingsAccessor.getLatestBgReadings(limit: nil, fromDate: Date().addingTimeInterval(-3600 * hoursOfBgReadingsToSend), forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false)
+            let (allBgReadings, latestBgReadings) = bgReadingsAccessor.widgetReadings()
 
             // reduce faster reading cadences to the same approximate 5 minute spacing used by
             // post processing. Sources that already provide 5 minute readings remain unchanged.
@@ -3132,10 +3128,6 @@ struct InitialCalibrationRequestGate {
                 timeStampLastProcessedBgReading: nil
             )
 
-            // calculate the current value, slope and delta from the same readings used by Home.
-            // Chart payload reduction must never change these values.
-            let latestBgReadings = bgReadingsAccessor.get2LatestBgReadings(minimumTimeIntervalInMinutes: 4)
-            
             if (bgReadings.count > 0 && !latestBgReadings.isEmpty) || sensorWarmupEndDate != nil {
                 let slopeOrdinal = latestBgReadings.first?.slopeOrdinal() ?? 0
                 var deltaValueInUserUnit: Double = 0

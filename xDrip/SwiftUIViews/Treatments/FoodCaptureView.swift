@@ -25,7 +25,7 @@ import UIKit
 /// Food photos stay in memory. Only the chosen item is requested from Photos.
 @MainActor struct FoodCaptureView: View {
     let preparation: FoodCameraPreparation?
-    let onCapture: (Data, Double?) -> Void
+    let onCapture: (Data, FoodDepthMeasurement?) -> Void
     let onCancel: () -> Void
 
     private enum CameraState { case checking, ready, denied, unavailable }
@@ -196,7 +196,7 @@ import UIKit
         onCancel()
     }
 
-    private func receive(_ data: Data?, volume: Double? = nil) {
+    private func receive(_ data: Data?, volume: FoodDepthMeasurement? = nil) {
         guard !finished else { return }
         guard let data, !data.isEmpty else {
             takingPhoto = false
@@ -257,8 +257,8 @@ final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked
     let session = AVCaptureSession()
     private let output = AVCapturePhotoOutput()
     private let queue = DispatchQueue(label: "xDrip.food.depth", qos: .userInitiated)
-    private var completion: (@MainActor (Data?, Double?) -> Void)?
-    private var result: (Data?, Double?) = (nil, nil)
+    private var completion: (@MainActor (Data?, FoodDepthMeasurement?) -> Void)?
+    private var result: (Data?, FoodDepthMeasurement?) = (nil, nil)
 
     private var stopped = false
 
@@ -310,7 +310,7 @@ final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked
         }
     }
 
-    func capture(_ receive: @escaping @MainActor (Data?, Double?) -> Void) {
+    func capture(_ receive: @escaping @MainActor (Data?, FoodDepthMeasurement?) -> Void) {
         queue.async { [self] in
             guard !stopped, session.isRunning, !session.isInterrupted, output.isDepthDataDeliveryEnabled,
                   let connection = output.connection(with: .video), connection.isActive else {
@@ -329,7 +329,7 @@ final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         queue.async { [self] in
             guard completion != nil, error == nil, let data = photo.fileDataRepresentation() else { return }
-            result = (data, photo.depthData.flatMap(FoodDepthVolume.estimate))
+            result = (data, photo.depthData.flatMap(FoodDepthVolume.measure))
         }
     }
 
@@ -381,11 +381,18 @@ private struct FoodDepthPreview: UIViewRepresentable {
     func updateUIView(_ uiView: Preview, context: Context) {}
 }
 
+/// Alternative geometric interpretations of the same capture. The food review
+/// decides whether the optional whole-fruit model fits the recognized food.
+struct FoodDepthMeasurement: Equatable, Sendable {
+    let moundML: Double
+    let wholeFruitML: Double?
+}
+
 /// A geometric estimate of the space above a flat support, never weight or nutrition.
 /// Only one centered, isolated mound is eligible. Bowls, multiple items, holes,
 /// steep camera angles and scenes without a visible flat margin should fall back.
 enum FoodDepthVolume {
-    static func estimate(_ depth: AVDepthData) -> Double? {
+    static func measure(_ depth: AVDepthData) -> FoodDepthMeasurement? {
         guard depth.depthDataAccuracy == .absolute, depth.depthDataQuality == .high,
               let calibration = depth.cameraCalibrationData else { return nil }
         let map = depth.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32).depthDataMap
@@ -402,13 +409,13 @@ enum FoodDepthVolume {
         let stride = CVPixelBufferGetBytesPerRow(map)
         // Subsample the original calibrated axes equally for bounded work on large depth maps.
         let step = max(1, (max(width, height) + 319) / 320)
-        return estimate(width: width / step, height: height / step, fx: fx / Double(step), fy: fy / Double(step)) { x, y in
+        return measure(width: width / step, height: height / step, fx: fx / Double(step), fy: fy / Double(step)) { x, y in
             Double(base.advanced(by: y * step * stride).assumingMemoryBound(to: Float.self)[x * step])
         }
     }
 
-    static func estimate(width w: Int, height h: Int, fx: Double, fy: Double,
-                         depth: (Int, Int) -> Double) -> Double? {
+    static func measure(width w: Int, height h: Int, fx: Double, fy: Double,
+                        depth: (Int, Int) -> Double) -> FoodDepthMeasurement? {
         guard (40...320).contains(w), (40...320).contains(h),
               (0.45...2.5).contains(fx / Double(w)), (0.45...2.5).contains(fy / Double(h)),
               (0.95...1.05).contains(fx / fy) else { return nil }
@@ -438,7 +445,7 @@ enum FoodDepthVolume {
         guard valid * 100 >= 98 * total, rim > total / 4, matrix.determinant > 0 else { return nil }
         let plane = matrix.inverse * rhs
         guard (0.24...0.70).contains(1 / plane.z), hypot(plane.x, plane.y) < plane.z * 0.28 else { return nil }
-        var volumes = [Double](repeating: 0, count: total)
+        var heights = [Double](repeating: 0, count: total)
         var count = 0, badRim = 0, behind = 0, centerHoles = 0
         var seed = 0, closest = 1.0
         for y in 0..<h {
@@ -448,6 +455,7 @@ enum FoodDepthVolume {
                 let distance = hypot(r.x, r.y)
                 guard (0.15...0.85).contains(z) else {
                     if distance < 0.2 { centerHoles += 1 }
+                    heights[y * w + x] = .nan
                     continue
                 }
                 let base = 1 / simd_dot(plane, r)
@@ -460,27 +468,98 @@ enum FoodDepthVolume {
                 guard height > 0.010 else { continue }
                 guard height < 0.16 else { return nil }
                 let index = y * w + x
-                // Integrate the frustum between the observed top and the plane, m³ to mL.
-                volumes[index] = (base * base * base - z * z * z) * 1e6 / (3 * fx * fy)
+                heights[index] = height
                 count += 1
                 if distance < closest { closest = distance; seed = index }
             }
         }
         guard centerHoles * 500 <= total, badRim * 100 <= rim * 2, behind * 100 <= total,
               count * 100 >= total * 2, count * 100 <= total * 40, closest < 0.06 else { return nil }
-        var pending = [seed], volume = volumes[seed], connected = 1
-        volumes[seed] = 0
+        var pending = [seed], volume = 0.0, connected = 0
+        var silhouette = FruitSilhouette()
+        heights[seed] = -heights[seed]
         while let index = pending.popLast() {
             let x = index % w, y = index / w
             guard !border(x - 1, y), !border(x + 1, y), !border(x, y - 1), !border(x, y + 1) else { return nil }
-            for neighbour in [index - w, index + w, index - 1, index + 1] where volumes[neighbour] > 0 {
-                volume += volumes[neighbour]
-                volumes[neighbour] = 0
+            let objectHeight = -heights[index]
+            let base = 1 / simd_dot(plane, ray(x, y))
+            let z = base - objectHeight
+            // Integrate the frustum between the observed top and the plane, m³ to mL.
+            volume += (base * base * base - z * z * z) * 1e6 / (3 * fx * fy)
+            connected += 1
+            silhouette.include(x, y, height: objectHeight)
+            for neighbour in [index - w, index + w, index - 1, index + 1] where heights[neighbour] > 0 {
+                heights[neighbour] = -heights[neighbour]
                 pending.append(neighbour)
-                connected += 1
             }
         }
         guard connected * 100 >= 97 * count, (15...1500).contains(volume) else { return nil }
-        return volume
+        var wholeFruit: Double?
+        if connected == count && hypot(plane.x, plane.y) < plane.z * 0.12 {
+            let centerX = (silhouette.left + silhouette.right) / 2
+            let centerY = (silhouette.top + silhouette.bottom) / 2
+            let base = 1 / simd_dot(plane, ray(centerX, centerY))
+            wholeFruit = silhouette.ellipsoidML(heights: heights, width: w, count: connected, fx: fx, fy: fy, base: base)
+        }
+        return FoodDepthMeasurement(moundML: volume, wholeFruitML: wholeFruit)
+    }
+
+    /// The mound model includes the air beneath the curved underside of a whole fruit.
+    /// For an isolated, apple-shaped surface use an ellipsoid, and reject incompatible
+    /// outlines, flat tops and missing depth. The actual fruit shape is still uncertain.
+    private struct FruitSilhouette {
+        var left = Int.max, right = 0, top = Int.max, bottom = 0
+        var heightBins = [Int](repeating: 0, count: 161)
+
+        mutating func include(_ x: Int, _ y: Int, height: Double) {
+            left = min(left, x)
+            right = max(right, x)
+            top = min(top, y)
+            bottom = max(bottom, y)
+            heightBins[Int((height * 1000).rounded())] += 1
+        }
+
+        func ellipsoidML(heights: [Double], width: Int, count: Int,
+                         fx: Double, fy: Double, base: Double) -> Double? {
+            let columns = Double(right - left + 1), rows = Double(bottom - top + 1)
+            guard min(columns, rows) >= 12, (0.72...1.39).contains(columns / rows) else { return nil }
+            // The 98th percentile resists a protruding stem or individual depth spikes.
+            let required = (count * 98 + 99) / 100
+            var accumulated = 0
+            let percentile = heightBins.indices.first { bin in
+                accumulated += heightBins[bin]
+                return accumulated >= required
+            }
+            guard let peakMM = percentile, (35...115).contains(peakMM) else { return nil }
+            let height = Double(peakMM) / 1000
+            let middle = base - height / 2
+            // For a centered ellipsoid, its perspective silhouette at the image plane
+            // subtends area pi*a*b / (middle² - c²), where c = height/2.
+            let area = Double(count) * (middle * middle - height * height / 4) / (fx * fy)
+            let diameter = 2 * sqrt(area / .pi)
+            guard (0.045...0.115).contains(diameter), (0.65...1.25).contains(height / diameter) else { return nil }
+            let centerX = Double(left + right) / 2, centerY = Double(top + bottom) / 2
+            var mismatch = 0, profileError = 0.0, interior = 0
+            for y in top...bottom {
+                let ny = (Double(y) - centerY) * 2 / rows
+                for x in left...right {
+                    let nx = (Double(x) - centerX) * 2 / columns
+                    let radiusSquared = nx * nx + ny * ny
+                    let observed = -heights[y * width + x]
+                    if radiusSquared < 1 && observed.isNaN { return nil }
+                    if radiusSquared < 0.75 && observed <= 0 { return nil }
+                    if (observed > 0) != (radiusSquared <= 1) { mismatch += 1 }
+                    if observed > 0 && radiusSquared <= 1 {
+                        // Relative height of the visible upper half above a tangent support.
+                        let expected = 0.5 * (1 + sqrt(1 - radiusSquared))
+                        profileError += abs(observed / height - expected)
+                        interior += 1
+                    }
+                }
+            }
+            guard interior > 0, mismatch <= count / 12,
+                  profileError / Double(interior) <= 0.085 else { return nil }
+            return 2 * area * height * 1e6 / 3
+        }
     }
 }

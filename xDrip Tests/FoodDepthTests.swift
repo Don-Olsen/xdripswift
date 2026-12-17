@@ -19,7 +19,7 @@ final class FoodDepthTests: XCTestCase {
     }
 
     private func estimate(_ depth: (Int, Int) -> Double) -> Double? {
-        FoodDepthVolume.estimate(width: 120, height: 100, fx: 100, fy: 100, depth: depth)
+        FoodDepthVolume.measure(width: 120, height: 100, fx: 100, fy: 100, depth: depth)?.moundML
     }
 
     func testSingleCenteredObjectUsesMetricDepthAndCalibration() throws {
@@ -28,10 +28,10 @@ final class FoodDepthTests: XCTestCase {
             (45..<75).contains(x) && (40..<60).contains(y) ? 0.36 : 0.40
         })
         XCTAssertEqual(value, 346.88, accuracy: 0.01)
-        let halfResolution = FoodDepthVolume.estimate(width: 60, height: 50, fx: 50, fy: 50) { x, y in
+        let halfResolution = FoodDepthVolume.measure(width: 60, height: 50, fx: 50, fy: 50) { x, y in
             (22..<37).contains(x) && (20..<30).contains(y) ? 0.36 : 0.40
         }
-        XCTAssertEqual(try XCTUnwrap(halfResolution), value, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(halfResolution?.moundML), value, accuracy: 0.01)
     }
 
     func testPlaneFitHandlesSmallTiltButRejectsSteepAngles() {
@@ -56,8 +56,64 @@ final class FoodDepthTests: XCTestCase {
             if x < 10 && y < 40 { return 0.37 }
             return (45..<75).contains(x) && (40..<60).contains(y) ? 0.36 : 0.40
         })
-        XCTAssertNil(FoodDepthVolume.estimate(width: 120, height: 100, fx: 0, fy: 100) { _, _ in 0.4 })
-        XCTAssertNil(FoodDepthVolume.estimate(width: 120, height: 100, fx: .nan, fy: 100) { _, _ in 0.4 })
+        XCTAssertNil(FoodDepthVolume.measure(width: 120, height: 100, fx: 0, fy: 100) { _, _ in 0.4 })
+        XCTAssertNil(FoodDepthVolume.measure(width: 120, height: 100, fx: .nan, fy: 100) { _, _ in 0.4 })
+    }
+
+    /// Intersect calibrated camera rays with the actual curved surface of a 3D ellipsoid.
+    /// The reference volume uses only its three known radii.
+    private func fruitDepth(_ x: Int, _ y: Int, table: Double, radii: SIMD3<Double>) -> Double {
+        let rayX = (Double(x) - 99.5) / 220, rayY = (Double(y) - 79.5) / 220
+        let inverseZSquared = 1 / (radii.z * radii.z)
+        let center = table - radii.z
+        let a = pow(rayX / radii.x, 2) + pow(rayY / radii.y, 2) + inverseZSquared
+        let b = center * inverseZSquared
+        let c = center * center * inverseZSquared - 1
+        let discriminant = b * b - a * c
+        return discriminant < 0 ? table : (b - sqrt(discriminant)) / a
+    }
+
+    private func measurement(_ depth: (Int, Int) -> Double) -> FoodDepthMeasurement? {
+        FoodDepthVolume.measure(width: 200, height: 160, fx: 220, fy: 220, depth: depth)
+    }
+
+    func testWholeFruitUsesCurvedUndersideAtDifferentDistancesAndShapes() throws {
+        for radii in [SIMD3(0.034, 0.034, 0.034), SIMD3(0.038, 0.034, 0.027)] {
+            let actualML = 4 * Double.pi * radii.x * radii.y * radii.z * 1e6 / 3
+            for distance in [0.30, 0.40, 0.50] {
+                let scan = try XCTUnwrap(measurement { x, y in
+                    self.fruitDepth(x, y, table: distance, radii: radii)
+                })
+                XCTAssertEqual(try XCTUnwrap(scan.wholeFruitML), actualML, accuracy: actualML * 0.05)
+                XCTAssertGreaterThan(scan.moundML, actualML * 1.20)
+            }
+        }
+    }
+
+    func testWholeFruitDeclinesFlatAndIncompleteSurfacesEvenWhenMoundIsUsable() throws {
+        let sphere = SIMD3(0.034, 0.034, 0.034)
+        let flatTop = try XCTUnwrap(measurement { x, y in
+            hypot(Double(x) - 99.5, Double(y) - 79.5) >= 20 ? 0.4 : 0.34
+        })
+        XCTAssertNil(flatTop.wholeFruitML)
+        let thinSlice = try XCTUnwrap(measurement { x, y in
+            self.fruitDepth(x, y, table: 0.4, radii: SIMD3(0.035, 0.035, 0.009))
+        })
+        XCTAssertNil(thinSlice.wholeFruitML)
+        let missingPixel = try XCTUnwrap(measurement { x, y in
+            x == 100 && y == 80 ? .nan : self.fruitDepth(x, y, table: 0.4, radii: sphere)
+        })
+        XCTAssertNil(missingPixel.wholeFruitML)
+        let hollowCenter = try XCTUnwrap(measurement { x, y in
+            hypot(Double(x) - 99.5, Double(y) - 79.5) <= 2 ? 0.4 : self.fruitDepth(x, y, table: 0.4, radii: sphere)
+        })
+        XCTAssertNil(hollowCenter.wholeFruitML)
+        let tiltedSupport = try XCTUnwrap(measurement { x, y in
+            let rayX = (Double(x) - 99.5) / 220
+            let base = 0.40 / (1 + 0.2 * rayX)
+            return self.fruitDepth(x, y, table: 0.40, radii: sphere) + (base - 0.40)
+        })
+        XCTAssertNil(tiltedSupport.wholeFruitML)
     }
 
     func testOffCenterClippedAndSeparateObjectsAreNotCountedAsOnePortion() {

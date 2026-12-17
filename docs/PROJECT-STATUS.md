@@ -1,3 +1,27 @@
+## Mindre arbejde pr. måling og ingredienser efter 7.1.1 (4397)
+
+Ved en række rettelser i Apple Sundhed slås den aktuelle måling op via
+dens Core Data-id, når det stadig passer til målingen i køen. Ved genstart
+eller udskiftning af rækken bruges det oprindelige opslag. Værdierne
+aflæses på ny. Under en række historiske rettelser tjekkes eksportkøen
+igen ved afslutning og ved mulig konflikt om et nyere tidspunkt. Nye
+målinger og genforsøg kommer fortsat direkte til.
+
+Hovedgraf og minigraf henter overlappende tidsrum samlet ved opdatering.
+Widget og liveaktivitet genbruger grafopslagets nyeste rækker til at
+beregne ændringen. Ved tvivl om rækkefølgen bevares det separate opslag.
+Sensorinterval, varsler, beregningsregler, låseskærmens opdateringsrytme
+og indstillinger for eksport til Apple Sundhed er uændrede.
+
+Madfoto kan suppleres med flere ingredienser og gemmes som en ret i
+Min mad uden logning. Se [Min mad](MIN-MAD.md) om redigering fra
+beregneren, kilden til vægten og valgfrit LiDAR-skøn for ét helt æble.
+
+Fysisk opfølgning mangler for strømforbrug med og uden liveaktivitet
+i sammenlignelige perioder uden opladning, eksport efter oplåsning,
+visning på låseskærmen og registrering fra kameraet. Færre opslag
+dokumenterer ingen bestemt batteribesparelse.
+
 <!-- testflight-7.1.1-4397:start -->
 ### TestFlight 7.1.1 (4397)
 

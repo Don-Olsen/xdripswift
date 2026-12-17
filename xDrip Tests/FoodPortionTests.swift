@@ -7,6 +7,31 @@ import SwiftUI
         basis: .init(carbs: 8.5, amount: 100, unit: .ml),
         evidence: "Pr. 100 ml · Pr. portion\nKulhydrat 8,5 g · 21,25 g", packageAmount: 500)
 
+    func testShownPortionSourceAndPrecisionFollowTheSelectedAmount() throws {
+        var draft = FoodReview(label: .init(), meals: [], items: [.init(name: "Æble, råt", estimatedGrams: 150)])
+        XCTAssertEqual(draft.lines[0].portionSource, .photo)
+        let carried = try XCTUnwrap(draft.reviewedMeal()?.grams)
+        XCTAssertEqual(carried, 16.95)
+        XCTAssertEqual(FoodReviewView.estimatedCarbsText(carried), "Ca. 17 g")
+        XCTAssertEqual(FoodReviewView.estimatedCarbsText(0.23), "Under 1 g")
+        draft.lines[0].quantity = "134"
+        XCTAssertNil(draft.lines[0].portionSource)
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 15.14)
+        draft.lines[0].quantity = "150"
+        XCTAssertNil(draft.lines[0].portionSource)
+        draft.lines[0].chooseFraction(0.5)
+        XCTAssertEqual(draft.lines[0].quantity, "75")
+        XCTAssertEqual(draft.lines[0].portionSource, .photo)
+
+        let rye = try XCTUnwrap(FoodReference.lookup("Rugbrød med frø og kerner"))
+        var bread = FoodLine(reference: rye, estimatedGrams: 120, count: 1)
+        bread.chooseComparedWeight()
+        XCTAssertEqual(bread.quantity, "50")
+        XCTAssertEqual(bread.portionSource, .standard)
+        bread.chooseFraction(1)
+        XCTAssertEqual(bread.portionSource, .photo)
+    }
+
     func testOnlyLoggedPhotoClarificationRanksAnAvailableCandidateNextTime() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -36,6 +61,167 @@ import SwiftUI
         XCTAssertEqual(FoodReview.rankedChoices(choices, label: "Appelsin", dishes: saved + [contradictory]), choices)
         let again = FoodReview(label: .init(), meals: saved, items: [ambiguous])
         XCTAssertNil(again.reviewedMeal())
+    }
+
+    private func skyrDraft() -> FoodReview {
+        let label = FoodLabelRead(barcode: bottle.barcode, basis: .init(carbs: 4, amount: 100, unit: .g),
+                                  evidence: "Pr. 100 g · Kulhydrat 4,0 g", packageAmount: 1000)
+        var product = FoodReview(label: label, meals: [])
+        product.title = "Skyr med vanilje"
+        product.lines[0].quantity = "200"
+        return product
+    }
+
+    func testLabelBecomesAnIngredientWithoutTakingOverTheProductBarcode() throws {
+        let id = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer { defaults.removePersistentDomain(forName: id) }
+        let store = PenFavoriteMealStore(defaults: defaults)
+        let skyr = try XCTUnwrap(skyrDraft().reviewedMeal())
+        try store.save(skyr)
+        var draft = FoodReview(label: .init(barcode: bottle.barcode), meals: [skyr])
+        let berries = FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("blåbær")))
+        draft.needsConfirmationOfCode = true
+        draft.addIngredient(berries)
+        XCTAssertEqual(draft.lines.count, 1)
+        draft.needsConfirmationOfCode = false
+        draft.unresolved = true
+        draft.addIngredient(berries)
+        XCTAssertTrue(draft.isPackage)
+        draft.unresolved = false
+        draft.addIngredient(berries)
+        XCTAssertNil(draft.original)
+        XCTAssertFalse(draft.isPackage)
+        XCTAssertEqual(draft.lines.first?.name, skyr.name)
+        XCTAssertEqual(draft.lines.first?.quantity, "200")
+        XCTAssertEqual(draft.lines.last?.quantity, "")
+        XCTAssertNil(draft.reviewedMeal())
+        XCTAssertThrowsError(try draft.saveDish(in: store))
+        draft.lines[1].quantity = "21"
+        draft.title = "Skyr med blåbær"
+        try draft.saveDish(in: store)
+        XCTAssertThrowsError(try draft.saveDish(in: store))
+        let library = try store.meals()
+        XCTAssertEqual(library.count, 2)
+        XCTAssertEqual(FoodPortion.product(bottle.barcode, in: library), skyr)
+        let dish = try XCTUnwrap(library.last)
+        XCTAssertEqual(dish, draft.original)
+        XCTAssertEqual(dish.name, draft.title)
+        XCTAssertNil(dish.food?.barcode)
+        XCTAssertNil(dish.food?.packageAmount)
+        XCTAssertEqual(dish.food?.parts.map(\.quantity), [200, 21])
+        XCTAssertEqual(dish.food?.parts.map(\.basis.carbs), [4, 10.5])
+        XCTAssertEqual(dish.ingredientSummary, "200 g Skyr med vanilje · 21 g Blåbær, rå")
+        var differentDefault = dish
+        differentDefault.grams = 20
+        XCTAssertNil(differentDefault.ingredientSummary)
+        XCTAssertEqual(dish.grams, 10.205, accuracy: 0.0051)
+        XCTAssertEqual(draft.reviewedMeal()?.id, dish.id)
+    }
+
+    func testReopenIngredientsFromCalculatorPreservesDraftAndSavesOneDish() async throws {
+        let id = UUID().uuidString
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: id)
+        }
+        let store = PenFavoriteMealStore(defaults: defaults)
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let metadata = MealPlanMetadataStore(directory: folder)
+        let model = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: PenDoseLogJournal(directory: folder),
+            metadataStore: metadata, profileProvider: { .prefilledUnconfirmed }, sourceReadyOverride: { true },
+            mealShortcutDefaults: defaults)
+        defer { model.stop() }
+        XCTAssertNil(model.ingredientReview())
+        var product = try XCTUnwrap(skyrDraft().reviewedMeal())
+        product.draftThumbnail = Data([1, 2])
+        XCTAssertTrue(model.useScannedFood(product, original: nil))
+        model.insulinToLogText = "1,5"
+        model.mealKind = .slow
+        var draft = try XCTUnwrap(model.ingredientReview())
+        XCTAssertNil(draft.original)
+        draft.addIngredient(FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("Blåbær, rå"))))
+        draft.lines[1].quantity = "21"
+        draft.title = "Skyr med blåbær"
+        try draft.saveDish(in: store)
+        XCTAssertTrue(try metadata.allMetadata().isEmpty)
+        XCTAssertEqual(model.selectedFavorite, product)
+        XCTAssertEqual(model.carbohydratesText, "8")
+        let dish = try XCTUnwrap(draft.reviewedMeal(forCalculator: true))
+        XCTAssertTrue(model.updateIngredients(dish, original: draft.original))
+        XCTAssertNotNil(model.selectedFavorite?.draftIngredients)
+        XCTAssertEqual(model.selectedFavorite?.draftThumbnail, product.draftThumbnail)
+        XCTAssertEqual(model.insulinToLogText, "1,5")
+        XCTAssertEqual(model.mealKind, .slow)
+        XCTAssertEqual(model.carbohydratesText, dish.gramsInput)
+        model.insulinToLogText = "0"
+        XCTAssertFalse(model.requestLog())
+        XCTAssertNotNil(model.confirmationDraft)
+        XCTAssertNil(model.ingredientReview())
+        XCTAssertFalse(model.updateIngredients(product, original: nil))
+        let logged = await model.confirmLog()
+        XCTAssertTrue(logged)
+        let library = try store.meals()
+        XCTAssertEqual(library.map(\.id), [dish.id])
+        XCTAssertNil(library.first?.draftThumbnail)
+        XCTAssertNil(library.first?.draftIngredients)
+        XCTAssertTrue(model.useFavoriteMeal(try XCTUnwrap(library.first)))
+        var reopened = try XCTUnwrap(model.ingredientReview())
+        XCTAssertEqual(reopened.lines.map(\.quantity), ["200", "21"])
+        reopened.lines[1].quantity = "40"
+        XCTAssertEqual(reopened.reviewedMeal()?.grams, 12.2)
+        XCTAssertEqual(try store.meals(), library)
+    }
+
+    func testPhotoSkyrCanBeChosenAndExtendedWithBerries() throws {
+        let options = FoodReference.ingredientChoices("yoghurt")
+        let skyr = try XCTUnwrap(options.first { $0.foodID == 1693 })
+        XCTAssertTrue(options.contains { $0.foodID == 12 })
+        var draft = FoodReview(label: .init(), meals: [], items: [.init(name: "yoghurt")])
+        draft.choosePhotoAlternative(skyr, meals: [])
+        draft.lines[0].quantity = "200"
+        let single = try XCTUnwrap(draft.reviewedMeal(forCalculator: true))
+        var edit = try XCTUnwrap(FoodReview(editing: single, original: nil))
+        edit.addIngredient(FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("blåbær"))))
+        edit.lines[1].quantity = "21"
+        let mixed = try XCTUnwrap(edit.reviewedMeal())
+        XCTAssertTrue(mixed.name.contains("Blåbær"))
+        XCTAssertEqual(mixed.grams, 10.205, accuracy: 0.0051)
+        XCTAssertEqual(mixed.food?.photoCorrections?["yoghurt"], 1693)
+    }
+
+    func testReopenWithoutBarcodeAndChangeToppingStillNeedsWeight() throws {
+        var product = skyrDraft()
+        product.label.barcode = nil
+        let meal = try XCTUnwrap(product.reviewedMeal(forCalculator: true))
+        var draft = try XCTUnwrap(FoodReview(editing: meal, original: nil))
+        XCTAssertEqual(draft.lines.first?.name, product.title)
+        let berries = FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("blåbær")))
+        draft.addIngredient(berries)
+        draft.replaceFood(lineID: berries.id, with: try XCTUnwrap(FoodReference.lookup("Æble, råt")))
+        XCTAssertNil(draft.reviewedMeal())
+        XCTAssertTrue(draft.lines[1].quantity.isEmpty)
+        draft.lines[1].quantity = "21"
+        XCTAssertTrue(try XCTUnwrap(draft.reviewedMeal()).name.contains("Æble"))
+        XCTAssertEqual(draft.lines[0].quantity, "200")
+        XCTAssertNil(draft.portion?.packageAmount)
+    }
+
+    func testIngredientEditorRetainsPhotoEstimateOnlyInTheLiveDraft() throws {
+        var item = FoodPlateItem(name: "Æble, råt", estimatedGrams: 135)
+        item.thumbnail = Data([1, 2, 3])
+        let draft = FoodReview(label: .init(), meals: [], items: [item])
+        XCTAssertNotNil(draft.lines.first?.thumbnail)
+        let meal = try XCTUnwrap(draft.reviewedMeal(forCalculator: true))
+        var edit = try XCTUnwrap(FoodReview(editing: meal, original: nil))
+        XCTAssertEqual(edit.lines.first?.portionSource, .photo)
+        XCTAssertNil(edit.lines.first?.thumbnail)
+        edit.lines[0].quantity = "140"
+        XCTAssertNil(edit.lines.first?.portionSource)
+        let saved = try JSONDecoder().decode(PenFavoriteMeal.self, from: JSONEncoder().encode(meal))
+        XCTAssertNil(saved.draftIngredients)
     }
 
     func testKnownBarcodeRestoresPortionWithoutConfusingSimilarProducts() throws {
@@ -642,6 +828,12 @@ import SwiftUI
                            select: { _, _ in XCTFail("Opening the photo review must not select a meal") })
         }
         try await capture(reviewScreen(draft), size: CGSize(width: 375, height: 812), name: "ToMadvarer")
+        var breakfast = skyrDraft()
+        try await capture(reviewScreen(breakfast), size: CGSize(width: 375, height: 812), name: "SkyrEtiket")
+        breakfast.addIngredient(FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("blåbær"))))
+        breakfast.lines[1].quantity = "21"
+        breakfast.title = "Skyr med blåbær"
+        try await capture(reviewScreen(breakfast), size: CGSize(width: 375, height: 812), name: "SkyrMedBlaabaer")
         let picker = FoodSearchSheet(line: unknown, suggestions: unknown.visualChoices, addManually: nil,
                                      select: { _ in XCTFail("Opening food search must not select a result") })
         try await capture(picker, size: CGSize(width: 375, height: 812), name: "RetMadvare")
@@ -691,7 +883,17 @@ import SwiftUI
         let generic = FoodReview(label: .init(), meals: [], items: [.init(name: "Rugbrød", estimatedGrams: 65)])
         let orange = FoodReview(label: .init(), meals: [], items: [.init(name: "Orange", estimatedGrams: 150)])
         let citrus = FoodReview(label: .init(), meals: [], items: [.init(name: "citrusfrugt", estimatedGrams: 195)])
+        let apple = FoodReview(label: .init(), meals: [], items: [.init(name: "Æble, råt", estimatedGrams: 150)])
+        let depthApple = FoodReview(label: .init(), meals: [], items: [
+            .init(name: "Æble, råt", count: 1, isolatedOnFlatSurface: true, estimatedGrams: 150)
+        ], volumeML: 200, wholeFruitML: 160)
+        var weighedApple = apple
+        weighedApple.lines[0].quantity = "134"
         for (name, draft, size, text) in [("Etiket", drink, CGSize(width: 390, height: 844), DynamicTypeSize.large),
+                                          ("AebleFotoskoen", apple, CGSize(width: 390, height: 844), .large),
+                                          ("AebleLiDAR", depthApple, CGSize(width: 390, height: 844), .large),
+                                          ("AebleLiDARStor", depthApple, CGSize(width: 320, height: 690), .accessibility2),
+                                          ("AebleTilpassetStor", weighedApple, CGSize(width: 320, height: 690), .accessibility2),
                                           ("Appelsin", orange, CGSize(width: 390, height: 844), .large),
                                           ("Citrus", citrus, CGSize(width: 390, height: 844), .large),
                                           ("BrodValg", ambiguous, CGSize(width: 375, height: 812), .large),

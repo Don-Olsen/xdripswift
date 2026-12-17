@@ -67,6 +67,13 @@ public final class CoreDataManager {
         return NSPersistentStoreCoordinator(managedObjectModel: self.managedObjectModel)
     }()
     
+    /// A transient object ID can outlive its original store. Compare identity without
+    /// accessing the writer context outside its private queue.
+    func ownsStore(of objectID: NSManagedObjectID) -> Bool {
+        guard let store = objectID.persistentStore else { return false }
+        return persistentStoreCoordinator.persistentStores.contains { $0 === store }
+    }
+
     private func addPersistentStore(to persistentStoreCoordinator: NSPersistentStoreCoordinator) {
         // Helpers
         let fileManager = FileManager.default

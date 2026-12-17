@@ -751,6 +751,66 @@ final class GlucoseChartYAxisRetentionTests: XCTestCase {
         }
     }
 
+    func testLiveChartRefreshUsesOneRangeAndLeavesTimerAndHistoricalLoadsIndependent() {
+        let cachedThrough = Date(timeIntervalSince1970: 1_700_000_000)
+        let cachedFrom = cachedThrough.addingTimeInterval(-12 * 3600)
+        let requested = cachedThrough.addingTimeInterval(61)
+        let visibleEnd = cachedThrough.addingTimeInterval(60)
+        let live = GlucoseChartStateManager.trailingLoads(cachedThrough: cachedThrough, requestedThrough: requested,
+                                                         refreshThrough: visibleEnd, cachedFrom: cachedFrom)
+        XCTAssertNil(live.append)
+        XCTAssertEqual(live.refresh, visibleEnd.addingTimeInterval(-6 * 3600)...requested)
+
+        let timer = GlucoseChartStateManager.trailingLoads(cachedThrough: cachedThrough, requestedThrough: requested,
+                                                          refreshThrough: nil, cachedFrom: cachedFrom)
+        XCTAssertEqual(timer.append, cachedThrough...requested)
+        XCTAssertNil(timer.refresh)
+
+        let historicalEnd = cachedThrough.addingTimeInterval(-7 * 3600)
+        let historical = GlucoseChartStateManager.trailingLoads(cachedThrough: cachedThrough, requestedThrough: requested,
+                                                               refreshThrough: historicalEnd, cachedFrom: cachedFrom)
+        XCTAssertEqual(historical.append, cachedThrough...requested)
+        XCTAssertEqual(historical.refresh, cachedFrom...historicalEnd)
+    }
+
+    @MainActor
+    func testCombinedChartRefreshReplacesEditsAndLoadsTheNewBufferInBothModes() async {
+        for mode in [GlucoseChartStateManager.LoadMode.fullChart, .miniChart] {
+            let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+            let end = Date(timeIntervalSince1970: 1_700_000_000)
+            let edge = end.addingTimeInterval(6 * 3600)
+            _ = addChartReading(core, at: end.addingTimeInterval(-120), raw: 100,
+                                processed: 110, sensor: nil, suppressed: false)
+            let edited = addChartReading(core, at: edge.addingTimeInterval(-90), raw: 120,
+                                         processed: 130, sensor: nil, suppressed: false)
+            let removed = addChartReading(core, at: edge.addingTimeInterval(-45), raw: 140,
+                                          processed: 150, sensor: nil, suppressed: false)
+            XCTAssertTrue(core.saveChangesSynchronously())
+            let chart = GlucoseChartStateManager(coreDataManager: core,
+                nightscoutSyncManager: NightscoutSyncManager(coreDataManager: core, messageHandler: nil),
+                loadMode: mode)
+            let initial = await loadChart(chart, start: end.addingTimeInterval(-3600), end: end)
+            XCTAssertEqual(initial.dataEndDate, edge)
+            XCTAssertEqual(initial.bgReadingValues, [110, 130, 150])
+
+            edited.smoothedValue = NSNumber(value: 135)
+            core.mainManagedObjectContext.delete(removed)
+            _ = addChartReading(core, at: edge.addingTimeInterval(15), raw: 160,
+                                processed: 170, sensor: nil, suppressed: false)
+            _ = addChartReading(core, at: edge.addingTimeInterval(60), raw: 180,
+                                processed: 190, sensor: nil, suppressed: true)
+            XCTAssertTrue(core.saveChangesSynchronously())
+
+            let advancedEnd = edge.addingTimeInterval(30)
+            let advancedStart = advancedEnd.addingTimeInterval(-3600)
+            let updated = await loadChart(chart, start: advancedStart, end: advancedEnd, refresh: true)
+            XCTAssertEqual(updated.dataEndDate, advancedEnd.addingTimeInterval(6 * 3600))
+            XCTAssertEqual(updated.bgReadingValues, [110, 135, 170])
+            let originals = await loadChart(chart, start: advancedStart, end: advancedEnd, originalsOnly: true)
+            XCTAssertEqual(originals.additionalBgReadingDataSets.first?.bgReadingValues, [100, 120, 160, 180])
+        }
+    }
+
     /// Empty buffered tail loads must retain both series while the viewport still advances.
     @MainActor
     func testEmptyTailUpdatesRetainCachesAndStillAcceptNewReadings() async {

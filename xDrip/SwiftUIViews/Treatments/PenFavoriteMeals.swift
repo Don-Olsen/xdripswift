@@ -10,11 +10,24 @@ struct PenFavoriteMeal: Identifiable, Codable, Hashable {
     var splitPreference: Bool? = nil
     // Transient hand-off from Madfoto to the pending calculator draft only.
     var draftThumbnail: Data? = nil
+    // Keep portion sources and corrections while editing. Never persist draft state.
+    var draftIngredients: [FoodLine]? = nil
     private enum CodingKeys: String, CodingKey {
         case id, name, grams, kind, food, splitPreference
     }
 
     var prefersMealSplit: Bool { kind == .slow && (splitPreference ?? true) }
+
+    /// A later logged portion can differ from the favorite's default total.
+    /// Only show the breakdown next to the total it actually describes.
+    var ingredientSummary: String? {
+        guard let food, food.parts.count > 1, food.calculatedGrams == grams,
+              food.parts.allSatisfy({ !$0.name.isEmpty }) else { return nil }
+        return food.parts.map { part in
+            let unit = part.basis.unit == .portion ? (part.quantity == 1 ? " portion" : " portioner") : " " + part.basis.unit.rawValue
+            return PenDoseDisplayFormatter.profileInput(part.quantity) + unit + " " + part.name
+        }.joined(separator: " · ")
+    }
 
     var gramsInput: String {
         let formatted = PenDoseDisplayFormatter.profileInput(grams)
@@ -164,7 +177,10 @@ struct PenFavoriteMealPicker: View {
             }
         }
         .fullScreenCover(isPresented: $scanning, onDismiss: {
-            if closeAfterScan { dismiss() }
+            if closeAfterScan { dismiss(); return }
+            // A dish can be saved without sending it to the calculator.
+            do { meals = try store.meals() }
+            catch { showsError = true }
         }) {
             FoodScanView(meals: meals, cancel: { scanning = false }) { meal, original in
                 if selectFood(meal, original) {
@@ -192,6 +208,9 @@ struct PenFavoriteMealPicker: View {
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(meal.name).font(.headline)
+                    if let summary = meal.ingredientSummary {
+                        Text(verbatim: summary).font(.subheadline).lineLimit(2)
+                    }
                     Text("\(meal.gramsInput) g kulhydrat · \(meal.kind.favoriteLabel) optagelse")
                         .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
                     if let date = recentlyEaten[meal.id] {

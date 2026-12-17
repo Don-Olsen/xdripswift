@@ -182,6 +182,39 @@ struct HealthKitExportReading: Codable, Equatable {
     }
 }
 
+/// Keep only row identities from the most recent correction batch. Re-read the current
+/// value on the main context for every attempt, including retries. The durable queue
+/// deliberately contains no Core Data references.
+struct HealthKitReplacementLookup {
+    private var rowIDs: [String: NSManagedObjectID] = [:]
+
+    mutating func beginBatch() {
+        rowIDs.removeAll(keepingCapacity: true)
+    }
+
+    mutating func remember(id: String, objectID: NSManagedObjectID) {
+        guard !objectID.isTemporaryID else { return }
+        rowIDs[id] = objectID
+    }
+
+    func current(id: String, in core: CoreDataManager) throws -> BgReading? {
+        let context = core.mainManagedObjectContext
+        let request = BgReading.fetchRequest()
+        request.fetchLimit = 1
+        let eligible = NSPredicate(format: "id == %@ AND calculatedValue > 0 AND isSuppressedByFiveMinuteCadence == NO", id)
+        // The text ID is not indexed. Restrict the normal lookup to the known primary
+        // key. A restart, stale key or replacement row must still resolve by text ID.
+        if let objectID = rowIDs[id], core.ownsStore(of: objectID) {
+            request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+                NSPredicate(format: "SELF == %@", objectID), eligible
+            ])
+            if let row = try context.fetch(request).first { return row }
+        }
+        request.predicate = eligible
+        return try context.fetch(request).first
+    }
+}
+
 /// Pending historical/recalculated values survive restart. Their sync revision is assigned
 /// once, so retries update one HealthKit object rather than creating another object.
 struct HealthKitReplacementQueue: Codable, Equatable {
@@ -308,6 +341,13 @@ struct HealthKitUploadState: Equatable {
         return .retry(retryDate)
     }
 
+    /// Arrival of a live measurement and its retry timer always run their own export.
+    /// Completed corrections at/before the cursor cannot unblock a newer measurement.
+    /// Recheck once at the end of the batch and whenever a timestamp collision clears.
+    func needsLiveCheck(afterCorrectionAt timeStamp: Date) -> Bool {
+        replacementTimeStampsInFlight.isEmpty || timeStamp > latestStoredTimeStamp
+    }
+
     mutating func beginReplacement(timeStamp: Date) -> Bool {
         guard inFlightTimeStamp != timeStamp,
               !replacementTimeStampsInFlight.contains(timeStamp)
@@ -430,6 +470,7 @@ public class HealthKitManager: NSObject {
     private var replacementRetryWorkItem: DispatchWorkItem?
     private var replacementInFlight = false
     private var replacementQueue = HealthKitReplacementQueue()
+    private var replacementLookup = HealthKitReplacementLookup()
     private var lastPersistedReplacementQueue: HealthKitReplacementQueue?
     private let replacementQueueKey = "healthKitPendingReplacements.v1"
     private let glucosePageSize = 256
@@ -726,7 +767,9 @@ public class HealthKitManager: NSObject {
             return
         }
         
+        replacementLookup.beginBatch()
         for bgReading in bgReadings where bgReading.isValidForDownstream {
+            replacementLookup.remember(id: bgReading.id, objectID: bgReading.objectID)
             replacementQueue.enqueue(id: bgReading.id, timeStamp: bgReading.timeStamp, value: bgReading.finalValue, now: Date())
         }
         persistHealthKitReplacements()
@@ -751,11 +794,8 @@ public class HealthKitManager: NSObject {
         while let pending = replacementQueue.entries.first {
             // Upstream refreshes pending corrections from Core Data after restart. Keep our
             // durable revisions, but do not replay deleted, suppressed or superseded values.
-            let request = BgReading.fetchRequest()
-            request.predicate = NSPredicate(format: "id == %@ AND calculatedValue > 0 AND isSuppressedByFiveMinuteCadence == NO", pending.id)
-            request.fetchLimit = 1
             do {
-                guard let current = try coreDataManager.mainManagedObjectContext.fetch(request).first,
+                guard let current = try replacementLookup.current(id: pending.id, in: coreDataManager),
                       current.isValidForDownstream else {
                     replacementQueue.remove(ids: [pending.id])
                     persistHealthKitReplacements()
@@ -789,7 +829,9 @@ public class HealthKitManager: NSObject {
                 HealthKitExportStatusStore.shared.setPending(kind: .glucose, writes: max(0, pending - 1))
             }
             drainHealthKitReplacements()
-            storeBgReadings()
+            if uploadState.needsLiveCheck(afterCorrectionAt: reading.timeStamp) {
+                storeBgReadings()
+            }
         } else {
             replacementRetryWorkItem?.cancel()
             let retry = DispatchWorkItem { [weak self] in

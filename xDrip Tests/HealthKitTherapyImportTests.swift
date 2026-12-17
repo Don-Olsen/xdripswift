@@ -190,6 +190,76 @@ final class HealthKitTherapyImportTests: XCTestCase {
         return row
     }
 
+    @MainActor
+    func testReplacementLookupRechecksEditsSuppressionDeletionAndStaleKeys() throws {
+        let core = try exportSQLiteStack()
+        let context = core.mainManagedObjectContext
+        let now = Date()
+        let sensor = Sensor(startDate: now, nsManagedObjectContext: context)
+        let first = exportRow("first", at: now, sensor: sensor, context: context)
+        let second = exportRow("second", at: now.addingTimeInterval(60), sensor: sensor, context: context)
+        try context.obtainPermanentIDs(for: [sensor, first, second])
+        XCTAssertFalse(first.objectID.isTemporaryID)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertTrue(core.ownsStore(of: first.objectID))
+        var lookup = HealthKitReplacementLookup()
+        lookup.remember(id: first.id, objectID: first.objectID)
+        XCTAssertEqual(try lookup.current(id: "first", in: core)?.objectID, first.objectID)
+        first.smoothedValue = 117
+        XCTAssertEqual(try lookup.current(id: "first", in: core)?.finalValue, 117)
+        first.isSuppressedByFiveMinuteCadence = true
+        XCTAssertNil(try lookup.current(id: "first", in: core))
+        first.isSuppressedByFiveMinuteCadence = false
+        first.calculatedValue = 0
+        XCTAssertNil(try lookup.current(id: "first", in: core))
+        first.calculatedValue = 100
+        lookup.remember(id: "second", objectID: first.objectID)
+        XCTAssertEqual(try lookup.current(id: "second", in: core)?.objectID, second.objectID)
+        context.delete(first)
+        XCTAssertNil(try lookup.current(id: "first", in: core))
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let replacement = exportRow("first", at: now, sensor: sensor, context: context)
+        XCTAssertEqual(try lookup.current(id: "first", in: core)?.objectID, replacement.objectID)
+        lookup.beginBatch()
+        XCTAssertEqual(try lookup.current(id: "second", in: core)?.objectID, second.objectID)
+        let other = try exportSQLiteStack()
+        XCTAssertFalse(other.ownsStore(of: second.objectID))
+        lookup.remember(id: "second", objectID: second.objectID)
+        XCTAssertNil(try lookup.current(id: "second", in: other))
+    }
+
+    func testHistoricalCorrectionsCoalesceLiveChecksButNeverBlockNewReadings() {
+        let now = Date()
+        var state = HealthKitUploadState(latestStoredTimeStamp: now)
+        let history = (1...12).reversed().map { now.addingTimeInterval(-60 * Double($0)) }
+        var checks = 0
+        XCTAssertTrue(state.beginReplacement(timeStamp: history[0]))
+        for (index, date) in history.enumerated() {
+            state.finishReplacement(timeStamp: date)
+            if index + 1 < history.count {
+                XCTAssertTrue(state.beginReplacement(timeStamp: history[index + 1]))
+            }
+            if state.needsLiveCheck(afterCorrectionAt: date) { checks += 1 }
+            if index == 4 {
+                let next = now.addingTimeInterval(60)
+                XCTAssertTrue(state.begin(timeStamp: next))
+                XCTAssertEqual(state.finish(timeStamp: next, succeeded: true), .stored(next))
+            }
+        }
+        XCTAssertEqual(checks, 1)
+        let collision = now.addingTimeInterval(120)
+        XCTAssertTrue(state.beginReplacement(timeStamp: collision))
+        XCTAssertFalse(state.begin(timeStamp: collision))
+        state.finishReplacement(timeStamp: collision)
+        XCTAssertTrue(state.beginReplacement(timeStamp: now.addingTimeInterval(180)))
+        XCTAssertTrue(state.needsLiveCheck(afterCorrectionAt: collision))
+        XCTAssertTrue(state.begin(timeStamp: collision))
+        XCTAssertEqual(state.finish(timeStamp: collision, succeeded: false, now: now),
+                       .retry(now.addingTimeInterval(30)))
+        XCTAssertFalse(state.begin(timeStamp: collision, now: now))
+        XCTAssertTrue(state.begin(timeStamp: collision, now: now.addingTimeInterval(30)))
+    }
+
     /// The production selection before this optimization, with its original 256-row pages.
     private func referenceExport(_ accessor: BgReadingsAccessor, after checkpoint: Date,
                                  frequent: Bool) -> HealthKitExportReading? {

@@ -145,6 +145,10 @@ struct FoodReference: Hashable, Sendable {
         }
         if ["ris", "hvide ris"].contains(first) { return ["Kogte ris"].compactMap(lookup) }
         if ["pasta", "spaghetti"].contains(first) { return ["Kogt pasta"].compactMap(lookup) }
+        if ["yoghurt", "yogurt", "skyr"].contains(first) {
+            let common = ["Skyr, 0.2 % fedt", "Yoghurt naturel, sødmælk"].compactMap(lookup)
+            return common + FoodReferenceCatalog.choices("yoghurt").filter { !common.contains($0) }
+        }
         if ["kartoffel", "kartofler"].contains(first) { return ["Kogte kartofler"].compactMap(lookup) }
         guard lookup(first) == nil else { return [] }
         return FoodReferenceCatalog.choices(searchTerm(first))
@@ -213,7 +217,7 @@ struct FoodReference: Hashable, Sendable {
         add(38, "Rød peberfrugt, rå", 5.2, ["rød peberfrugt", "røde peberfrugter"])
         add(1721, "Gul peberfrugt, rå", 3.8, ["gul peberfrugt", "gule peberfrugter"])
         add(1, "Jordbær, rå", 6.1, ["jordbær", "friske jordbær"])
-        add(2, "Æble, råt", 11.3, ["æble", "æbler", "æblebåde", "skiver af æble", "råt æble"])
+        add(2, "Æble, råt", 11.3, ["æble", "et æble", "helt æble", "æbler", "æblebåde", "skiver af æble", "råt æble"])
         add(3, "Banan, rå", 19.7, ["banan", "bananer", "bananskiver", "rå banan"])
         add(9, "Pære, rå", 10.6, ["pære", "pærer", "pærebåde", "rå pære"])
         add(36, "Vandmelon, rå", 6.5, ["vandmelon", "vandmelonstykker", "vandmelonskiver"])

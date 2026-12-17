@@ -174,12 +174,7 @@ final class GlucoseChartStateManager: ObservableObject, @unchecked Sendable {
                 self.resetCache()
             }
 
-            let hadCachedData = self.cacheStartDate != nil
-            self.loadMissingData(startDate: startDateToUse, endDate: endDate)
-
-            if shouldRefreshCachedData && hadCachedData {
-                self.reloadRecentData(endDate: endDate)
-            }
+            self.loadMissingData(startDate: startDateToUse, endDate: endDate, refreshCachedData: shouldRefreshCachedData)
 
             self.trimCache(visibleStartDate: startDateToUse, visibleEndDate: endDate)
 
@@ -236,13 +231,14 @@ final class GlucoseChartStateManager: ObservableObject, @unchecked Sendable {
     /// current cache, we append or prepend just the missing date range. Only a fully disjoint jump
     /// resets the cache. The extra basal lookback is needed because a temp basal that began before
     /// the visible window can still determine the first rendered basal segment.
-    private func loadMissingData(startDate: Date, endDate: Date) {
+    private func loadMissingData(startDate: Date, endDate: Date, refreshCachedData: Bool) {
         guard startDate < endDate else { return }
 
         let visibleWidth = endDate.timeIntervalSince(startDate)
         let cacheBuffer = min(max(visibleWidth * 0.5, Self.minimumScrollCacheBufferTimeInterval), Self.maximumScrollCacheBufferTimeInterval)
         let cacheStartDateToUse = startDate.addingTimeInterval(-max(cacheBuffer, Self.basalTreatmentLookbackTimeInterval))
-        let cacheEndDateToUse = min(endDate.addingTimeInterval(cacheBuffer), Date())
+        let now = Date()
+        let cacheEndDateToUse = min(endDate.addingTimeInterval(cacheBuffer), now)
 
         if let cacheStartDate = cacheStartDate, let cacheEndDate = cacheEndDate {
             if cacheStartDateToUse > cacheEndDate || cacheEndDateToUse < cacheStartDate {
@@ -259,15 +255,36 @@ final class GlucoseChartStateManager: ObservableObject, @unchecked Sendable {
                 self.cacheStartDate = cacheStartDateToUse
             }
 
-            if cacheEndDateToUse > cacheEndDate {
-                loadRange(startDate: cacheEndDate, endDate: cacheEndDateToUse)
-                self.cacheEndDate = cacheEndDateToUse
+            let loads = Self.trailingLoads(cachedThrough: cacheEndDate, requestedThrough: cacheEndDateToUse,
+                                           refreshThrough: refreshCachedData ? min(endDate, now) : nil,
+                                           cachedFrom: min(cacheStartDate, cacheStartDateToUse))
+            if let append = loads.append {
+                loadRange(startDate: append.lowerBound, endDate: append.upperBound)
             }
+            if let refresh = loads.refresh {
+                reloadRecentData(from: refresh.lowerBound, through: refresh.upperBound)
+            }
+            self.cacheEndDate = max(cacheEndDate, cacheEndDateToUse)
         } else {
             loadRange(startDate: cacheStartDateToUse, endDate: cacheEndDateToUse)
             cacheStartDate = cacheStartDateToUse
             cacheEndDate = cacheEndDateToUse
         }
+    }
+
+    /// On a live data change, the recent refresh usually overlaps the entire new tail.
+    /// Fetch their union once, including any buffer beyond the viewport. Keep scroll-only
+    /// appends and historical refreshes separate when there is an untouched gap.
+    static func trailingLoads(cachedThrough: Date, requestedThrough: Date, refreshThrough: Date?,
+                              cachedFrom: Date) -> (append: ClosedRange<Date>?, refresh: ClosedRange<Date>?) {
+        let append = cachedThrough < requestedThrough ? cachedThrough...requestedThrough : nil
+        guard let refreshThrough else { return (append, nil) }
+        let start = max(cachedFrom, refreshThrough.addingTimeInterval(-cacheRefreshLookbackTimeInterval))
+        guard start < refreshThrough else { return (append, nil) }
+        if let append, start < cachedThrough, refreshThrough >= cachedThrough {
+            return (nil, start...append.upperBound)
+        }
+        return (append, start...refreshThrough)
     }
 
     private func loadRange(startDate: Date, endDate: Date) {
@@ -315,13 +332,7 @@ final class GlucoseChartStateManager: ObservableObject, @unchecked Sendable {
     /// marked as loaded. Removing and reloading this tail lets the new or edited records replace the
     /// cached snapshots while all older glucose, treatment and basal data remains available for
     /// smooth scrolling.
-    private func reloadRecentData(endDate: Date) {
-        guard let cacheStartDate else { return }
-
-        let refreshEndDate = min(endDate, Date())
-        let refreshStartDate = max(cacheStartDate, refreshEndDate.addingTimeInterval(-Self.cacheRefreshLookbackTimeInterval))
-        guard refreshStartDate < refreshEndDate else { return }
-
+    private func reloadRecentData(from refreshStartDate: Date, through refreshEndDate: Date) {
         cachedReadings.removeAll { $0.date >= refreshStartDate && $0.date <= refreshEndDate }
         cachedOriginalReadings.removeAll { $0.date >= refreshStartDate && $0.date <= refreshEndDate }
         cachedCalibrations.removeAll { $0.date >= refreshStartDate && $0.date <= refreshEndDate }

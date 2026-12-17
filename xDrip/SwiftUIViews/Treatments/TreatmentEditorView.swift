@@ -523,6 +523,7 @@ struct PenDoseCalculatorScreen: View {
     @ScaledMetric(relativeTo: .body) private var amountWidth: CGFloat = 120
     @Environment(\.colorScheme) private var calculatorColorScheme
     @State private var showsFavoriteMeals = false
+    @State private var editsIngredients = false
     @State private var showsFoodCamera = false
     @State private var didSetInitialFocus = false
     @FocusState private var focusedField: InputField?
@@ -639,6 +640,14 @@ struct PenDoseCalculatorScreen: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Færdig") { focusedField = nil }
+                }
+            }
+            .sheet(isPresented: $editsIngredients) {
+                if let review = viewModel.ingredientReview() {
+                    FoodReviewView(review: review, dishes: [], calculatorInput: viewModel.carbohydratesText,
+                                   cancel: { editsIngredients = false }, retake: nil) { meal, original in
+                        if viewModel.updateIngredients(meal, original: original) { editsIngredients = false }
+                    }
                 }
             }
             .sheet(isPresented: $showsFavoriteMeals) {
@@ -910,9 +919,16 @@ struct PenDoseCalculatorScreen: View {
                 Divider()
                 HStack(spacing: 10) {
                     MealThumbnail(data: viewModel.selectedFavorite?.draftThumbnail ?? viewModel.repeatedMeal?.thumbnail)
-                    Text(verbatim: viewModel.currentMealName ?? "Måltid uden navn")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: viewModel.currentMealName ?? "Måltid uden navn")
+                            .font(.subheadline.weight(.semibold))
+                        if viewModel.selectedFavorite?.food != nil {
+                            Button("Ret ingredienser") {
+                                focusedField = nil
+                                editsIngredients = true
+                            }.buttonStyle(.borderless).font(.subheadline).frame(minHeight: 44)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                     Button("Ryd") {
                         focusedField = nil
                         viewModel.clearMealSelection()

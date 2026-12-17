@@ -112,26 +112,39 @@ class BgReadingsAccessor: ObservableObject {
         // get latest readings
         let latestReadings = getLatestBgReadings(limit: readingsToFetch, fromDate: fromDate, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false)
 
-        // if there's no readings, then return empty array
-        if latestReadings.count == 0 {return [BgReading]()}
+        return Self.latestPair(in: latestReadings, minimumTimeIntervalInMinutes: minimumTimeIntervalInMinutes)
+    }
 
-        // if there's only one reading, then return it
-        if latestReadings.count == 1 {return [latestReadings[0]]}
+    private static func latestPair(in readings: [BgReading], minimumTimeIntervalInMinutes: Double) -> [BgReading] {
+        guard let latest = readings.first else { return [] }
+        let interval = minimumTimeIntervalInMinutes * 60
+        guard let previous = readings.dropFirst().first(where: {
+            abs($0.timeStamp.timeIntervalSince(latest.timeStamp)) >= interval
+        }) else { return [latest] }
+        return [latest, previous]
+    }
 
-        // there's more than one reading, search the first with time difference >= minimumTimeIntervalInMinutes
-        var indexNextReading = 1
-        while indexNextReading < latestReadings.count && (abs(latestReadings[indexNextReading].timeStamp.timeIntervalSince(latestReadings[0].timeStamp)) < minimumTimeIntervalInMinutes * 60.0 ) {
-
-            indexNextReading = indexNextReading + 1
-
-        }
-
-        // if indexNextReading = size of latestReadings, then it means we didn't find a second reading with time difference >= minimumTimeIntervalInMinutes, return only the first
-        if indexNextReading == latestReadings.count {return [latestReadings[0]]}
-
-        // return the first, and the one found matching the expected time difference
-        return [latestReadings[0], latestReadings[indexNextReading]]
-
+    /// The widget and Live Activity need both a 12-hour graph and Home's delta.
+    /// Reuse the raw prefix of this same fetch, never the downsampled graph or a previous update.
+    @MainActor func widgetReadings() -> (history: [BgReading], latest: [BgReading]) {
+        let minimumMinutes = 4.0
+        let limit = Int(minimumMinutes) + 5
+        var latest: [BgReading]?
+        let history = fetchLatestBgReadings(limit: nil, fromDate: Date(timeIntervalSinceNow: -12 * 3600),
+            forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false, includingSuppressed: false,
+            prefetchSensor: false) { rows in
+                // Match get2LatestBgReadings: the fetch limit applies BEFORE downstream validation.
+                // Keep the original limited query for pending edits, sparse data and ambiguous ties,
+                // including a tie between the ninth and tenth rows.
+                let prefix = rows.prefix(limit + 1)
+                guard !self.coreDataManager.mainManagedObjectContext.hasChanges,
+                      prefix.count == limit + 1,
+                      Set(prefix.map(\.timeStamp)).count == prefix.count,
+                      rows[limit - 1].timeStamp > Date(timeIntervalSinceNow: -Double(limit) * 5 * 60) else { return }
+                latest = Self.latestPair(in: rows.prefix(limit).filter(\.isValidForDownstream),
+                                         minimumTimeIntervalInMinutes: minimumMinutes)
+            }
+        return (history, latest ?? get2LatestBgReadings(minimumTimeIntervalInMinutes: minimumMinutes))
     }
 
     /// Gives readings for which calculatedValue != 0, rawdata != 0, matching sensorid if sensorid not nil, with maximumDays old
@@ -169,6 +182,14 @@ class BgReadingsAccessor: ObservableObject {
 
     func getLatestBgReadings(limit: Int?, fromDate: Date?, forSensor sensor: Sensor?, ignoreRawData: Bool, ignoreCalculatedValue: Bool, includingSuppressed: Bool = false) -> [BgReading] {
 
+        fetchLatestBgReadings(limit: limit, fromDate: fromDate, forSensor: sensor, ignoreRawData: ignoreRawData,
+                             ignoreCalculatedValue: ignoreCalculatedValue, includingSuppressed: includingSuppressed,
+                             prefetchSensor: true, inspectRows: nil)
+    }
+
+    private func fetchLatestBgReadings(limit: Int?, fromDate: Date?, forSensor sensor: Sensor?,
+                                       ignoreRawData: Bool, ignoreCalculatedValue: Bool, includingSuppressed: Bool,
+                                       prefetchSensor: Bool, inspectRows: (([BgReading]) -> Void)?) -> [BgReading] {
         var returnValue: [BgReading] = []
 
         // Core Data contexts are not thread-safe. We must run fetches/updates inside
@@ -178,7 +199,7 @@ class BgReadingsAccessor: ObservableObject {
             fetchRequest.sortDescriptors = [NSSortDescriptor(key: #keyPath(BgReading.timeStamp), ascending: false)]
             fetchRequest.returnsObjectsAsFaults = false
             fetchRequest.includesPropertyValues = true
-            fetchRequest.relationshipKeyPathsForPrefetching = ["sensor"]
+            if prefetchSensor { fetchRequest.relationshipKeyPathsForPrefetching = ["sensor"] }
 
             var subPredicates = [NSPredicate]()
 
@@ -211,6 +232,7 @@ class BgReadingsAccessor: ObservableObject {
 
             do {
                 let bgReadings = try fetchRequest.execute()
+                inspectRows?(bgReadings)
                 let sensorId = sensor?.id
                 let ignoreSensorId = (sensorId == nil)
 

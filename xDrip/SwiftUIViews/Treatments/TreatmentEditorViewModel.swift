@@ -1532,6 +1532,25 @@ struct PenDoseScenarioForecast {
         return true
     }
 
+    func ingredientReview() -> FoodReview? {
+        guard reminderMealUUID == nil, !isSaving, confirmationDraft == nil,
+              let meal = selectedFavorite else { return nil }
+        return FoodReview(editing: meal, original: scannedFood == nil ? meal : scannedFood?.original)
+    }
+
+    /// Replacing the ingredients changes the carb input, not the user's meal type or split choice.
+    @discardableResult func updateIngredients(_ meal: PenFavoriteMeal, original: PenFavoriteMeal?) -> Bool {
+        guard reminderMealUUID == nil, !isSaving, confirmationDraft == nil,
+              let previous = selectedFavorite, previous.food != nil, meal.isValid,
+              meal.food?.calculatedGrams != nil, original == nil || original?.id == meal.id else { return false }
+        var updated = meal
+        updated.draftThumbnail = previous.draftThumbnail
+        selectedFavorite = updated
+        scannedFood = (updated, original)
+        carbohydratesText = updated.gramsInput
+        return true
+    }
+
     /// Edits in the picker can rename or remove the selected favorite while its draft stays open.
     func favoritesDidChange(_ favorites: [PenFavoriteMeal]) {
         refreshYesterdayMeal(force: true)

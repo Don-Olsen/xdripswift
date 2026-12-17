@@ -1,3 +1,4 @@
+import CoreData
 import XCTest
 import SwiftUI
 import WidgetKit
@@ -10,6 +11,62 @@ enum XDripWidget {}
 final class WidgetPresentationTests: XCTestCase {
     private let date = Date(timeIntervalSince1970: 1_800_000_000)
     private let bundleID = "WidgetPresentationTests.synthetic"
+
+    private final class CountingAccessor: BgReadingsAccessor {
+        var separateDeltaQueries = 0
+
+        override func get2LatestBgReadings(minimumTimeIntervalInMinutes: Double) -> [BgReading] {
+            separateDeltaQueries += 1
+            return super.get2LatestBgReadings(minimumTimeIntervalInMinutes: minimumTimeIntervalInMinutes)
+        }
+    }
+
+    @MainActor func testWidgetReusesCurrentHistoryWithoutMissingMinuteUpdatesOrCorrections() {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let context = core.mainManagedObjectContext
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let sensor = Sensor(startDate: now.addingTimeInterval(-3600), nsManagedObjectContext: context)
+        let accessor = CountingAccessor(coreDataManager: core)
+        let original = BgReadingsAccessor(coreDataManager: core)
+        func add(_ minutesAgo: Int) -> BgReading {
+            let reading = BgReading(timeStamp: now.addingTimeInterval(-Double(minutesAgo) * 60),
+                sensor: sensor, calibration: nil, rawData: 100, deviceName: "Synthetic widget",
+                nsManagedObjectContext: context)
+            reading.calculatedValue = Double(100 + minutesAgo)
+            return reading
+        }
+        let rows = (1...12).map(add)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let initial = accessor.widgetReadings()
+        XCTAssertEqual(initial.latest.map(\.finalValue), [101, 105])
+        XCTAssertEqual(initial.history.map(\.id), rows.map(\.id))
+        XCTAssertEqual(accessor.separateDeltaQueries, 0)
+
+        let newest = add(0)
+        rows[3].smoothedValue = 125
+        let pending = accessor.widgetReadings()
+        XCTAssertEqual(pending.latest.map(\.id), original.get2LatestBgReadings(minimumTimeIntervalInMinutes: 4).map(\.id))
+        XCTAssertEqual(accessor.separateDeltaQueries, 1)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let updated = accessor.widgetReadings()
+        XCTAssertEqual(updated.latest.first?.id, newest.id)
+        XCTAssertEqual(updated.latest.map(\.finalValue), [100, 125])
+        XCTAssertEqual(accessor.separateDeltaQueries, 1)
+
+        // Invalid final values are filtered after Core Data applies the nine-row limit.
+        for row in rows[3...7] { row.smoothedValue = -1 }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let filtered = accessor.widgetReadings()
+        XCTAssertEqual(filtered.latest.map(\.id), [newest.id])
+        XCTAssertEqual(filtered.latest.map(\.id), original.get2LatestBgReadings(minimumTimeIntervalInMinutes: 4).map(\.id))
+        XCTAssertTrue(filtered.history.contains { $0.id == rows[8].id })
+        XCTAssertEqual(accessor.separateDeltaQueries, 1)
+
+        rows[8].timeStamp = rows[7].timeStamp
+        XCTAssertTrue(core.saveChangesSynchronously())
+        _ = accessor.widgetReadings()
+        XCTAssertEqual(accessor.separateDeltaQueries, 2, "Retain the original query when rows nine and ten tie")
+    }
 
     private func defaults() -> UserDefaults {
         let suite = "WidgetPresentationTests.\(UUID())"
