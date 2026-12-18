@@ -9,7 +9,7 @@
 import Foundation
 
 /// model of the data we'll store in the shared app group to pass from the watch app to the widgets
-struct WidgetSharedUserDefaultsModel: Codable {
+struct WidgetSharedUserDefaultsModel: Codable, Equatable {
     private static let widgetDataKeyPrefix = "widgetSharedUserDefaults"
     private static let keepAliveDisabledMessageKeyPrefix = "widgetKeepAliveDisabledMessage"
 

@@ -6,10 +6,34 @@
 //  Copyright © 2026 Johan Degraeve. All rights reserved.
 //
 
+import SwiftUI
 import XCTest
 @testable import xdrip
 
 final class GlucoseChartYAxisRetentionTests: XCTestCase {
+
+    @MainActor
+    func testDotColoursFollowDisplayedBoundariesAndStandByContrast() {
+        func chart(mgDl: Bool, highContrast: Bool = false) -> GlucoseChartView {
+            GlucoseChartView(glucoseChartType: .widgetSystemSmallStandBy,
+                bgReadingValues: nil, bgReadingDates: nil, isMgDl: mgDl,
+                urgentLowLimitInMgDl: 54, lowLimitInMgDl: 72, highLimitInMgDl: 180,
+                urgentHighLimitInMgDl: 252, liveActivityType: nil,
+                hoursToShowScalingHours: 3, glucoseCircleDiameterScalingHours: 3,
+                overrideChartHeight: 140, overrideChartWidth: 140, highContrast: highContrast)
+        }
+
+        let mmol = chart(mgDl: false)
+        XCTAssertEqual(mmol.bgColor(bgValueInMgDl: 54.2), .red)
+        XCTAssertEqual(mmol.bgColor(bgValueInMgDl: 72.6), .yellow)
+        XCTAssertEqual(mmol.bgColor(bgValueInMgDl: 73.2), .green)
+        XCTAssertEqual(mmol.bgColor(bgValueInMgDl: 179.8), .yellow)
+        XCTAssertEqual(mmol.bgColor(bgValueInMgDl: 251.9), .red)
+        let mgDl = chart(mgDl: true)
+        XCTAssertEqual(mgDl.bgColor(bgValueInMgDl: 72.6), .green)
+        XCTAssertEqual(mgDl.bgColor(bgValueInMgDl: 179.8), .yellow)
+        XCTAssertEqual(chart(mgDl: false, highContrast: true).bgColor(bgValueInMgDl: 54), .white)
+    }
 
     private func reloadContext() -> GlucoseChartReloadGeometry.Context {
         .init(isLiveMainChart: true, hoursToShow: 3, forecastHorizonMinutes: 60,

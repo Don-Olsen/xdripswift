@@ -400,6 +400,31 @@ class BluetoothTransmitter: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     func getConnectionStatus() -> CBPeripheralState? {
         return peripheral?.state
     }
+
+    /// An already-delivered final fragment can arrive as the radio is disconnecting.
+    final func isSelectedPeripheral(_ candidate: CBPeripheral) -> Bool {
+        assertOnCentral()
+        return candidate === peripheral && candidate.delegate === self && centralManager?.delegate === self
+            && !isTemporarilyPaused
+    }
+
+    final func isActiveStreamingConnection(_ candidate: CBPeripheral) -> Bool {
+        isSelectedPeripheral(candidate) && candidate.state == .connected
+            && centralManager?.state == .poweredOn && shouldReconnectOnNextDisconnect
+    }
+
+    /// For protocols that must submit both calls in one delegate turn. Keep the same
+    /// handles used by disconnect and Watch handoff, without enqueuing behind other work.
+    final func startStreamingInline(on peripheral: CBPeripheral, receive: CBCharacteristic,
+                                    write: CBCharacteristic, command: Data) -> Bool {
+        guard isActiveStreamingConnection(peripheral) else { return false }
+        timeStampLastStatusUpdate = Date()
+        receiveCharacteristic = receive
+        writeCharacteristic = write
+        peripheral.setNotifyValue(true, for: receive)
+        peripheral.writeValue(command, for: write, type: .withResponse)
+        return true
+    }
     
     /// disconnect the device (reconnect policy unchanged, see `disconnectAndForget()` to disable)
     func disconnect() {
@@ -1069,12 +1094,16 @@ class BluetoothTransmitter: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     }
     
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        handleValueUpdate(peripheral, characteristic: characteristic, error: error, logPayload: true)
+    }
+
+    final func handleValueUpdate(_ peripheral: CBPeripheral, characteristic: CBCharacteristic, error: Error?, logPayload: Bool) {
         if error == nil, characteristic.value != nil {
             requestSignalStrengthForTraceIfNeeded(from: peripheral)
         }
         
         // trace the received value
-        if let value = characteristic.value {
+        if logPayload, let value = characteristic.value {
             trace("in didUpdateValueFor, data = %{public}@", log: log, category: ConstantsLog.categoryBlueToothTransmitter, type: .debug, value.hexEncodedString())
         }
         

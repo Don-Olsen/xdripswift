@@ -4,6 +4,15 @@ import Foundation
 enum Texts_HomeView {
     static private let filename = "HomeView"
 
+    static let sensorExpiryToggle = NSLocalizedString("sensorExpiryToggle", tableName: filename,
+        value: "Remind me before sensor expiry", comment: "Local sensor reminder")
+    static let sensorExpiryLead = NSLocalizedString("sensorExpiryLead", tableName: filename,
+        value: "%d h before expiry", comment: "Hours before the expected end")
+    static let sensorEndingSoonTitle = NSLocalizedString("sensorEndingSoonTitle", tableName: filename,
+        value: "Sensor ending soon", comment: "Notification title")
+    static let sensorEndingSoonBody = NSLocalizedString("sensorEndingSoonBody", tableName: filename,
+        value: "Your sensor is expected to expire on %@.", comment: "Expected date and time")
+
     static let insulinUnit = NSLocalizedString("home_insulinUnit", tableName: filename, bundle: .main,
         value: "U", comment: "Home insulin amount unit")
     static let insulinRateUnit = NSLocalizedString("home_insulinRateUnit", tableName: filename, bundle: .main,

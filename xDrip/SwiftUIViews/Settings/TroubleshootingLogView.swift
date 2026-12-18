@@ -8,9 +8,11 @@ import UIKit
 /// open screen live updates without exposing the store's mutable cache or file queue to the view.
 @MainActor
 final class TroubleshootingLogViewModel: ObservableObject {
-    @Published private(set) var entries = [TroubleshootingLogEntry]()
-    @Published private(set) var appInfo: TroubleshootingLogAppInfo
-    @Published private(set) var refreshedAt = Date()
+    @Published private(set) var report: TroubleshootingLogReportBuilder?
+    @Published private(set) var isExporting = false
+    private let reportQueue = DispatchQueue(label: "xdrip.troubleshooting-report", qos: .userInitiated)
+    private var reloadInProgress = false
+    private var reloadRequested = false
     @Published private(set) var deliveryStatus = WatchDeliveryEvidenceTransfer.shared.status
 
     private let store: TroubleshootingLogStore
@@ -24,9 +26,6 @@ final class TroubleshootingLogViewModel: ObservableObject {
     ) {
         self.store = store
         self.appInfoProvider = appInfoProvider
-        appInfo = appInfoProvider()
-        // `snapshot()` waits behind queued writes, so the first frame and every later reload see a
-        // complete history rather than racing an append that triggered the notification.
         reload()
         changeObserver = NotificationCenter.default.addObserver(
             forName: .troubleshootingLogDidChange,
@@ -56,13 +55,45 @@ final class TroubleshootingLogViewModel: ObservableObject {
     }
 
     func reload() {
-        entries = store.snapshot()
-        // Cadence is read from the latest Core Data history once per reload. Keeping the resulting
-        // value in this main-actor snapshot avoids repeating a database query for every visible row.
-        appInfo = appInfoProvider()
-        // The header is intentionally fresh. Copy and Share should say when this exact snapshot was
-        // generated, not when the view model happened to be constructed.
-        refreshedAt = Date()
+        guard !reloadInProgress else {
+            reloadRequested = true
+            return
+        }
+        reloadInProgress = true
+        // Only configuration uses the main Core Data context. Wait for store writes elsewhere.
+        let store = store
+        let info = appInfoProvider()
+        let usesMgDl = UserDefaults.standard.bloodGlucoseUnitIsMgDl
+        let timeZone = TimeZone.current
+        reportQueue.async(execute: DispatchWorkItem { [weak self] in
+            let snapshot = TroubleshootingLogReportBuilder(
+                entries: store.snapshot(), usesMgDl: usesMgDl, appInfo: info,
+                generatedAt: Date(), timeZone: timeZone)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.report = snapshot
+                self.reloadInProgress = false
+                if self.reloadRequested {
+                    self.reloadRequested = false
+                    self.reload()
+                }
+            }
+        })
+    }
+
+    /// Copy and Share use the complete snapshot visible at the tap. Avoid formatting a full
+    /// export on every incoming sensor or Watch event when nobody requested one.
+    func exportReport(_ completion: @escaping @MainActor (String) -> Void) {
+        guard let report, !isExporting else { return }
+        isExporting = true
+        reportQueue.async(execute: DispatchWorkItem { [weak self] in
+            let text = report.reportText
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isExporting = false
+                completion(text)
+            }
+        })
     }
 }
 
@@ -143,24 +174,25 @@ struct TroubleshootingLogView: View {
     }
 
     var body: some View {
-        // Filtering formats every candidate through the same controlled report sentence. Capture the
-        // grouped result once per body update so an empty-state check does not repeat that work.
-        let visibleDayGroups = dayGroups
-
         VStack(spacing: 0) {
             filterField
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     deliveryEvidenceSection
-                    if report.entries.isEmpty {
-                        emptyState
-                    } else if visibleDayGroups.isEmpty {
-                        noResultsState
-                    } else {
-                        ForEach(visibleDayGroups) { group in
-                            daySection(group)
+                    if let report = viewModel.report {
+                        let visibleDayGroups = dayGroups(for: report)
+                        if report.entries.isEmpty {
+                            emptyState
+                        } else if visibleDayGroups.isEmpty {
+                            noResultsState
+                        } else {
+                            ForEach(visibleDayGroups) { group in
+                                daySection(group, report: report)
+                            }
                         }
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -182,20 +214,20 @@ struct TroubleshootingLogView: View {
                 }
                 .tint(ConstantsAppColors.toolbarAction)
                 .accessibilityLabel(copied ? "Copied" : "Copy Troubleshooting Log")
+                .disabled(viewModel.report == nil || viewModel.isExporting)
 
                 Button {
-                    // A large Watch journal can make the complete report expensive to format.
-                    // Keep the toolbar and scrolling independent of export until Share is tapped.
-                    reportShareItem = TroubleshootingLogShareItem(text: report.reportText)
+                    viewModel.exportReport { reportShareItem = TroubleshootingLogShareItem(text: $0) }
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
                 .tint(ConstantsAppColors.toolbarAction)
                 .accessibilityLabel("Share Troubleshooting Log")
+                .disabled(viewModel.report == nil || viewModel.isExporting)
             }
         }
         .onAppear {
-            // StateObject loads the first complete snapshot during initialization. Avoid immediately
+            // StateObject requests the first snapshot during initialization. Avoid immediately
             // loading the same bounded file and Core Data context a second time on the first frame.
             if hasAppeared {
                 viewModel.reload()
@@ -274,21 +306,6 @@ struct TroubleshootingLogView: View {
         filterFieldIsFocused = false
     }
 
-    /// Single wording source for visible rows and both complete export actions.
-    ///
-    /// The filter derives matches from `message(for:)` without replacing this builder's full entry
-    /// list. `appInfo` is supplied even though it is export-only because Copy and Share place that
-    /// context at the top of the plain text sent to support.
-    private var report: TroubleshootingLogReportBuilder {
-        TroubleshootingLogReportBuilder(
-            entries: viewModel.entries,
-            usesMgDl: UserDefaults.standard.bloodGlucoseUnitIsMgDl,
-            appInfo: viewModel.appInfo,
-            generatedAt: viewModel.refreshedAt,
-            timeZone: .current
-        )
-    }
-
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: "text.page")
@@ -322,9 +339,9 @@ struct TroubleshootingLogView: View {
     }
 
     /// Groups the newest-first visible entries without changing their order inside each local day.
-    private var dayGroups: [TroubleshootingLogDayGroup] {
+    private func dayGroups(for report: TroubleshootingLogReportBuilder) -> [TroubleshootingLogDayGroup] {
         var groups = [TroubleshootingLogDayGroup]()
-        let calendar = Calendar.current
+        let calendar = report.calendar
 
         for entry in report.entries(matching: appliedFilterText) {
             let day = calendar.startOfDay(for: entry.timestamp)
@@ -337,7 +354,7 @@ struct TroubleshootingLogView: View {
         return groups
     }
 
-    private func daySection(_ group: TroubleshootingLogDayGroup) -> some View {
+    private func daySection(_ group: TroubleshootingLogDayGroup, report: TroubleshootingLogReportBuilder) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let first = group.entries.first {
                 Text(report.dayText(for: first))
@@ -351,7 +368,7 @@ struct TroubleshootingLogView: View {
             // LazyVStack only defers whole days; keep the rows lazy as well.
             LazyVStack(spacing: 0) {
                 ForEach(Array(group.entries.enumerated()), id: \.element.id) { index, entry in
-                    troubleshootingRow(entry)
+                    troubleshootingRow(entry, reportBuilder: report)
                     if index < group.entries.count - 1 {
                         Divider().padding(.leading, 8)
                     }
@@ -362,8 +379,7 @@ struct TroubleshootingLogView: View {
         }
     }
 
-    private func troubleshootingRow(_ entry: TroubleshootingLogEntry) -> some View {
-        let reportBuilder = report
+    private func troubleshootingRow(_ entry: TroubleshootingLogEntry, reportBuilder: TroubleshootingLogReportBuilder) -> some View {
         let time = reportBuilder.timeText(for: entry)
         let message = reportBuilder.message(for: entry)
         // These items deliberately use SwiftUI's standard HStack spacing. Fixed icon and timestamp
@@ -558,12 +574,12 @@ struct TroubleshootingLogView: View {
     }
 
     private func copyReport() {
-        // Do not reconstruct text for the pasteboard. `reportText` is the parity contract shared with
-        // Share, including every retained entry, the export-only header and empty-state wording.
-        UIPasteboard.general.string = report.reportText
-        copied = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            copied = false
+        viewModel.exportReport { text in
+            UIPasteboard.general.string = text
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                copied = false
+            }
         }
     }
 }

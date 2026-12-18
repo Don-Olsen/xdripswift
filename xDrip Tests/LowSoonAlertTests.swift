@@ -2,6 +2,180 @@ import XCTest
 import UserNotifications
 @testable import xdrip
 
+final class ReadingAlertRefreshTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let maximumAge = ConstantsFollower.maximumBgReadingAgeForAlertsInSeconds
+
+    func testDelayedOrMissingReadingPreservesOnlyTheExistingMissedReadingAlertAmongOwnedAlerts() {
+        let ids = AlertManager.ownedPendingNotificationIdentifiers
+        let missed = AlertKind.missedreading.notificationIdentifier()
+        XCTAssertTrue(ids.contains(missed))
+        for date in [nil, now.addingTimeInterval(-maximumAge), now.addingTimeInterval(-24 * 60),
+                     now.addingTimeInterval(maximumAge)] {
+            let refresh = AlertManager.readingAlertRefresh(latest: date, now: now, maximumAge: maximumAge,
+                                                          identifiers: ids, snoozeAllUntil: now,
+                                                          phoneCanWarn: true)
+            XCTAssertFalse(refresh.evaluate)
+            XCTAssertEqual(refresh.clear, ids.filter { $0 != missed })
+        }
+    }
+
+    func testStaleInputDoesNotOverrideGlobalSnoozeOrDisabledPhoneAlarm() {
+        let ids = AlertManager.ownedPendingNotificationIdentifiers
+        let choices: [(Date?, Bool)] = [(now.addingTimeInterval(60), true), (nil, false)]
+        for (pause, enabled) in choices {
+            let refresh = AlertManager.readingAlertRefresh(
+                latest: now.addingTimeInterval(-maximumAge), now: now, maximumAge: maximumAge,
+                identifiers: ids, snoozeAllUntil: pause, phoneCanWarn: enabled)
+            XCTAssertFalse(refresh.evaluate)
+            XCTAssertEqual(refresh.clear, ids)
+        }
+    }
+
+    func testFreshReadingStillRebuildsAllOwnedAlertsIncludingMissedReading() {
+        let ids = AlertManager.ownedPendingNotificationIdentifiers
+        func unexpectedLookup() -> Bool {
+            XCTFail("No second settings lookup for fresh readings")
+            return true
+        }
+        for age in [0, 170, maximumAge - 0.1] {
+            let refresh = AlertManager.readingAlertRefresh(latest: now.addingTimeInterval(-age), now: now,
+                                                          maximumAge: maximumAge, identifiers: ids, snoozeAllUntil: nil,
+                                                          phoneCanWarn: unexpectedLookup())
+            XCTAssertTrue(refresh.evaluate)
+            XCTAssertEqual(refresh.clear, ids)
+        }
+    }
+
+    private final class Pending {
+        let id = AlertKind.missedreading.notificationIdentifier()
+        var request: UNNotificationRequest?
+        var clears: [[String]] = []
+        var submissions = 0
+
+        var delivery: AlertManager.ReadingNotifications {
+            .init(clear: { ids in
+                self.clears.append(ids)
+                if ids.contains(self.id) { self.request = nil }
+            }, add: { request, completion in
+                XCTAssertEqual(request.identifier, self.id)
+                self.request = request
+                self.submissions += 1
+                completion(nil)
+            })
+        }
+
+        func delay() throws -> TimeInterval {
+            let trigger = try XCTUnwrap(request?.trigger as? UNTimeIntervalNotificationTrigger)
+            XCTAssertTrue(trigger.repeats)
+            XCTAssertTrue(request?.content.attachments.isEmpty == true)
+            return trigger.timeInterval
+        }
+    }
+
+    @MainActor private func makeAlert() throws -> (AlertManager, BgReading, AlertEntry, Pending) {
+        let defaults = UserDefaults.standard
+        let keys = [UserDefaults.Key.isMaster.rawValue, UserDefaults.Key.snoozeAllAlertsUntilDate.rawValue]
+        let previous = keys.map { defaults.object(forKey: $0) }
+        let suite = "ReadingAlertRefreshTests." + UUID().uuidString
+        let silence = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) }
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        defaults.isMaster = true
+        defaults.snoozeAllAlertsUntilDate = nil
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let entries = AlertEntriesAccessor(coreDataManager: core).getAllEntries(
+            forAlertKind: nil, alertTypesAccessor: AlertTypesAccessor(coreDataManager: core))
+        for entry in entries { entry.isDisabled = entry.alertkind != AlertKind.missedreading.rawValue }
+        let missed = try XCTUnwrap(entries.first { $0.alertkind == AlertKind.missedreading.rawValue })
+        missed.value = 30
+        missed.alertType.enabled = true
+        missed.alertType.soundname = ""
+        let reading = BgReading(timeStamp: Date().addingTimeInterval(-90 * 60), sensor: nil, calibration: nil,
+                                rawData: 120, deviceName: nil, nsManagedObjectContext: core.mainManagedObjectContext)
+        reading.calculatedValue = 120
+        let pending = Pending()
+        let manager = AlertManager(coreDataManager: core, soundPlayer: nil, silenceDefaults: silence,
+                                   readingNotifications: pending.delivery)
+        // Simulate an existing selective pause without posting an app-wide settings change.
+        silence.set(["until": Date().addingTimeInterval(3600)], forKey: SelectiveAlarmSilence.stateKey)
+        XCTAssertTrue(SelectiveAlarmSilence.isActive(defaults: silence))
+        return (manager, reading, missed, pending)
+    }
+
+    @MainActor func testPreSnoozeSurvivesMissingOrDelayedReadingAndUnsnoozeReplacesOnlyItsOwnRequest() throws {
+        let (manager, reading, _, pending) = try makeAlert()
+        let picker = manager.createPickerViewData(forAlertKind: .missedreading, content: nil,
+                                                  actionHandler: nil, cancelHandler: nil)
+        picker.actionHandler(try XCTUnwrap(ConstantsAlerts.snoozeValueMinutes.firstIndex(of: 120)))
+        XCTAssertEqual(pending.clears, [[pending.id]])
+        XCTAssertEqual(try pending.delay(), 7200, accuracy: 2)
+        XCTAssertTrue(manager.getSnoozeParameters(alertKind: .missedreading).getSnoozeValue().isSnoozed)
+        for minutes in [90, 6] {
+            reading.timeStamp = Date().addingTimeInterval(-TimeInterval(minutes * 60))
+            _ = manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: maximumAge)
+            XCTAssertFalse(try XCTUnwrap(pending.clears.last).contains(pending.id))
+            XCTAssertEqual(pending.submissions, 1)
+            XCTAssertNotNil(pending.request)
+        }
+        reading.timeStamp = Date().addingTimeInterval(-35 * 60)
+        manager.unSnooze(alertKind: .missedreading)
+        XCTAssertEqual(pending.clears.last, [pending.id])
+        XCTAssertEqual(try pending.delay(), 60)
+        XCTAssertFalse(manager.getSnoozeParameters(alertKind: .missedreading).getSnoozeValue().isSnoozed)
+    }
+
+    @MainActor func testNotificationSnoozeRebuildUsesOriginalDeadlineThenExpiresOnFreshInput() throws {
+        let (manager, reading, _, pending) = try makeAlert()
+        let started = Date().addingTimeInterval(-10 * 60)
+        manager.snooze(alertKind: .missedreading, snoozePeriodInMinutes: 120, response: nil,
+                       notificationActionAt: started)
+        let parameters = manager.getSnoozeParameters(alertKind: .missedreading)
+        XCTAssertEqual(parameters.snoozePeriodInMinutes, 120)
+        XCTAssertEqual(parameters.snoozeTimeStamp, started)
+        XCTAssertEqual(try pending.delay(), 6600, accuracy: 2)
+        reading.timeStamp = Date()
+        _ = manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: maximumAge)
+        XCTAssertEqual(try pending.delay(), 6600, accuracy: 2)
+        XCTAssertEqual(pending.submissions, 2)
+        parameters.snoozeTimeStamp = Date().addingTimeInterval(-121 * 60)
+        _ = manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: maximumAge)
+        XCTAssertEqual(try pending.delay(), 1800)
+        XCTAssertFalse(parameters.getSnoozeValue().isSnoozed)
+    }
+
+    @MainActor func testLateNotificationPickerCannotShortenScheduleAfterAReplacementReading() throws {
+        let (manager, reading, _, pending) = try makeAlert()
+        let picker = manager.createPickerViewData(forAlertKind: .missedreading,
+            content: UNMutableNotificationContent(), actionHandler: nil, cancelHandler: nil)
+        reading.timeStamp = Date()
+        picker.actionHandler(try XCTUnwrap(ConstantsAlerts.snoozeValueMinutes.firstIndex(of: 10)))
+        XCTAssertEqual(manager.getSnoozeParameters(alertKind: .missedreading).snoozePeriodInMinutes, 10)
+        XCTAssertEqual(try pending.delay(), 1800)
+        XCTAssertEqual(pending.submissions, 1)
+    }
+
+    @MainActor func testGlobalSnoozeAndDisabledRuleCancelTheExistingRequestAndBlockRearming() throws {
+        let (manager, _, entry, pending) = try makeAlert()
+        manager.snooze(alertKind: .missedreading, snoozePeriodInMinutes: 120, response: nil)
+        XCTAssertNotNil(pending.request)
+        UserDefaults.standard.snoozeAllAlertsUntilDate = Date().addingTimeInterval(3600)
+        _ = manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: maximumAge)
+        XCTAssertNil(pending.request)
+        manager.unSnooze(alertKind: .missedreading)
+        XCTAssertNil(pending.request)
+        UserDefaults.standard.snoozeAllAlertsUntilDate = nil
+        manager.snooze(alertKind: .missedreading, snoozePeriodInMinutes: 120, response: nil)
+        XCTAssertNotNil(pending.request)
+        entry.isDisabled = true
+        manager.unSnooze(alertKind: .missedreading)
+        XCTAssertNil(pending.request)
+        XCTAssertEqual(pending.submissions, 2)
+    }
+}
+
 final class LowSoonAlertTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 

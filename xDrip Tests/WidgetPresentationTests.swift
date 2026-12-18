@@ -75,6 +75,91 @@ final class WidgetPresentationTests: XCTestCase {
         return defaults
     }
 
+    private final class CountingDefaults: UserDefaults {
+        var writes = 0
+        override func set(_ value: Any?, forKey key: String) {
+            writes += 1
+            super.set(value, forKey: key)
+        }
+    }
+
+    @MainActor func testWidgetWarningOnlyWritesChangesAndRepairsLostStateWithoutGlucose() throws {
+        let suite = "WidgetWarningTests.\(UUID())"
+        let defaults = try XCTUnwrap(CountingDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = WidgetSharedUserDefaultsModel.keepAliveDisabledMessageKey(for: bundleID)
+        @MainActor func publish(_ warning: String) {
+            RootApplicationCoordinator.publishWidgetWarning(warning, to: defaults, bundleID: bundleID)
+        }
+        for _ in 0..<60 { publish("") }
+        XCTAssertEqual(defaults.writes, 1)
+        XCTAssertEqual(defaults.string(forKey: key), "")
+        publish("Disabled")
+        publish("Disabled")
+        XCTAssertEqual(defaults.writes, 2)
+        assertEmpty(provider(defaults).snapshot(isPreview: false), message: "Disabled")
+        defaults.removeObject(forKey: key)
+        publish("Disabled")
+        XCTAssertEqual(defaults.string(forKey: key), "Disabled")
+        publish("")
+        assertEmpty(provider(defaults).snapshot(isPreview: false))
+    }
+
+    func testWidgetCoalescesBurstsButPreservesNewMinutesCorrectionsAndSettings() throws {
+        let defaults = defaults()
+        let key = WidgetSharedUserDefaultsModel.widgetDataKey(for: bundleID)
+        var publication = WidgetTimelinePublication()
+        var model = payload()
+        func publish(_ seconds: TimeInterval, force: Bool = false) -> Bool {
+            publication.publish(model, to: defaults, key: key, now: date.addingTimeInterval(seconds), force: force)
+        }
+        XCTAssertTrue(publish(0))
+        for _ in 0..<60 { XCTAssertFalse(publish(1)) }
+        model.bgReadingValues[1] += 1
+        XCTAssertTrue(publish(1))
+        model.isMgDl.toggle()
+        XCTAssertTrue(publish(1))
+        model.bgReadingDatesAsDouble[0] += 1
+        XCTAssertTrue(publish(1))
+        defaults.removeObject(forKey: key)
+        XCTAssertTrue(publish(2))
+        XCTAssertFalse(publish(3))
+        XCTAssertTrue(publish(3, force: true))
+        XCTAssertTrue(publish(8))
+        for minute in 1...60 {
+            let seconds = TimeInterval(minute * 60)
+            model.bgReadingDatesAsDouble[0] = date.timeIntervalSince1970 + seconds
+            XCTAssertTrue(publish(seconds))
+            XCTAssertFalse(publish(seconds + 1))
+        }
+        let saved = try XCTUnwrap(defaults.data(forKey: key))
+        XCTAssertEqual(try JSONDecoder().decode(WidgetSharedUserDefaultsModel.self, from: saved), model)
+    }
+
+    func testWidgetNeverHidesExpiredOrChangedTherapyAndAgingReadings() {
+        let defaults = defaults()
+        var publication = WidgetTimelinePublication()
+        var model = payload()
+        let metric = TherapyMetricState(amount: 2, source: .local, referenceDate: date,
+            expiresAt: date.addingTimeInterval(3), visibilityDeadline: date.addingTimeInterval(4), reason: nil)
+        model.therapyMetrics = .init(iob: metric, cob: metric)
+        func publish(_ seconds: TimeInterval) -> Bool {
+            publication.publish(model, to: defaults, key: bundleID, now: date.addingTimeInterval(seconds))
+        }
+        XCTAssertTrue(publish(0))
+        model.therapyMetrics?.iob.referenceDate = date.addingTimeInterval(1)
+        XCTAssertFalse(publish(1))
+        model.therapyMetrics?.cob.amount = 3
+        XCTAssertTrue(publish(2))
+        XCTAssertTrue(publish(3))
+        XCTAssertTrue(publish(4))
+        XCTAssertFalse(publish(5))
+        let stale = ConstantsWidgetExtension.bgReadingDateStaleInMinutes
+        XCTAssertTrue(publish(stale - 1))
+        XCTAssertTrue(publish(stale))
+        XCTAssertTrue(publish(0))
+    }
+
     private func provider(_ defaults: UserDefaults?, at date: Date? = nil) -> XDripWidget.Provider {
         let capturedDate = date ?? self.date
         return XDripWidget.Provider(sharedUserDefaults: defaults,

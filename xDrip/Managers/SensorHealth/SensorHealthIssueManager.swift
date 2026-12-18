@@ -507,3 +507,98 @@ final class SensorHealthIssueManager: ObservableObject {
         return safeSessionID + "." + kind.rawValue + "." + String(Int(firstSeen.timeIntervalSince1970))
     }
 }
+
+/// One optional, non-repeating reminder, independent of glucose alarms and their schedules.
+/// A fixed notification identifier also makes re-submission after a restart idempotent.
+@MainActor
+final class SensorExpiryReminder {
+    static let shared = SensorExpiryReminder()
+    nonisolated static let identifier = "sensorExpiry.endingSoon"
+    nonisolated static let enabledKey = "sensorExpiry.enabled"
+    nonisolated static let hoursKey = "sensorExpiry.hours"
+    private static let planKey = "sensorExpiry.lastPlan"
+
+    struct Plan: Codable, Equatable {
+        let session: String
+        let source: String
+        let expiry: Date
+        let deadline: Date
+
+        init?(session: String, source: String, start: Date, days: Double, hours: Int) {
+            guard !session.isEmpty, !source.isEmpty, start.timeIntervalSince1970.isFinite,
+                  days.isFinite, days > 0, (1...48).contains(hours) else { return nil }
+            self.session = session
+            self.source = source
+            expiry = start.addingTimeInterval(days * 86400)
+            deadline = expiry.addingTimeInterval(-Double(hours) * 3600)
+            guard deadline.timeIntervalSince1970.isFinite else { return nil }
+        }
+    }
+
+    private let defaults: UserDefaults
+    private let center: SensorHealthNotificationScheduling
+    private var previous: Plan?
+    private var desired: Plan?
+    private var submitted = false
+    private var adding = false
+
+    init(defaults: UserDefaults = .standard, center: SensorHealthNotificationScheduling = UNUserNotificationCenter.current()) {
+        self.defaults = defaults
+        self.center = center
+        previous = defaults.data(forKey: Self.planKey).flatMap { try? JSONDecoder().decode(Plan.self, from: $0) }
+    }
+
+    func refresh(sensor: Sensor?, transmitter: CGMTransmitter?) {
+        guard defaults.bool(forKey: Self.enabledKey), defaults.isMaster, let sensor, sensor.endDate == nil,
+              let type = defaults.cgmTransmitterType, let transmitter, transmitter.cgmTransmitterType() == type else {
+            reconcile(nil)
+            return
+        }
+        // After a restart a Libre transmitter may not have received an NFC callback yet.
+        // Never reuse the display lifetime cached for a previous sensor.
+        var days = transmitter.maxSensorAgeInDays()
+        if days == nil, type == .Libre2, let patch = defaults.librePatchInfo, patch.count >= 6 {
+            days = LibreSensorType.type(patchInfo: patch.hexEncodedString().uppercased())?.maxSensorAgeInDays()
+        }
+        let hours = defaults.object(forKey: Self.hoursKey) as? Int ?? 24
+        reconcile(Plan(session: sensor.id, source: type.rawValue, start: sensor.startDate, days: days ?? 0, hours: hours))
+    }
+
+    /// Serialize edits with outstanding adds. A changed, future deadline can be armed even
+    /// after a previous warning fired. An unchanged past deadline never produces a catch-up.
+    func reconcile(_ plan: Plan?, now: Date = Date()) {
+        desired = plan
+        guard !adding else { return }
+        if previous != plan {
+            if previous != nil {
+                center.removePendingNotificationRequests(withIdentifiers: [Self.identifier])
+                center.removeDeliveredNotifications(withIdentifiers: [Self.identifier])
+            }
+            previous = plan
+            submitted = false
+            defaults.set(plan.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.planKey)
+        }
+        guard !submitted, let plan, plan.deadline > now else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = Texts_HomeView.sensorEndingSoonTitle
+        content.body = String(format: Texts_HomeView.sensorEndingSoonBody,
+                              plan.expiry.formatted(date: .abbreviated, time: .shortened))
+        content.sound = .default
+        content.interruptionLevel = .active
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let parts = calendar.dateComponents([.timeZone, .year, .month, .day, .hour, .minute, .second], from: plan.deadline)
+        let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+        let request = UNNotificationRequest(identifier: Self.identifier, content: content, trigger: trigger)
+        adding = true
+        center.add(request) { [weak self] error in
+            Task { @MainActor in
+                guard let self else { return }
+                self.adding = false
+                self.submitted = error == nil
+                if self.desired != self.previous { self.reconcile(self.desired) }
+            }
+        }
+    }
+}

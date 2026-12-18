@@ -1,5 +1,9 @@
 "presnooze" = "Snooze";
 "sensor" = "Sensor";
+"sensorExpiryToggle" = "Remind me before sensor expiry";
+"sensorExpiryLead" = "%d h before expiry";
+"sensorEndingSoonTitle" = "Sensor ending soon";
+"sensorEndingSoonBody" = "Your sensor is expected to expire on %@.";
 "calibrate" = "Calibrate";
 "lock" = "Lock";
 "unlock" = "Unlock";

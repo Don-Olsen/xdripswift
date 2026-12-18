@@ -180,7 +180,44 @@ public class AlertManager: NSObject {
         AlertKind.allCases.filter { $0 != .notlooping && $0 != .lowSoon }
             .map { $0.notificationIdentifier() }
     }
+
+    /// Cleanup and evaluation must use the same freshness decision. A delayed or
+    /// missing reading cannot schedule a replacement for the existing loss alert.
+    static func readingAlertRefresh(latest: Date?, now: Date, maximumAge: TimeInterval,
+                                    identifiers: [String], snoozeAllUntil: Date?,
+                                    phoneCanWarn: @autoclosure () -> Bool) -> (evaluate: Bool, clear: [String]) {
+        let fresh = latest.map { abs($0.timeIntervalSince(now)) < maximumAge } ?? false
+        // A pending individual snooze already carries its own deadline. Snooze All cancels it.
+        guard !fresh, (snoozeAllUntil ?? .distantPast) <= now, phoneCanWarn() else {
+            return (fresh, identifiers)
+        }
+        let missed = AlertKind.missedreading.notificationIdentifier()
+        return (false, identifiers.filter { $0 != missed })
+    }
+
+    /// Only consulted on stale input. Never schedule an alert or move its deadline here.
+    private func phoneCanKeepMissedReading(at now: Date) -> Bool {
+        guard UserDefaults.standard.isMaster || UserDefaults.standard.followerBackgroundKeepAliveType != .disabled,
+              !Self.watchOwnsAlarm(.missedreading) else { return false }
+        let (current, next) = alertEntriesAccessor.getCurrentAndNextAlertEntry(
+            forAlertKind: .missedreading, forWhen: now, alertTypesAccessor: alertTypesAccessor)
+        return !current.isDisabled && (current.alertType.enabled || next?.alertType.enabled == true)
+    }
     
+    /// Shared by normal reading checks and manual missed-reading changes. Tests can
+    /// inspect the real requests without touching notifications on the test host.
+    struct ReadingNotifications {
+        var clear: ([String]) -> Void = { ids in
+            let center = UNUserNotificationCenter.current()
+            center.removeDeliveredNotifications(withIdentifiers: ids)
+            center.removePendingNotificationRequests(withIdentifiers: ids)
+        }
+        var add: (UNNotificationRequest, @escaping @Sendable (Error?) -> Void) -> Void = { request, completion in
+            UNUserNotificationCenter.current().add(request, withCompletionHandler: completion)
+        }
+    }
+    private let readingNotifications: ReadingNotifications
+
     /// permanent reference to notificationcenter
     private let uNUserNotificationCenter: UNUserNotificationCenter
 
@@ -204,7 +241,9 @@ public class AlertManager: NSObject {
     
     // MARK: - initializer
     
-    init(coreDataManager: CoreDataManager, soundPlayer: SoundPlayer?, silenceDefaults: UserDefaults = .standard) {
+    init(coreDataManager: CoreDataManager, soundPlayer: SoundPlayer?, silenceDefaults: UserDefaults = .standard,
+         readingNotifications: ReadingNotifications = ReadingNotifications()) {
+        self.readingNotifications = readingNotifications
         self.silenceDefaults = silenceDefaults
         // initialize properties
         self.bgReadingsAccessor = BgReadingsAccessor(coreDataManager: coreDataManager)
@@ -280,10 +319,6 @@ public class AlertManager: NSObject {
     public func checkAlerts(maxAgeOfLastBgReadingInSeconds: Double) -> Bool {
         // Recheck current glucose/rules before any alert group can short-circuit the pass.
         MealQuietManager.shared.refreshMeasuredBasis()
-        // Clear only glucose alert requests. Other features (for example a planned meal
-        // reminder) own their notifications and must survive a new sensor reading.
-        uNUserNotificationCenter.removeDeliveredNotifications(withIdentifiers: alertNotificationIdentifers)
-        uNUserNotificationCenter.removePendingNotificationRequests(withIdentifiers: alertNotificationIdentifers)
         
         // Do not return early for Snooze All. Each enabled alert must still evaluate its condition so
         // the consumer log can explain that a real alarm condition was suppressed by the snooze.
@@ -305,12 +340,19 @@ public class AlertManager: NSObject {
         
         // get transmitterBatteryInfo
         let transmitterBatteryInfo = UserDefaults.standard.transmitterBatteryInfo
+
+        let now = Date()
+        let refresh = Self.readingAlertRefresh(
+            latest: latestBgReadings.first?.timeStamp, now: now, maximumAge: maxAgeOfLastBgReadingInSeconds,
+            identifiers: alertNotificationIdentifers, snoozeAllUntil: UserDefaults.standard.snoozeAllAlertsUntilDate,
+            phoneCanWarn: phoneCanKeepMissedReading(at: now))
+        readingNotifications.clear(refresh.clear)
         
         // all alerts will only be created if there's a reading, less than maxAgeOfLastBgReadingInSeconds seconds old
         if latestBgReadings.count > 0 {
             let lastBgReading = latestBgReadings[0]
 
-            if abs(lastBgReading.timeStamp.timeIntervalSinceNow) < maxAgeOfLastBgReadingInSeconds {
+            if refresh.evaluate {
                 // reading is maxAgeOfLastBgReadingInSeconds seconds old, let's check the alerts
                 // need to call checkAlert
                 
@@ -1025,12 +1067,13 @@ public class AlertManager: NSObject {
         
         // save changes in coredata
         coreDataManager.saveChanges()
+        if alertKind == .missedreading { rescheduleMissedReadingAlert() }
     }
     
     /// creates PickerViewData which allows user to snooze an alert.
     /// - parameters:
     ///     - alertKind : alertKind for which PickerViewData should be created
-    ///     - content : possible this pickerViewData is requested after user clicked an alert notification, in that case content is the content of that notification. It allows to re-use the sound, delay, etc. If nil then this is used for presnooze
+    ///     - content: identifies a notification response for logging. A nil value means pre-snooze.
     ///     - actionHandler : optional closure to execute after user clicks the ok button, the snooze it'self will be done by the pickerViewData, can be used for example to change the contents of a cell
     ///     - cancelHandler : optional closure to execute after user clicks the cancel button.
     public func createPickerViewData(forAlertKind alertKind: AlertKind, content: UNNotificationContent?, actionHandler: (() -> Void)?, cancelHandler: (() -> Void)?) -> PickerViewData {
@@ -1075,19 +1118,8 @@ public class AlertManager: NSObject {
                                   self.coreDataManager.saveChanges()
                                   self.silenceAfterUserGroupSnooze(alertKind: alertKind)
             
-                                  // if it's a missed reading alert, then cancel any planned missed reading alerts and reschedule
-                                  // if content is not nil, then it means a missed reading alert went off, the user clicked it, app opens, user clicks snooze, snoozing must be set
-                                  // if content is nil, then this is an alert snoozed via presnooze button, missed reading alert needs to recalculated.
-                                  if alertKind == .missedreading {
-                                      if let content = content {
-                                          // schedule missed reading alert with same content
-                                          self.scheduleMissedReadingAlert(snoozePeriodInMinutes: snoozePeriod, content: content)
-                    
-                                      } else if UserDefaults.standard.isMaster || (!UserDefaults.standard.isMaster && UserDefaults.standard.followerBackgroundKeepAliveType != .disabled && UserDefaults.standard.activeSensorStartDate != nil) {
-                                          _ = self.checkAlertAndFire(alertKind: .missedreading, lastBgReading: nil, lastButOneBgReading: nil, lastCalibration: nil, transmitterBatteryInfo: nil)
-                                      }
-                                  }
-            
+                                  if alertKind == .missedreading { self.rescheduleMissedReadingAlert() }
+
                                   // if actionHandler supplied by caller not nil, then execute it
                                   actionHandler?()
             
@@ -1139,8 +1171,8 @@ public class AlertManager: NSObject {
         }
     }
 
-    /// - if it's a missed reading alert, then reschedule with a delay of snoozePeriodInMinutes, also with a repeat every snoozePeriodInMinutes
-    /// - other alerts are snoozed normal
+    /// Save the same deadline for the notification action and the in-app picker.
+    /// Missed readings also have a pending notification that must be rebuilt.
     /// - parameters:
     ///     - alertKind
     ///     - snoozePeriodInMinutes
@@ -1163,22 +1195,15 @@ public class AlertManager: NSObject {
             snoozePeriodInMinutes.description
         )
 
-        // if it's a missedreading alert, then reschedule the alert with a delay of snoozePeriodInMinutes, repeating, with same content
+        getSnoozeParameters(alertKind: alertKind).snooze(snoozePeriodInMinutes: snoozePeriodInMinutes, at: notificationActionAt ?? Date())
+        coreDataManager.saveChanges()
         if alertKind == .missedreading {
-            if let response = response {
-                scheduleMissedReadingAlert(snoozePeriodInMinutes: snoozePeriodInMinutes, content: response.notification.request.content)
-            }
-            
+            rescheduleMissedReadingAlert()
         } else {
-            // any other type of alert, set it to snoozed
-            getSnoozeParameters(alertKind: alertKind).snooze(snoozePeriodInMinutes: snoozePeriodInMinutes, at: notificationActionAt ?? Date())
             trace("Snoozing alert '%{public}@' for %{public}@ minutes (2)", log: log, category: ConstantsLog.categoryAlertManager, type: .info, alertKind.descriptionForLogging(), snoozePeriodInMinutes.description)
-            
-            // save changes in coredata
-            coreDataManager.saveChanges()
         }
     }
-    
+
     /// - gets and returns an array of AlertKinds that are 'not Disabled' and returns them in the correct order for UI use
     /// - returns:
     ///     - array of AlertKind type
@@ -1209,20 +1234,7 @@ public class AlertManager: NSObject {
                     // if missedReadingAlertChanged didn't change to true then no further processing
                     guard UserDefaults.standard.missedReadingAlertChanged else { return }
                     
-                    // user changed a missed reading alert setting, so we're going to call checkAlertAndFire for .missedreading, which will replan or cancel any existing missed reading alert
-                    
-                    // get last bgreading, ignore sensor, because it must also work for follower mode
-                    // to check missed reading alert, we only need one reading
-                    let latestBgReadings = bgReadingsAccessor.getLatestBgReadings(limit: 1, howOld: nil, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false)
-                    
-                    if latestBgReadings.count > 0 {
-                        // first of all remove all existing missedreading notifications
-                        uNUserNotificationCenter.removeDeliveredNotifications(withIdentifiers: [AlertKind.missedreading.notificationIdentifier()])
-                        uNUserNotificationCenter.removePendingNotificationRequests(withIdentifiers: [AlertKind.missedreading.notificationIdentifier()])
-                        
-                        _ = checkAlertAndFire(alertKind: .missedreading, lastBgReading: latestBgReadings[0], lastButOneBgReading: nil, lastCalibration: nil, transmitterBatteryInfo: nil)
-                    }
-                    
+                    rescheduleMissedReadingAlert()
                     UserDefaults.standard.missedReadingAlertChanged = false
 
                 case UserDefaults.Key.notLoopingAlertChanged:
@@ -1269,70 +1281,35 @@ public class AlertManager: NSObject {
         return false
     }
     
-    /// will
-    /// - remove any pending missed reading alert
-    /// - create a new one repeating, repeat time will be equal to delay of first alert (that's what iOS allows us to do)
-    private func scheduleMissedReadingAlert(snoozePeriodInMinutes: Int, content: UNNotificationContent) {
-        // Missed-reading alerts report missing data, so they do not need a generated trend image.
-        // Keep snoozed alerts text-only too, including notifications created by an older build.
-        guard let content = content.mutableCopy() as? UNMutableNotificationContent else { return }
-        content.attachments = []
-        if content.categoryIdentifier == snoozeCategoryIdentifier {
-            content.categoryIdentifier = textOnlySnoozeCategoryIdentifier
-        }
-
-        // remove any planned missed reading alerts
-        uNUserNotificationCenter.removePendingNotificationRequests(withIdentifiers: [AlertKind.missedreading.notificationIdentifier()])
-        
-        // replan missed reading alert, repeating with delay of snoozePeriodInMinutes
-        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(Double(snoozePeriodInMinutes) * 60.0), repeats: true)
-        
-        // create the notificationrequest
-        let notificationRequest = UNNotificationRequest(identifier: AlertKind.missedreading.notificationIdentifier(), content: content, trigger: trigger)
-        
-        // Add Request to User Notification Center
-        uNUserNotificationCenter.add(notificationRequest) { error in
-            if let error = error {
-                trace("Unable to Add Notification Request %{public}@", log: self.log, category: ConstantsLog.categoryAlertManager, type: .error, error.localizedDescription)
-            } else {
-                trace("Scheduled missed reading alert with delay (and repeat) %{public}@ minutes", log: self.log, category: ConstantsLog.categoryAlertManager, type: .info, snoozePeriodInMinutes.description)
-            }
-        }
+    /// A notification action may arrive after a new reading or a Watch handoff.
+    /// Rebuild from current rules and the latest stored value, even during a long gap.
+    private func rescheduleMissedReadingAlert() {
+        readingNotifications.clear([AlertKind.missedreading.notificationIdentifier()])
+        guard let latest = bgReadingsAccessor.getLatestBgReadings(
+            limit: 1, howOld: nil, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false
+        ).first else { return }
+        _ = checkAlertAndFire(alertKind: .missedreading, lastBgReading: latest, lastButOneBgReading: nil,
+                              lastCalibration: nil, transmitterBatteryInfo: nil)
     }
-    
+
     /// will check if the alert of type alertKind needs to be fired and also fires it, plays the sound, and if yes returns true, otherwise false
     private func checkAlertAndFire(alertKind: AlertKind, lastBgReading: BgReading?, lastButOneBgReading: BgReading?, lastCalibration: Calibration?, transmitterBatteryInfo: TransmitterBatteryInfo?, deviceStatus: NotLoopingDeviceStatus? = nil) -> Bool {
-        /// This is only for missed reading alert. How many minutes between now and the moment the snooze expires (meaning when is it not snoozed anymore)
-        ///
-        /// will be initialized later
-        var minimumDelayInSecondsToUse: Int?
-        
         let isMgDl = UserDefaults.standard.bloodGlucoseUnitIsMgDl
         let snoozeValue = getSnoozeParameters(alertKind: alertKind).getSnoozeValue()
         let snoozeAllIsActive = UserDefaults.standard.snoozeAllAlertsUntilDate.map { $0 > Date() } ?? false
         var conditionIsSuppressedBySnooze = snoozeAllIsActive
         
-        if let remainingSeconds = getSnoozeParameters(alertKind: alertKind).getSnoozeValue().remainingSeconds {
+        if let remainingSeconds = snoozeValue.remainingSeconds {
             // snoozed state is informational, not an actual alert. Moved to .debug
             trace("in checkAlertAndFire before calling getSnoozeValue for alert '%{public}@', remaining seconds = %{public}@", log: log, category: ConstantsLog.categoryAlertManager, type: .debug, alertKind.descriptionForLogging(), remainingSeconds.description)
         }
 
-        // check if snoozed
-        if snoozeValue.isSnoozed {
-            // depending on alertKind, check if the alert is snoozed. For missedreading, behaviour for snoozed alert is different than for the other alerts
-            switch alertKind {
-            case .missedreading: // any alert type that would be configured with a delay
-                if getSnoozeParameters(alertKind: alertKind).snoozePeriodInMinutes > 0, let snoozeTimeStamp = getSnoozeParameters(alertKind: alertKind).snoozeTimeStamp {
-                    minimumDelayInSecondsToUse = -Int(Date().timeIntervalSince(Date(timeInterval: TimeInterval(Double(getSnoozeParameters(alertKind: alertKind).snoozePeriodInMinutes) * 60.0), since: snoozeTimeStamp)).rawValue)
-                    trace("in checkAlertAndFire, minimumDelayInSecondsToUse = %{public}@", log: log, category: ConstantsLog.categoryAlertManager, type: .info, minimumDelayInSecondsToUse!.description)
-                } // if snoozePeriodInMinutes or snoozeTimeStamp is nil (which shouldn't be the case) continue without taking into account the snooze status
-                
-            default:
-                trace("in checkAlertAndFire, alert '%{public}@' is currently snoozed", log: log, category: ConstantsLog.categoryAlertManager, type: .info, alertKind.descriptionForLogging())
-                conditionIsSuppressedBySnooze = true
-            }
+        // A missed-reading pause defers the planned notification until its deadline.
+        if snoozeValue.isSnoozed && alertKind != .missedreading {
+            trace("in checkAlertAndFire, alert '%{public}@' is currently snoozed", log: log, category: ConstantsLog.categoryAlertManager, type: .info, alertKind.descriptionForLogging())
+            conditionIsSuppressedBySnooze = true
         }
-        
+
         // get the applicable current and next alertType from core data
         let (currentAlertEntry, nextAlertEntry) = alertEntriesAccessor.getCurrentAndNextAlertEntry(forAlertKind: alertKind, forWhen: Date(), alertTypesAccessor: alertTypesAccessor)
         
@@ -1388,18 +1365,16 @@ public class AlertManager: NSObject {
             return false
         }
         
-        // create a new property for delayInSeconds, if it's nil then set to 0 - because returnvalue might either be nil or 0, to be treated in the same way
-        var delayInSecondsToUse = delayInSeconds == nil ? 0 : delayInSeconds!
+        var delayInSecondsToUse = delayInSeconds ?? 0
         
-        // if it's a delayed alert and if the alert is snoozed, then delay is either the momoment the alert expires, or the calculated delay, the maximu of the to values
-        if let minimumDelayInSecondsToUse = minimumDelayInSecondsToUse {
-            if minimumDelayInSecondsToUse > delayInSecondsToUse {
-                // internal scheduling detail moved to debug
-                trace("    increasing delayInSecondsToUse to %{public}@, because the alert is snoozed", log: log, category: ConstantsLog.categoryAlertManager, type: .debug, minimumDelayInSecondsToUse.description)
-                delayInSecondsToUse = minimumDelayInSecondsToUse
-            }
+        if alertKind == .missedreading {
+            let now = Date()
+            let until = getSnoozeParameters(alertKind: .missedreading).activeSnoozeUntil(at: now)
+            // Never round down a pause. Even an overdue alert needs a valid repeating trigger.
+            let remaining = until.map { Int(ceil($0.timeIntervalSince(now))) } ?? 0
+            delayInSecondsToUse = max(60, delayInSecondsToUse, remaining)
         }
-        
+
         let alertMayFire = UserDefaults.standard.isMaster || (!UserDefaults.standard.isMaster && UserDefaults.standard.followerBackgroundKeepAliveType != .disabled)
         if alertNeeded && alertMayFire {
             // alert needs to be raised
@@ -1408,7 +1383,14 @@ public class AlertManager: NSObject {
             var applicableAlertType = currentAlertEntry.alertType
             
             // if delayInSecondsToUse > 0, then possibly we need to use another alertType
-            if delayInSecondsToUse > 0, let nextAlertEntry = nextAlertEntry {
+            if alertKind == .missedreading, snoozeValue.isSnoozed, nextAlertEntry != nil {
+                // A long pause can span multiple schedules or cross midnight.
+                let fireDate = Date().addingTimeInterval(TimeInterval(delayInSecondsToUse))
+                let (entry, _) = alertEntriesAccessor.getCurrentAndNextAlertEntry(
+                    forAlertKind: .missedreading, forWhen: fireDate, alertTypesAccessor: alertTypesAccessor)
+                guard !entry.isDisabled, entry.alertType.enabled else { return false }
+                applicableAlertType = entry.alertType
+            } else if delayInSecondsToUse > 0, let nextAlertEntry = nextAlertEntry {
                 // if start of nextAlertEntry < start of currentAlertEntry, then ad 24 hours, because it means the nextAlertEntry is actually the one of the day after
                 var nextAlertEntryStartValueToUse = nextAlertEntry.start
                 if nextAlertEntry.start < currentAlertEntry.start {
@@ -1421,7 +1403,7 @@ public class AlertManager: NSObject {
                 }
             }
 
-            if applicableAlertType.enabled && Self.watchOwnsAlarm(alertKind) { return false }
+            if (alertKind == .missedreading || applicableAlertType.enabled) && Self.watchOwnsAlarm(alertKind) { return false }
 
             // create the content for the alert notification, set body and text, category and also attachments and userInfo dict if available
             let content = UNMutableNotificationContent()
@@ -1636,7 +1618,7 @@ public class AlertManager: NSObject {
             } else {
                 offerHighReview = nil
             }
-            uNUserNotificationCenter.add(notificationRequest) { error in
+            readingNotifications.add(notificationRequest) { error in
                 self.handleNotificationReply(for: alertKind, context: quietRequest) {
                     if let error = error {
                         trace("Unable to Add Notification Request %{public}@", log: self.log, category: ConstantsLog.categoryAlertManager, type: .error, error.localizedDescription)

@@ -280,6 +280,8 @@ struct GlucoseChartView: View {
 
     let chartType: GlucoseChartType // shortened to chartType to make reading easier below
     let isMgDl: Bool
+    // Compare the displayed values only for dot colours. The chart and alerts retain raw limits.
+    private let displayedLimits: (urgentLow: Double, low: Double, high: Double, urgentHigh: Double)
     let urgentLowLimitInMgDl: Double
     let lowLimitInMgDl: Double
     let highLimitInMgDl: Double
@@ -341,6 +343,12 @@ struct GlucoseChartView: View {
 
         self.chartType = glucoseChartType
         self.isMgDl = isMgDl
+        self.displayedLimits = (
+            urgentLowLimitInMgDl.mgDlToMmol(mgDl: isMgDl).bgValueRounded(mgDl: isMgDl),
+            lowLimitInMgDl.mgDlToMmol(mgDl: isMgDl).bgValueRounded(mgDl: isMgDl),
+            highLimitInMgDl.mgDlToMmol(mgDl: isMgDl).bgValueRounded(mgDl: isMgDl),
+            urgentHighLimitInMgDl.mgDlToMmol(mgDl: isMgDl).bgValueRounded(mgDl: isMgDl)
+        )
         self.urgentLowLimitInMgDl = urgentLowLimitInMgDl
         self.lowLimitInMgDl = lowLimitInMgDl
         self.highLimitInMgDl = highLimitInMgDl
@@ -509,9 +517,10 @@ struct GlucoseChartView: View {
     /// - Returns: a Color object either red, yellow or green
     func bgColor(bgValueInMgDl: Double) -> Color {
         if chartType != .widgetSystemSmallStandBy || !showHighContrast {
-            if bgValueInMgDl >= urgentHighLimitInMgDl || bgValueInMgDl <= urgentLowLimitInMgDl {
+            let value = bgValueInMgDl.mgDlToMmol(mgDl: isMgDl).bgValueRounded(mgDl: isMgDl)
+            if value >= displayedLimits.urgentHigh || value <= displayedLimits.urgentLow {
                 return .red
-            } else if bgValueInMgDl >= highLimitInMgDl || bgValueInMgDl <= lowLimitInMgDl {
+            } else if value >= displayedLimits.high || value <= displayedLimits.low {
                 return .yellow
             } else {
                 return .green

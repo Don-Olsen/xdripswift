@@ -10,6 +10,75 @@ import UserNotifications
 import XCTest
 @testable import xdrip
 
+final class SensorExpiryReminderTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 2_000_000_000)
+
+    private final class Center: SensorHealthNotificationScheduling {
+        var requests: [UNNotificationRequest] = []
+        var cancelled: [String] = []
+        var removed: [String] = []
+        func add(_ request: UNNotificationRequest, withCompletionHandler callback: (@Sendable (Error?) -> Void)?) {
+            requests.append(request)
+            callback?(nil)
+        }
+        func removePendingNotificationRequests(withIdentifiers ids: [String]) { cancelled += ids }
+        func removeDeliveredNotifications(withIdentifiers ids: [String]) { removed += ids }
+    }
+
+    func testExpiryUsesElapsedDaysAndRejectsUnsupportedLifetimeOrLead() throws {
+        func plan(_ days: Double, _ hours: Int) -> SensorExpiryReminder.Plan? {
+            .init(session: "A", source: "Libre2", start: start, days: days, hours: hours)
+        }
+        let value = try XCTUnwrap(plan(15.5, 24))
+        XCTAssertEqual(value.deadline, start.addingTimeInterval(14.5 * 86400))
+        XCTAssertEqual(value.expiry.timeIntervalSince(value.deadline), 86400)
+        XCTAssertNil(plan(.infinity, 24))
+        XCTAssertNil(plan(0, 24))
+        XCTAssertNil(plan(15.5, 0))
+        XCTAssertNil(plan(15.5, 49))
+    }
+
+    @MainActor func testOneRequestRearmsForFutureDeadlineAfterOldDeadlinePassedAndCancelsOnStop() async throws {
+        let suite = "SensorExpiryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let center = Center()
+        let manager = SensorExpiryReminder(defaults: defaults, center: center)
+        let first = try XCTUnwrap(SensorExpiryReminder.Plan(session: "A", source: "Libre2", start: start, days: 15.5, hours: 24))
+        let later = try XCTUnwrap(SensorExpiryReminder.Plan(session: "A", source: "Libre2", start: start, days: 15.5, hours: 12))
+        XCTAssertFalse(defaults.bool(forKey: SensorExpiryReminder.enabledKey))
+        manager.reconcile(first, now: start)
+        manager.reconcile(first, now: start)
+        XCTAssertEqual(center.requests.count, 1)
+        XCTAssertEqual(center.requests.first?.trigger?.repeats, false)
+        let trigger = try XCTUnwrap(center.requests.first?.trigger as? UNCalendarNotificationTrigger)
+        XCTAssertEqual(trigger.dateComponents.timeZone, TimeZone(secondsFromGMT: 0))
+        manager.reconcile(later, now: first.deadline.addingTimeInterval(1))
+        for _ in 0..<50 where center.requests.count < 2 { await Task.yield() }
+        XCTAssertEqual(center.requests.map(\.identifier), Array(repeating: SensorExpiryReminder.identifier, count: 2))
+        manager.reconcile(nil)
+        for _ in 0..<50 where center.cancelled.count < 2 { await Task.yield() }
+        XCTAssertEqual(center.cancelled, [SensorExpiryReminder.identifier, SensorExpiryReminder.identifier])
+        XCTAssertEqual(center.removed, center.cancelled)
+    }
+
+    @MainActor func testRestartDoesNotFireLateAndNewSessionCanStillSchedule() throws {
+        let suite = "SensorExpiryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let center = Center()
+        let initial = try XCTUnwrap(SensorExpiryReminder.Plan(session: "A", source: "Libre2", start: start, days: 15, hours: 24))
+        SensorExpiryReminder(defaults: defaults, center: center).reconcile(initial, now: start)
+        let restored = SensorExpiryReminder(defaults: defaults, center: center)
+        restored.reconcile(initial, now: initial.deadline)
+        XCTAssertEqual(center.requests.count, 1)
+        let next = SensorExpiryReminder.Plan(session: "B", source: "Libre2", start: initial.expiry, days: 15, hours: 24)
+        restored.reconcile(next, now: initial.expiry)
+        XCTAssertEqual(center.requests.count, 2)
+        XCTAssertEqual(center.cancelled, [SensorExpiryReminder.identifier])
+    }
+}
+
 /// Covers sensor-health episode persistence, escalation, notification and recovery rules.
 final class SensorHealthIssueManagerTests: XCTestCase {
     private var defaults: UserDefaults!

@@ -1,5 +1,9 @@
 "presnooze" = "Snooze";
 "sensor" = "Sensor";
+"sensorExpiryToggle" = "Påmind mig før sensorskift";
+"sensorExpiryLead" = "%d t. før udløb";
+"sensorEndingSoonTitle" = "Sensoren udløber snart";
+"sensorEndingSoonBody" = "Sensoren forventes at udløbe %@.";
 "calibrate" = "Calibrate";
 "lock" = "Lock";
 "unlock" = "Unlock";

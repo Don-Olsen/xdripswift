@@ -1,3 +1,32 @@
+## Libre 2 Plus, widget og alarmer efter 7.1.1 (4398)
+
+Ved start af en aktiv Libre 2 Plus-forbindelse sender telefonen tilmelding
+og startkommando i samme Bluetooth-kald. Hvis første gyldige datapakke
+udebliver, kan telefonen prøve én ekstra genforbindelse efter cirka to
+minutter, når iOS giver den køretid. Kontrollen gælder samme sensor,
+forbindelse og tæller. Den afstår under passiv lytning og Watch-overtagelse.
+En gyldig pakke nulstiller forsøget. Det er ingen periodisk genstart.
+
+Widgetten springer ens opdateringer inden for fem sekunder over. Ny tid,
+rettet historik, ændret visning og udløbet IOB/COB udløser fortsat opdatering.
+Ved fornyelse beholder appen den gamle liveaktivitet, indtil iOS har
+accepteret en ny. Når liveaktivitet er slået fra, undgås gentagne nulstillinger.
+Grafpunkternes farver følger visningens afrunding. Alarmgrænserne er uændrede.
+Aktivitetsloggen henter indhold i baggrunden og laver hele tekstudtrækket
+ved kopiering eller deling.
+
+Når seneste måling er for gammel, bevares den planlagte alarm for manglende
+målinger, hvis telefonen fortsat skal advare. En individuel udsættelse
+genplanlægges fra den seneste måling. En særskilt påmindelse om sensorskift
+kan aktiveres under Sensor for en direkte sensor med kendt levetid.
+Den er som standard slået fra og kan indstilles fra 1 til 48 timer før udløb.
+
+Fysisk opfølgning mangler for genforbindelse med låst skærm, Watch-skift,
+alarmer under længere udfald og profilspring, sensorskift og fornyelse på
+låseskærmen. Batteriforbrug skal sammenlignes over ens perioder uden opladning.
+Test med syntetiske målinger fastslår hverken årsagen til et tidligere udfald
+eller en bestemt strømbesparelse.
+
 <!-- testflight-7.1.1-4398:start -->
 ### TestFlight 7.1.1 (4398)
 

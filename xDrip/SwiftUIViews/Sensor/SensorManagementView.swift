@@ -9,6 +9,21 @@
 import SwiftUI
 import Combine
 
+private struct SensorExpiryReminderControls: View {
+    @AppStorage(SensorExpiryReminder.enabledKey) private var enabled = false
+    @AppStorage(SensorExpiryReminder.hoursKey) private var hours = 24
+    let update: () -> Void
+
+    var body: some View {
+        Toggle(Texts_HomeView.sensorExpiryToggle, isOn: $enabled)
+            .onChange(of: enabled) { _ in update() }
+        if enabled {
+            Stepper(String(format: Texts_HomeView.sensorExpiryLead, hours), value: $hours, in: 1...48)
+                .onChange(of: hours) { _ in update() }
+        }
+    }
+}
+
 /// Sensor summary and the start, stop and calibration workflows opened from Home.
 ///
 /// Sensor and calibration changes are passed back to the application coordinator. The view only
@@ -138,6 +153,14 @@ struct SensorManagementView: View {
                                     Image(systemName: "chevron.right")
                                         .font(.footnote.weight(.semibold))
                                         .foregroundStyle(Color(.tertiaryLabel))
+                                }
+                            }
+                        }
+
+                        if UserDefaults.standard.isMaster {
+                            Section {
+                                SensorExpiryReminderControls {
+                                    SensorExpiryReminder.shared.refresh(sensor: activeSensorProvider(), transmitter: transmitterProvider())
                                 }
                             }
                         }

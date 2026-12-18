@@ -18,6 +18,45 @@ import SwiftUI
 import WidgetKit
 import AppIntents
 
+/// Coalesce repeated callbacks for one fresh reading. A new timestamp, a correction,
+/// a changed setting or expired therapy data must still reach WidgetKit immediately.
+struct WidgetTimelinePublication {
+    private var last: (model: WidgetSharedUserDefaultsModel, data: Data, at: Date)?
+
+    mutating func publish(_ model: WidgetSharedUserDefaultsModel, to defaults: UserDefaults?,
+                          key: String, now: Date, force: Bool = false) -> Bool {
+        if !force, let last, model.aidStatus == nil,
+           let timestamp = model.bgReadingDatesAsDouble.first,
+           last.at.timeIntervalSince1970 >= timestamp,
+           (0..<ConstantsWidgetExtension.bgReadingDateStaleInMinutes).contains(now.timeIntervalSince1970 - timestamp),
+           (0..<LiveActivityRefresh.duplicateWindow).contains(now.timeIntervalSince(last.at)),
+           defaults?.data(forKey: key) == last.data {
+            var comparable = model
+            if let previous = last.model.therapyMetrics, let next = model.therapyMetrics,
+               LiveActivityRefresh.sameMetric(previous.iob, next.iob, publishedAt: last.at, now: now),
+               LiveActivityRefresh.sameMetric(previous.cob, next.cob, publishedAt: last.at, now: now) {
+                comparable.therapyMetrics = previous
+            } else if model.therapyMetrics != nil {
+                // Even a byte-identical metric can cross its visibility deadline.
+                return store(model, to: defaults, key: key, now: now)
+            }
+            if comparable == last.model { return false }
+        }
+        return store(model, to: defaults, key: key, now: now)
+    }
+
+    private mutating func store(_ model: WidgetSharedUserDefaultsModel, to defaults: UserDefaults?,
+                                key: String, now: Date) -> Bool {
+        guard let defaults, let data = try? JSONEncoder().encode(model) else {
+            last = nil
+            return true
+        }
+        defaults.set(data, forKey: key)
+        last = (model, data, now)
+        return true
+    }
+}
+
 struct InitialCalibrationRequestGate {
     private(set) var requestedSensorID: String?
 
@@ -693,8 +732,12 @@ struct InitialCalibrationRequestGate {
             trace("*******************************************************************", log: self.log, category: ConstantsLog.categoryRootView, type: .info)
         })
         
+        NotificationCenter.default.addObserver(self, selector: #selector(restartLiveActivityWhenActive),
+            name: UIApplication.didBecomeActiveNotification, object: nil)
+
         // update the home screen when returning to the foreground
         ApplicationManager.shared.addClosureToRunWhenAppWillEnterForeground(key: applicationManagerKeyUpdateLabelsAndChart, closure: {
+            self.shouldRenewLiveActivityOnActivation = true
             // if view is appeared, view did appear will not get called when app moves to the foreground
             // so need to donate here
             IntentDonationManager.shared.donate(intent: GlucoseIntent())
@@ -705,10 +748,7 @@ struct InitialCalibrationRequestGate {
             // Schedule a call to updateLabelsAndChart when the app comes to the foreground, with a delay of 0.5 seconds. Because the application state is not immediately to .active, as a result, updates may not happen - especially the synctreatments may not happen because this may depend on the application state - by making a call just half a second later, when the status is surely = .active, the UI updates will be done correctly.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 self.completeForegroundHomeRefresh()
-                // Restart only if the app is still active after this delayed foreground refresh.
-                // A quick return to the background must keep the existing Live Activity alive:
-                // ActivityKit permits updating it there, but rejects creation of its replacement.
-                self.updateLiveActivityAndWidgets(forceRestart: UIApplication.shared.applicationState == .active)
+                self.updateLiveActivityAndWidgets(forceRestart: false)
             }
         })
         
@@ -1074,6 +1114,7 @@ struct InitialCalibrationRequestGate {
             // Once presentation dependencies are ready, reflect transmitter selection immediately
             // instead of waiting for the regular Home refresh timer or the first connection.
             if self.rootTabStateModel?.dependencies != nil {
+                self.refreshExpiryReminder()
                 self.publishRootHomeState()
             }
             
@@ -1100,6 +1141,7 @@ struct InitialCalibrationRequestGate {
         
         // setup alertmanager
         installAlertManager(AlertManager(coreDataManager: coreDataManager, soundPlayer: soundPlayer))
+        refreshExpiryReminder()
         if let alertManager {
             sensorHealthIssueManager.configure(oneOffAlarmRaiser: alertManager)
         }
@@ -1215,6 +1257,7 @@ struct InitialCalibrationRequestGate {
 
         activeSensor.startDate = detectedStartDate
         UserDefaults.standard.activeSensorStartDate = detectedStartDate
+        refreshExpiryReminder()
         coreDataManager.saveChanges()
         bgPostProcessingManager?.handleSourceContextChanged()
         sensorNoiseManager?.update(activeSensor: activeSensor)
@@ -1629,6 +1672,7 @@ struct InitialCalibrationRequestGate {
         
         switch keyPathEnum {
         case UserDefaults.Key.isMaster:
+            refreshExpiryReminder()
             changeButtonsStatusTo(enabled: UserDefaults.standard.isMaster)
             bgPostProcessingManager?.refreshSourceContext()
             
@@ -2819,6 +2863,10 @@ struct InitialCalibrationRequestGate {
         publishRootHomeState()
     }
     
+    private func refreshExpiryReminder() {
+        SensorExpiryReminder.shared.refresh(sensor: activeSensor, transmitter: bluetoothPeripheralManager?.getCGMTransmitter())
+    }
+
     /// update the data source information view and also the sensor progress view (if needed)
     private func updateDataSourceInfo(refreshHomeState: Bool = true) {
         // check if there is an active sensor connected via cgmTransmitter in master mode
@@ -2834,6 +2882,7 @@ struct InitialCalibrationRequestGate {
             UserDefaults.standard.activeSensorDescription = cgmTransmitter.cgmTransmitterType().detailedDescription()
         }
 
+        refreshExpiryReminder()
         // The state model owns all visible sensor and data-source formatting. The controller keeps
         // only the source metadata and follower timer maintenance that other app services use.
         // Independent events still publish immediately; the foreground batch publishes once
@@ -2933,6 +2982,7 @@ struct InitialCalibrationRequestGate {
         
         // assign activeSensor to newSensor
         activeSensor = newSensor
+        refreshExpiryReminder()
         sensorNoiseManager?.update(activeSensor: newSensor)
         loopManager?.shareMetadata(clearReadings: true, clearSensorState: true)
         updateLiveActivityAndWidgets(forceRestart: false)
@@ -2966,6 +3016,7 @@ struct InitialCalibrationRequestGate {
         
         // asign nil to activeSensor
         self.activeSensor = nil
+        refreshExpiryReminder()
         loopManager?.shareMetadata(clearReadings: true, sensorState: "stopped")
         
         // now that the activeSensor object has been destroyed, update (hide) the data source info
@@ -3091,6 +3142,26 @@ struct InitialCalibrationRequestGate {
         return endDate > now || confirmationUntil != nil ? endDate : nil
     }
 
+    private lazy var widgetDefaults = UserDefaults(suiteName: Bundle.main.appGroupSuiteName)
+    private var widgetPublication = WidgetTimelinePublication()
+    private var shouldRenewLiveActivityOnActivation = true
+
+    @objc private func restartLiveActivityWhenActive() {
+        guard shouldRenewLiveActivityOnActivation else { return }
+        shouldRenewLiveActivityOnActivation = false
+        guard UserDefaults.standard.liveActivityType != .disabled else { return }
+        updateLiveActivityAndWidgets(forceRestart: true)
+    }
+
+    /// Settings can add or clear this warning even without a glucose reading.
+    @discardableResult
+    static func publishWidgetWarning(_ warning: String, to defaults: UserDefaults?, bundleID: String) -> Bool {
+        let key = WidgetSharedUserDefaultsModel.keepAliveDisabledMessageKey(for: bundleID)
+        guard let defaults, (defaults.object(forKey: key) as? String) != warning else { return false }
+        defaults.set(warning, forKey: key)
+        return true
+    }
+
     /// check if the conditions are correct to start a live activity, update it, or end it
     /// also update the widget data stored in user defaults
     private func updateLiveActivityAndWidgets(forceRestart: Bool, therapyMetrics: TherapyMetricsSnapshot? = nil, sensorStartDate: Date? = nil) {
@@ -3105,14 +3176,8 @@ struct InitialCalibrationRequestGate {
             ? "\(Texts_SettingsView.labelfollowerKeepAliveType) \(Texts_SettingsView.followerKeepAliveTypeDisabled)"
             : ""
 
-        // Publish this independently from glucose so a Settings change can add or remove the
-        // warning even when there is no fresh reading payload to rebuild.
-        UserDefaults.storeInSharedUserDefaults(
-            value: keepAliveDisabledMessage,
-            forKey: WidgetSharedUserDefaultsModel.keepAliveDisabledMessageKey(
-                for: Bundle.main.mainAppBundleIdentifier
-            )
-        )
+        let warningChanged = Self.publishWidgetWarning(keepAliveDisabledMessage, to: widgetDefaults, bundleID: Bundle.main.mainAppBundleIdentifier)
+        var reloadWidget = true
 
         if let bgReadingsAccessor = self.bgReadingsAccessor {
             
@@ -3220,19 +3285,19 @@ struct InitialCalibrationRequestGate {
                 
                 // store the model in the shared user defaults using a name that is uniquely specific to this copy of the app as installed on
                 // the user's device - this allows several copies of the app to be installed without cross-contamination of widget data
-                if !bgReadingValues.isEmpty, let widgetData = try? JSONEncoder().encode(widgetSharedUserDefaultsModel) {
-                    UserDefaults.storeInSharedUserDefaults(
-                        value: widgetData,
-                        forKey: WidgetSharedUserDefaultsModel.widgetDataKey(
-                            for: Bundle.main.mainAppBundleIdentifier
-                        )
-                    )
+                if !bgReadingValues.isEmpty {
+                    reloadWidget = widgetPublication.publish(widgetSharedUserDefaultsModel, to: widgetDefaults,
+                        key: WidgetSharedUserDefaultsModel.widgetDataKey(for: Bundle.main.mainAppBundleIdentifier),
+                        now: Date(), force: warningChanged || sensorWarmupEndDate != nil)
+                } else {
+                    widgetPublication = WidgetTimelinePublication()
                 }
             } else {
+                widgetPublication = WidgetTimelinePublication()
                 Task { await LiveActivityManager.shared.endAllActivities() }
             }
         }
-        WidgetCenter.shared.reloadAllTimelines()
+        if reloadWidget { WidgetCenter.shared.reloadAllTimelines() }
     }
     
     // updates the toolbar UI to show the current snooze status of the app
@@ -3722,6 +3787,8 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
             // banner avoids showing the same title and message twice. A terminal failure remains
             // a real alarm, so it may still make its one-off sound and remain in Notification Center.
             completionHandler(isTerminal ? [.sound, .list] : [])
+        } else if notification.request.identifier == SensorExpiryReminder.identifier {
+            completionHandler([.banner, .list, .sound])
         } else if notification.request.identifier.hasPrefix(PlannedMealReminder.identifierPrefix) {
             completionHandler([.banner, .list, .sound])
         } else if notification.request.identifier.hasPrefix(PizzaSplitReminder.identifierPrefix) {
