@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4399:start -->
+### TestFlight 7.1.1 (4399)
+
+- Kildecommit og tag: `a26d8e4b98e2ea418edd774f2a9d6e9b6c7c19e8` / `testflight-7.1.1-4399`.
+- Tests: 2282/2282 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-18T16:27:04.091555+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/8a0f1d5b-de06-4c44-a50a-fd363bb6773c).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4399:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Libre 2 Plus, widget og alarmer efter 7.1.1 (4398)
 
 Ved start af en aktiv Libre 2 Plus-forbindelse sender telefonen tilmelding
