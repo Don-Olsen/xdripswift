@@ -182,22 +182,38 @@ struct HealthKitExportReading: Codable, Equatable {
     }
 }
 
-/// Keep only row identities from the most recent correction batch. Re-read the current
-/// value on the main context for every attempt, including retries. The durable queue
-/// deliberately contains no Core Data references.
+/// Keep transient identities for queued corrections, never their values or managed objects.
+/// A new smoothing pass can arrive while earlier corrections are waiting for unlock.
 struct HealthKitReplacementLookup {
     private var rowIDs: [String: NSManagedObjectID] = [:]
 
-    mutating func beginBatch() {
-        rowIDs.removeAll(keepingCapacity: true)
+    mutating func beginBatch(retaining pending: [HealthKitExportReading] = []) {
+        guard !pending.isEmpty else {
+            rowIDs.removeAll(keepingCapacity: true)
+            return
+        }
+        let pendingIDs = Set(pending.map(\.id))
+        rowIDs = rowIDs.filter { pendingIDs.contains($0.key) }
     }
 
     mutating func remember(id: String, objectID: NSManagedObjectID) {
-        guard !objectID.isTemporaryID else { return }
-        rowIDs[id] = objectID
+        rowIDs[id] = objectID.isTemporaryID ? nil : objectID
+    }
+
+    /// Only read an already materialized row on the main context. Recheck eligibility
+    /// even on retries. A fault or stale key must go through the throwing fetch below.
+    func registered(id: String, in core: CoreDataManager) -> BgReading? {
+        let context = core.mainManagedObjectContext
+        guard let objectID = rowIDs[id], core.ownsStore(of: objectID),
+              let row = context.registeredObject(for: objectID) as? BgReading,
+              row.managedObjectContext === context, !row.isDeleted, !row.isFault,
+              row.id == id, row.calculatedValue > 0, !row.isSuppressedByFiveMinuteCadence
+        else { return nil }
+        return row
     }
 
     func current(id: String, in core: CoreDataManager) throws -> BgReading? {
+        if let row = registered(id: id, in: core) { return row }
         let context = core.mainManagedObjectContext
         let request = BgReading.fetchRequest()
         request.fetchLimit = 1
@@ -767,7 +783,7 @@ public class HealthKitManager: NSObject {
             return
         }
         
-        replacementLookup.beginBatch()
+        replacementLookup.beginBatch(retaining: replacementQueue.entries)
         for bgReading in bgReadings where bgReading.isValidForDownstream {
             replacementLookup.remember(id: bgReading.id, objectID: bgReading.objectID)
             replacementQueue.enqueue(id: bgReading.id, timeStamp: bgReading.timeStamp, value: bgReading.finalValue, now: Date())

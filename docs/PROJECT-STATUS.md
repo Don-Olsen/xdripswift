@@ -1,3 +1,22 @@
+## Batteriforbrug efter 7.1.1 (4399)
+
+Prognosen genbruger det første opslag i samme synkrone kald og begrænser
+søgningen til de seneste minutter. Aldersgrænsen på 330 sekunder og den
+nye kontrol efter asynkron beregning er bevaret. HealthKit kan genbruge
+allerede indlæste rækker for ventende rettelser og kontrollere deres
+aktuelle værdier. Ved genstart eller manglende række bruges databaseopslaget.
+
+På en aktiv, synlig Hjem-skærm flytter graferne stadig tidsvinduet hvert
+15. sekund. Timeren henter kun data, når grafens seneste dataopslag er
+mindst et minut gammelt, eller uret er stillet tilbage. Uden et ændringssignal
+kan der derfor gå op til cirka 75 sekunder mellem opslag ved normal timerdrift.
+Nye målinger, rettelser og genåbning udløser fortsat opdatering direkte.
+
+Sensorens minutinterval, Bluetooth og alarmgrænser er uændrede.
+Batterigevinsten skal måles på fysisk iPhone med sammenlignelig brug og
+samme indstilling for liveaktivitet. Kontrollér også løbende målinger med
+låst skærm, grafen ved genåbning og ventende rettelser efter oplåsning.
+
 <!-- testflight-7.1.1-4399:start -->
 ### TestFlight 7.1.1 (4399)
 

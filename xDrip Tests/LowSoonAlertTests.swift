@@ -2,6 +2,56 @@ import XCTest
 import UserNotifications
 @testable import xdrip
 
+final class LowSoonReadingLookupTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    @MainActor func testFreshnessIsInclusiveAndCheckedAgainAfterTheLookup() {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let accessor = BgReadingsAccessor(coreDataManager: core)
+        let context = core.mainManagedObjectContext
+        let sensor = Sensor(startDate: now.addingTimeInterval(-3600), nsManagedObjectContext: context)
+        let row = BgReading(timeStamp: now.addingTimeInterval(-330), sensor: sensor, calibration: nil,
+                            rawData: 100, deviceName: "Synthetic", nsManagedObjectContext: context)
+        row.calculatedValue = 100
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertEqual(RootApplicationCoordinator.latestLowSoonReading(using: accessor) { self.now }?.id, row.id)
+        var clock = now
+        let expired = RootApplicationCoordinator.latestLowSoonReading(using: accessor) {
+            defer { clock = clock.addingTimeInterval(0.1) }
+            return clock
+        }
+        XCTAssertNil(expired)
+        XCTAssertNil(RootApplicationCoordinator.latestLowSoonReading(using: accessor) { self.now.addingTimeInterval(600) })
+    }
+
+    @MainActor func testFreshLookupSeesCorrectionsAndDoesNotFallBackFromAFutureReading() {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let accessor = BgReadingsAccessor(coreDataManager: core)
+        let context = core.mainManagedObjectContext
+        let sensor = Sensor(startDate: now.addingTimeInterval(-3600), nsManagedObjectContext: context)
+        func add(_ offset: TimeInterval) -> BgReading {
+            let row = BgReading(timeStamp: now.addingTimeInterval(offset), sensor: sensor, calibration: nil,
+                                rawData: 100, deviceName: "Synthetic", nsManagedObjectContext: context)
+            row.calculatedValue = 100
+            return row
+        }
+        func latest() -> BgReading? {
+            RootApplicationCoordinator.latestLowSoonReading(using: accessor) { self.now }
+        }
+        let first = add(-60)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertEqual(latest()?.id, first.id)
+        first.calculatedValue = 105
+        XCTAssertEqual(latest()?.finalValue, 105)
+        let current = add(0)
+        XCTAssertEqual(latest()?.id, current.id)
+        let future = add(1)
+        XCTAssertNil(latest())
+        future.isSuppressedByFiveMinuteCadence = true
+        XCTAssertEqual(latest()?.id, current.id)
+    }
+}
+
 final class ReadingAlertRefreshTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private let maximumAge = ConstantsFollower.maximumBgReadingAgeForAlertsInSeconds

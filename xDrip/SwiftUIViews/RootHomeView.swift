@@ -13,6 +13,26 @@ import OSLog
 private let homeCalculatorShortcutLog = OSLog(subsystem: ConstantsLog.subSystem,
     category: ConstantsLog.categoryRootView)
 
+/// Only timer-driven reads are paced. New readings, edits, gap fills, scrolling and
+/// activation still go directly through the chart managers.
+enum RootHomeChartRefresh {
+    static func timerIsActive(isVisible: Bool, phase: ScenePhase) -> Bool {
+        isVisible && phase == .active
+    }
+
+    static func needsTailLoad(cachedThrough: Date, now: Date) -> Bool {
+        // A clock correction must not leave the displayed window stuck in the future.
+        let age = now.timeIntervalSince(cachedThrough)
+        return age < 0 || age >= 60
+    }
+
+    /// Slide the overview with the live clock, keeping its actual cache bounds separate.
+    static func overviewWindow(_ state: GlucoseChartState, at now: Date) -> (start: Date, end: Date) {
+        let end = max(state.endDate, now)
+        return (state.startDate.addingTimeInterval(end.timeIntervalSince(state.endDate)), end)
+    }
+}
+
 /// Inputs that must still match before a completed forecast can remain on screen.
 struct RootHomeForecastContext: Equatable {
     var therapyRevision: Int
@@ -258,7 +278,7 @@ struct RootHomeView: View {
     @State private var forecastPresentation = RootHomeForecastPresentationState()
     @State private var forecastHomeIsVisible = false
     @State private var forecastDataRevision = 0
-    @State private var forecastFreshnessCheckTime = Date()
+    @State private var homePresentationTime = Date()
     @State private var confirmedForecastNonHealthRevision = 0
     @State private var forecastReadyTherapyRevision: Int?
     @AppStorage(UserDefaults.Key.glucoseForecastHorizonMinutes.rawValue) private var forecastHorizonMinutes = 60
@@ -379,7 +399,7 @@ struct RootHomeView: View {
         .onAppear {
             forecastHomeIsVisible = true
             calculatorApplicationIsActive = UIApplication.shared.applicationState == .active
-            forecastFreshnessCheckTime = Date()
+            homePresentationTime = Date()
             healthTherapySelectionSignature = currentHealthTherapySelectionSignature
             scrollCoordinator.resetToNow()
             if state.usesScreenLockNightLayout {
@@ -407,13 +427,11 @@ struct RootHomeView: View {
             historicalDataCache.cleanUpMemory()
         }
         .onReceive(chartRefreshTimer) { _ in
-            let now = Date()
-            forecastFreshnessCheckTime = now
-            refreshCurrentTimeRangeIfNeeded(showsLoading: false)
-            requestMiniChartState(forceReset: false)
+            guard RootHomeChartRefresh.timerIsActive(isVisible: forecastHomeIsVisible, phase: scenePhase) else { return }
+            refreshChartsForTimer(at: Date())
         }
         .onReceive(NotificationCenter.default.publisher(for: HealthKitTherapyImportManager.statusDidChange)) { _ in
-            forecastFreshnessCheckTime = Date()
+            homePresentationTime = Date()
             let signature = currentHealthTherapySelectionSignature
             if signature != healthTherapySelectionSignature {
                 healthTherapySelectionSignature = signature
@@ -492,7 +510,7 @@ struct RootHomeView: View {
                 catch { return }
             }
             guard !Task.isCancelled else { return }
-            forecastFreshnessCheckTime = Date()
+            homePresentationTime = Date()
             TherapyMetricsManager.shared.publishStatusChange()
         }
         .task(id: scenePhase == .active ? TherapyMetricsManager.shared.pendingHomeTreatmentCommitState()?.generation : nil) {
@@ -504,11 +522,11 @@ struct RootHomeView: View {
                 catch { return }
             }
             guard !Task.isCancelled else { return }
-            forecastFreshnessCheckTime = Date()
+            homePresentationTime = Date()
             TherapyMetricsManager.shared.publishStatusChange()
         }
         .onReceive(clockRefreshTimer) { _ in
-            if state.visibility.showsClock {
+            if state.visibility.showsClock && RootHomeChartRefresh.timerIsActive(isVisible: forecastHomeIsVisible, phase: scenePhase) {
                 stateModel.updateClock()
             }
         }
@@ -605,7 +623,7 @@ struct RootHomeView: View {
         .onChange(of: scenePhase) { newPhase in
             guard newPhase == .active else { return }
 
-            forecastFreshnessCheckTime = Date()
+            homePresentationTime = Date()
             // Opening the calculator already resets Home to now. Avoid doing that twice
             // when a shortcut arrives during the foreground transition.
             if penCalculatorQuickActionRequest == nil || !calculatorQuickActionIsReady {
@@ -1355,7 +1373,7 @@ struct RootHomeView: View {
             pendingCommit: TherapyMetricsManager.shared.pendingHomeTreatmentCommitState(),
             nonHealthTreatmentUnchanged: confirmedForecastNonHealthRevision
                 == TherapyMetricsManager.shared.nonHealthTreatmentChangeRevision,
-            at: max(Date(), forecastFreshnessCheckTime)
+            at: max(Date(), homePresentationTime)
         )
     }
 
@@ -1603,10 +1621,11 @@ struct RootHomeView: View {
 
     private var miniChartState: GlucoseChartState {
         let state = miniChartStateManager.state
+        let window = RootHomeChartRefresh.overviewWindow(state, at: homePresentationTime)
 
         return GlucoseChartState(
-            startDate: state.startDate,
-            endDate: state.endDate,
+            startDate: window.start,
+            endDate: window.end,
             dataStartDate: state.dataStartDate,
             dataEndDate: state.dataEndDate,
             bgReadingValues: state.bgReadingValues,
@@ -1724,10 +1743,18 @@ struct RootHomeView: View {
         selectedRange = orientationRange
     }
 
-    private func refreshCurrentTimeRangeIfNeeded(showsLoading: Bool = true) {
-        guard scrollCoordinator.refreshCurrentTimeRangeIfNeeded() else { return }
-
-        requestChartState(forceReset: false, showsLoading: showsLoading)
+    private func refreshChartsForTimer(at now: Date) {
+        // Advance the live viewport and expire stale forecasts on every visible tick,
+        // even if a recent event already brought one or both caches up to date.
+        homePresentationTime = now
+        if scrollCoordinator.refreshCurrentTimeRangeIfNeeded(at: now),
+           RootHomeChartRefresh.needsTailLoad(cachedThrough: glucoseChartStateManager.state.dataEndDate, now: now) {
+            requestChartState(forceReset: false, showsLoading: false)
+        }
+        if state.visibility.showsMiniChart,
+           RootHomeChartRefresh.needsTailLoad(cachedThrough: miniChartStateManager.state.dataEndDate, now: now) {
+            requestMiniChartState(forceReset: false)
+        }
     }
 
     private func requestChartStateIfNeeded() {

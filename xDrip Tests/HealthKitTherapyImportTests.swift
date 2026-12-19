@@ -191,6 +191,46 @@ final class HealthKitTherapyImportTests: XCTestCase {
     }
 
     @MainActor
+    func testReplacementLookupRetainsOnlyPendingKeysAcrossOverlappingBatches() throws {
+        let core = try exportSQLiteStack()
+        let context = core.mainManagedObjectContext
+        let now = Date()
+        let sensor = Sensor(startDate: now, nsManagedObjectContext: context)
+        let first = exportRow("first", at: now.addingTimeInterval(-60), sensor: sensor, context: context)
+        let next = exportRow("next", at: now, sensor: sensor, context: context)
+        try context.obtainPermanentIDs(for: [sensor, first, next])
+        XCTAssertTrue(core.saveChangesSynchronously())
+        var queue = HealthKitReplacementQueue()
+        var lookup = HealthKitReplacementLookup()
+        for row in [first, next] {
+            lookup.beginBatch(retaining: queue.entries)
+            lookup.remember(id: row.id, objectID: row.objectID)
+            queue.enqueue(id: row.id, timeStamp: row.timeStamp, value: row.finalValue, now: now)
+        }
+        let original = try XCTUnwrap(queue.entries.first)
+        XCTAssertTrue(lookup.registered(id: "first", in: core) === first)
+        first.smoothedValue = 120
+        let retry = try XCTUnwrap(lookup.current(id: "first", in: core))
+        queue.enqueue(id: retry.id, timeStamp: retry.timeStamp, value: retry.finalValue, now: now)
+        queue.confirm(original)
+        let corrected = try XCTUnwrap(queue.entries.first)
+        XCTAssertEqual(corrected.value, 120)
+        XCTAssertGreaterThan(corrected.revision, original.revision)
+        queue.confirm(corrected)
+        lookup.beginBatch(retaining: queue.entries)
+        XCTAssertNil(lookup.registered(id: "first", in: core))
+        XCTAssertTrue(lookup.registered(id: "next", in: core) === next)
+        let nextID = next.objectID
+        context.refresh(next, mergeChanges: false)
+        XCTAssertNil(lookup.registered(id: "next", in: core))
+        XCTAssertEqual(try lookup.current(id: "next", in: core)?.finalValue, 100)
+        context.reset()
+        XCTAssertNil(lookup.registered(id: "next", in: core))
+        XCTAssertEqual(try lookup.current(id: "next", in: core)?.objectID, nextID)
+        XCTAssertEqual(try HealthKitReplacementLookup().current(id: "next", in: core)?.objectID, nextID)
+    }
+
+    @MainActor
     func testReplacementLookupRechecksEditsSuppressionDeletionAndStaleKeys() throws {
         let core = try exportSQLiteStack()
         let context = core.mainManagedObjectContext

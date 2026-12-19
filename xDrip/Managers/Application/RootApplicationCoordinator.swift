@@ -270,6 +270,7 @@ struct InitialCalibrationRequestGate {
     private var therapyMetricsObserver: NSObjectProtocol?
     private var lowSoonImportObserver: NSObjectProtocol?
     private var lowSoonForecastAdapter: GlucoseForecastDataAdapter?
+    private static let maximumLowSoonReadingAge: TimeInterval = 330
     private struct LowSoonReadingReference: Equatable {
         let id: String
         let measuredAt: Date
@@ -2548,7 +2549,7 @@ struct InitialCalibrationRequestGate {
                 lowSoonPendingReference = reading
                 lowSoonCompletedID = nil
             }
-            requestLowSoonRetry()
+            requestLowSoonRetry(using: reading)
         }
         let now = Date()
         let skipped: [(LowSoonReadingReference, String)] = accepted.compactMap { row in
@@ -2557,7 +2558,7 @@ struct InitialCalibrationRequestGate {
             if row.isSuppressedByFiveMinuteCadence { reason = "suppressedByCadence" }
             else if !row.isValidForDownstream { reason = "invalidReading" }
             else if row.timeStamp > now { reason = "futureReading" }
-            else if now.timeIntervalSince(row.timeStamp) > 330 { reason = "staleReading" }
+            else if now.timeIntervalSince(row.timeStamp) > Self.maximumLowSoonReadingAge { reason = "staleReading" }
             else { reason = "supersededReading" }
             return (LowSoonReadingReference(row), reason)
         }
@@ -2585,29 +2586,37 @@ struct InitialCalibrationRequestGate {
 
     private func currentLowSoonReference() -> LowSoonReadingReference? {
         guard let accessor = bgReadingsAccessor,
-              let latest = accessor.getLatestBgReadings(limit: 1, howOld: nil,
+              let latest = Self.latestLowSoonReading(using: accessor) else { return nil }
+        return LowSoonReadingReference(latest)
+    }
+
+    static func latestLowSoonReading(using accessor: BgReadingsAccessor, now: () -> Date = { Date() }) -> BgReading? {
+        // The fetch uses a strict lower bound. Include the boundary second and check
+        // age again after the fetch. Never skip a future newest row in favour of an older one.
+        let from = now().addingTimeInterval(-maximumLowSoonReadingAge - 1)
+        guard let latest = accessor.getLatestBgReadings(limit: 1, fromDate: from,
                                                         forSensor: nil, ignoreRawData: true,
                                                         ignoreCalculatedValue: false).first,
               latest.isValidForDownstream,
-              latest.finalValue.isFinite, latest.finalValue > 0,
-              Date().timeIntervalSince(latest.timeStamp) >= 0,
-              Date().timeIntervalSince(latest.timeStamp) <= 330 else { return nil }
-        return LowSoonReadingReference(latest)
+              latest.finalValue.isFinite, latest.finalValue > 0 else { return nil }
+        let age = now().timeIntervalSince(latest.timeStamp)
+        return (0...maximumLowSoonReadingAge).contains(age) ? latest : nil
     }
 
     /// Import and treatment commits are event-driven. If they were incomplete at the first
     /// attempt, this retries the same fresh reading when they finish, without a polling timer.
-    private func requestLowSoonRetry() {
+    private func requestLowSoonRetry(using fresh: LowSoonReadingReference? = nil) {
         if lowSoonInFlightID != nil {
+            // Only reuse a lookup synchronously. Deferred retries always read again.
             lowSoonRetryAfterFlight = true
         } else {
-            retryLowSoonIfPending()
+            retryLowSoonIfPending(using: fresh)
         }
     }
 
-    private func retryLowSoonIfPending() {
+    private func retryLowSoonIfPending(using fresh: LowSoonReadingReference? = nil) {
         guard lowSoonPendingReference != nil,
-              let current = currentLowSoonReference(),
+              let current = fresh ?? currentLowSoonReference(),
               let coreDataManager else { return }
         if lowSoonPendingReference != current {
             lowSoonPendingReference = current
@@ -2654,7 +2663,9 @@ struct InitialCalibrationRequestGate {
                     pending.record(at: .now, highLimit: nil, outcome: nil, sharedSkip: "referenceNoLongerCurrent")
                     // A same-ID reading may have been reprocessed or recalibrated while the
                     // worker ran. Never use its older forecast; evaluate the new finalValue.
-                    if self.currentLowSoonReference() != nil || retry {
+                    if let replacement = self.currentLowSoonReference() {
+                        self.retryLowSoonIfPending(using: replacement)
+                    } else if retry {
                         self.retryLowSoonIfPending()
                     }
                     return

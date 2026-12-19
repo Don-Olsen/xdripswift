@@ -775,6 +775,38 @@ final class GlucoseChartYAxisRetentionTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testHomeChartTimerOnlyRefreshesVisibleActiveHomeAndPacesEachCacheIndependently() {
+        XCTAssertFalse(RootHomeChartRefresh.timerIsActive(isVisible: false, phase: .active))
+        XCTAssertFalse(RootHomeChartRefresh.timerIsActive(isVisible: true, phase: .inactive))
+        XCTAssertFalse(RootHomeChartRefresh.timerIsActive(isVisible: true, phase: .background))
+        XCTAssertTrue(RootHomeChartRefresh.timerIsActive(isVisible: true, phase: .active))
+
+        let cached = Date(timeIntervalSince1970: 1_700_000_000)
+        let ticks = [15, 30, 45, 60].map { cached.addingTimeInterval(TimeInterval($0)) }
+        XCTAssertEqual(ticks.map { RootHomeChartRefresh.needsTailLoad(cachedThrough: cached, now: $0) },
+                       [false, false, false, true])
+        // A data-change refresh in one manager must not postpone the other manager's poll.
+        XCTAssertFalse(RootHomeChartRefresh.needsTailLoad(cachedThrough: ticks[2], now: ticks[3]))
+        XCTAssertTrue(RootHomeChartRefresh.needsTailLoad(cachedThrough: cached, now: ticks[3]))
+        XCTAssertTrue(RootHomeChartRefresh.needsTailLoad(cachedThrough: ticks[3], now: cached),
+                      "Recover after a backwards clock correction")
+    }
+
+    @MainActor
+    func testHomeOverviewAdvancesWithoutClaimingNewDataOrRewindingAfterAnEvent() {
+        let end = Date(timeIntervalSince1970: 1_700_000_000)
+        let start = end.addingTimeInterval(-12 * 3600)
+        let state = GlucoseChartState.empty(startDate: start, endDate: end)
+        let tick = RootHomeChartRefresh.overviewWindow(state, at: end.addingTimeInterval(15))
+        XCTAssertEqual(tick.start, start.addingTimeInterval(15))
+        XCTAssertEqual(tick.end, end.addingTimeInterval(15))
+        XCTAssertEqual(state.dataEndDate, end)
+        let newerEvent = RootHomeChartRefresh.overviewWindow(state, at: end.addingTimeInterval(-15))
+        XCTAssertEqual(newerEvent.start, start)
+        XCTAssertEqual(newerEvent.end, end)
+    }
+
     func testLiveChartRefreshUsesOneRangeAndLeavesTimerAndHistoricalLoadsIndependent() {
         let cachedThrough = Date(timeIntervalSince1970: 1_700_000_000)
         let cachedFrom = cachedThrough.addingTimeInterval(-12 * 3600)
