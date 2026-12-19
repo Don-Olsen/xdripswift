@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4400:start -->
+### TestFlight 7.1.1 (4400)
+
+- Kildecommit og tag: `87a67feb2e60b86e2bee9e801c96963b7218417c` / `testflight-7.1.1-4400`.
+- Tests: 2287/2287 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-19T13:00:22.872576+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/9445696f-cb9c-4714-bb8d-d7fdb60217e1).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4400:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Batteriforbrug efter 7.1.1 (4399)
 
 Prognosen genbruger det første opslag i samme synkrone kald og begrænser
