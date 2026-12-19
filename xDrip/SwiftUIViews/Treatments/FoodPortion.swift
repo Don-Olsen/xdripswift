@@ -433,7 +433,7 @@ struct FoodReview {
 
     /// A calculator draft may differ from the stored favorite, including when
     /// it is a completely new scan. Keep the saved snapshot for the Log guard.
-    init?(editing meal: PenFavoriteMeal, original: PenFavoriteMeal?) {
+    init?(editing meal: PenFavoriteMeal, original: PenFavoriteMeal?, calculatorGrams: Double? = nil) {
         guard let food = meal.food, food.calculatedGrams != nil,
               food.barcode == nil || food.parts.count == 1,
               original == nil || original?.id == meal.id else { return nil }
@@ -446,6 +446,13 @@ struct FoodReview {
         self.original = original
         if original == nil { autoMatchedNames = nil }
         lastCorrection = nil
+        // A diary copy has no library original. Offer the existing total only
+        // while the same ingredients and quantities are still on screen.
+        if let calculatorGrams, let portion, let total = portion.calculatedGrams,
+           abs(calculatorGrams - total) > 0.000001 {
+            editedParts = portion.parts
+            lastCorrection = calculatorGrams
+        }
     }
 
     /// Saving a recipe is an explicit library-only action. Photo corrections
@@ -462,13 +469,14 @@ struct FoodReview {
 
     var previousGrams: Double? {
         guard let previous = lastCorrection, previous > 0, previous <= 500,
-              let portion, let prior = original?.food?.parts else { return nil }
+              let portion, let prior = editedParts ?? original?.food?.parts else { return nil }
         if autoMatchedNames != nil {
             guard portion.parts.count == prior.count, Set(portion.parts) == Set(prior) else { return nil }
         } else if portion.parts != prior { return nil }
         return previous
     }
 
+    private var editedParts: [FoodPortion.Part]?
     private var autoMatchedNames: [String]?
     private var originalPhotoLines: [FoodLine]?
     private var singlePhotoItem: FoodPlateItem?
@@ -622,6 +630,7 @@ struct FoodReview {
     }
 
     mutating func restore(_ meal: PenFavoriteMeal) {
+        editedParts = nil
         originalPhotoLines = nil
         singlePhotoItem = nil
         singleVolumeML = nil

@@ -51,6 +51,7 @@ struct TreatmentsView: View {
                 calculatorReminderMealUUID = nil
                 showsPenCalculator = true
             },
+            onRepeatMeal: openDiaryMeal,
             onSelectTreatment: { treatment in
                 treatmentEditorState = .edit(treatment)
             }
@@ -155,6 +156,19 @@ struct TreatmentsView: View {
         }
     }
 
+    private func openDiaryMeal(_ item: MealDiaryDay.Item) -> Bool {
+        guard isVisible, scenePhase == .active, !showsPenCalculator, treatmentEditorState == nil,
+              openingMealReminder == nil, mealNotice == nil, basalNotice == nil,
+              let entry = viewModel.diaryEntryForReuse(item) else { return false }
+        let draft = PenDoseCalculatorViewModel(coreDataManager: viewModel.coreDataManager,
+            automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true)
+        guard draft.useDiaryMeal(entry) else { return false }
+        foodDraft = draft
+        calculatorReminderMealUUID = nil
+        showsPenCalculator = true
+        return true
+    }
+
     private func acknowledgeMealPresentation(uuid: String?, pizza: Bool) {
         guard let request = openingMealReminder, request.uuid == uuid, request.pizza == pizza else { return }
         if pizza { PizzaSplitReminder.clearPendingOpenUUID(request.uuid) }
@@ -247,12 +261,14 @@ struct TreatmentsListView: View {
     @State private var proposedName = ""
     @State private var nameSaveFailed = false
     @State private var photoRemovalFailed = false
+    @State private var reuseFailed = false
     private let topScrollAnchorID = "treatmentsTop"
     private let scrollToTopButtonThresholdIndex = 4
 
     let onAddTreatment: () -> Void
     let onQuickCarbs: (Double) -> Void
     let onPenCalculator: () -> Void
+    let onRepeatMeal: (MealDiaryDay.Item) -> Bool
     let onSelectTreatment: (TreatmentSnapshot) -> Void
 
     // MARK: - SwiftUI views
@@ -273,7 +289,7 @@ struct TreatmentsListView: View {
                 }
                 .background(Color(.systemGroupedBackground).ignoresSafeArea())
 
-                if showScrollToTopButton {
+                if showScrollToTopButton, viewModel.mealDiary == nil {
                     Button {
                         withAnimation {
                             if !dynamicTypeSize.isAccessibilitySize, let firstTreatment = viewModel.filteredTreatments.first {
@@ -355,25 +371,49 @@ struct TreatmentsListView: View {
     private var historyHeader: some View {
         VStack(spacing: 6) {
             controlsCard
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    quickCarbohydrateButton.fixedSize(horizontal: true, vertical: false)
-                    penCalculatorButton.fixedSize(horizontal: true, vertical: false)
-                }
-                VStack(spacing: 6) {
-                    quickCarbohydrateButton
-                    penCalculatorButton
+            if let diary = viewModel.mealDiary {
+                diaryTotal(diary)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        quickCarbohydrateButton.fixedSize(horizontal: true, vertical: false)
+                        penCalculatorButton.fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(spacing: 6) {
+                        quickCarbohydrateButton
+                        penCalculatorButton
+                    }
                 }
             }
         }
+    }
+
+    private func diaryTotal(_ diary: MealDiaryDay) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Dagens kulhydrat").font(.caption).foregroundStyle(.secondary)
+                Text("\(PenDoseDisplayFormatter.carbs(diary.carbs)) g")
+                    .font(.title3.weight(.semibold)).monospacedDigit()
+            }
+            .accessibilityElement(children: .combine)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            penCalculatorButton
+        }
+        .padding(.leading, 8)
     }
 
     private var ipadContent: some View {
         HStack(alignment: .top, spacing: 18) {
             VStack(spacing: 16) {
                 controlsCard
-                quickCarbohydrateButton
-                penCalculatorButton
+                if let diary = viewModel.mealDiary {
+                    diaryTotal(diary)
+                } else {
+                    quickCarbohydrateButton
+                    penCalculatorButton
+                }
 
                 VStack(alignment: .leading, spacing: 8) {
                     Label(
@@ -404,9 +444,19 @@ struct TreatmentsListView: View {
     }
 
     private var controlsCard: some View {
-        TreatmentsControlsCard(viewModel: viewModel)
-            .id(topScrollAnchorID)
-            .onAppear { showScrollToTopButton = false }
+        VStack(spacing: 8) {
+            Picker("Vis historik", selection: Binding(
+                get: { viewModel.mealDiary != nil }, set: viewModel.showMealDiary
+            )) {
+                Text("Behandlinger").tag(false)
+                Text("Maddagbog").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("history.mode")
+            TreatmentsControlsCard(viewModel: viewModel)
+        }
+        .id(topScrollAnchorID)
+        .onAppear { showScrollToTopButton = false }
     }
 
     @ViewBuilder private var quickCarbohydrateButton: some View {
@@ -469,7 +519,9 @@ struct TreatmentsListView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
-            if !viewModel.filteredTreatments.isEmpty {
+            if let diary = viewModel.mealDiary {
+                diarySections(diary)
+            } else if !viewModel.filteredTreatments.isEmpty {
                 ForEach(Array(viewModel.filteredTreatments.enumerated()), id: \.element.objectID) { index, treatment in
                     treatmentRow(for: treatment)
                         .id(treatment.objectID)
@@ -524,6 +576,11 @@ struct TreatmentsListView: View {
         .background(Color(.systemGroupedBackground))
         .padding(.horizontal, horizontalPadding)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .alert("Måltidet kunne ikke genbruges", isPresented: $reuseFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Kontrollér den opdaterede maddagbog, og prøv igen. Der er ikke registreret noget.")
+        }
         .confirmationDialog("Slet denne behandling?", isPresented: Binding(
             get: { pendingLocalDeletion != nil },
             set: { if !$0 { pendingLocalDeletion = nil } }
@@ -564,6 +621,36 @@ struct TreatmentsListView: View {
         }
     }
 
+    @ViewBuilder private func diarySections(_ diary: MealDiaryDay) -> some View {
+        if diary.groups.isEmpty {
+            Label("Ingen måltider registreret denne dag", systemImage: "fork.knife")
+                .foregroundStyle(.secondary)
+                .listRowBackground(Color.clear)
+        }
+        ForEach(diary.groups) { group in
+            Section {
+                ForEach(group.items) { item in
+                    DiaryMealRow(item: item, onRepeat: {
+                        guard onRepeatMeal(item) else {
+                            viewModel.reloadTreatments()
+                            reuseFailed = true
+                            return
+                        }
+                    }, onName: { beginNaming(item.treatment) })
+                }
+                .listRowBackground(Color(.secondarySystemGroupedBackground))
+            } header: {
+                HStack {
+                    Text(group.id.title).font(.headline)
+                    Spacer()
+                    Text("\(PenDoseDisplayFormatter.carbs(group.carbs)) g").monospacedDigit()
+                }
+                .textCase(nil)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
     private func beginNaming(_ treatment: TreatmentSnapshot) {
         proposedName = treatment.mealName ?? ""
         namingMeal = treatment
@@ -592,6 +679,88 @@ struct TreatmentsListView: View {
     }
 }
 
+private struct DiaryMealRow: View {
+    let item: MealDiaryDay.Item
+    let onRepeat: () -> Void
+    let onName: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var meal: TreatmentSnapshot { item.treatment }
+    private var hasDetails: Bool {
+        item.food != nil || item.fatGrams != nil || item.proteinGrams != nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if hasDetails {
+                DisclosureGroup {
+                    if let food = item.food {
+                        ForEach(food.parts.indices, id: \.self) { index in
+                            let part = food.parts[index]
+                            LabeledContent {
+                                Text(verbatim: quantity(part))
+                            } label: {
+                                Text(verbatim: part.name)
+                            }
+                        }
+                        if food.correctedGrams != nil {
+                            Label("Rettet kulhydrattal", systemImage: "pencil")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let grams = item.proteinGrams {
+                        LabeledContent("Protein", value: "\(PenDoseDisplayFormatter.carbs(grams)) g")
+                    }
+                    if let grams = item.fatGrams {
+                        LabeledContent("Fedt", value: "\(PenDoseDisplayFormatter.carbs(grams)) g")
+                    }
+                } label: {
+                    summary.accessibilityHint("Vis ingredienser og næringsindhold")
+                }
+            } else {
+                summary
+            }
+            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
+                : AnyLayout(HStackLayout(spacing: 16))
+            layout {
+                if item.canReuse {
+                    Button(action: onRepeat) {
+                        Label("Brug igen", systemImage: "arrow.uturn.forward").frame(minHeight: 44)
+                    }
+                    .accessibilityHint("Åbner måltidet som en ny kladde i beregneren uden tidligere insulin.")
+                }
+                if meal.canNameMeal {
+                    Button(meal.mealName == nil ? "Giv navn" : "Ret navn", action: onName)
+                        .frame(minHeight: 44)
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            .buttonStyle(.borderless)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var summary: some View {
+        HStack(spacing: 10) {
+            MealThumbnail(data: meal.mealThumbnail)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: meal.mealName ?? (meal.mealKind == .fast ? "Hurtige kulhydrater" : "Måltid uden navn"))
+                    .font(.headline)
+                Text("Kl. \(meal.timeString) · \(PenDoseDisplayFormatter.carbs(meal.rawValue)) g kulhydrat")
+                    .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func quantity(_ part: FoodPortion.Part) -> String {
+        let unit = part.basis.unit == .portion && part.quantity != 1 ? "portioner" : part.basis.unit.rawValue
+        return "\(PenDoseDisplayFormatter.carbs(part.quantity)) \(unit)"
+    }
+}
+
 private enum HistoryText {
     private static func label(_ key: String, _ fallback: String) -> String {
         NSLocalizedString(key, tableName: "Treatments", bundle: .main, value: fallback, comment: "Treatment history")
@@ -613,7 +782,7 @@ private struct TreatmentsControlsCard: View {
     var body: some View {
         VStack(spacing: 0) {
             dateAndFilters
-            if viewModel.hiddenByFilters > 0 {
+            if viewModel.mealDiary == nil, viewModel.hiddenByFilters > 0 {
                 Divider()
                 Button(action: viewModel.toggleShowAllForDay) {
                     let all = viewModel.showingAllForDay
@@ -659,26 +828,32 @@ private struct TreatmentsControlsCard: View {
                 .id(viewModel.datePickerReset)
                 .frame(maxWidth: .infinity, alignment: .trailing)
 
-                Menu {
-                    filter(Texts_TreatmentsView.insulin, selected: viewModel.showBolusTreatments, action: viewModel.toggleBolusFilter)
-                    filter(Texts_TreatmentsView.smallBolus, selected: viewModel.showSmallBolusTreatments, action: viewModel.toggleSmallBolusFilter)
-                        .disabled(!viewModel.showBolusTreatments)
-                    filter(Texts_TreatmentsView.carbs, selected: viewModel.showCarbsTreatments, action: viewModel.toggleCarbsFilter)
-                    filter(Texts_TreatmentsView.bgCheck, selected: viewModel.showBgCheckTreatments, action: viewModel.toggleBgCheckFilter)
-                    filter(Texts_TreatmentsView.notes, selected: viewModel.showNoteTreatments, action: viewModel.toggleNoteFilter)
-                    filter(Texts_TreatmentsView.basalInjection, selected: viewModel.showBasalInjectionTreatments, action: viewModel.toggleBasalInjectionFilter)
-                    if viewModel.showBasalFilter {
-                        filter(Texts_TreatmentsView.basalRate, selected: viewModel.showBasalTreatments, action: viewModel.toggleBasalFilter)
-                    }
-                } label: {
-                    Image(systemName: viewModel.hiddenByFilters > 0 && !viewModel.showingAllForDay
-                        ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                        .font(.title3)
-                        .frame(minWidth: 44, minHeight: 44)
+                if viewModel.mealDiary == nil {
+                    filtersMenu
                 }
-                .accessibilityLabel(Texts_TreatmentsView.filterTreatmentsLabel)
             }
         }
+    }
+
+    private var filtersMenu: some View {
+        Menu {
+            filter(Texts_TreatmentsView.insulin, selected: viewModel.showBolusTreatments, action: viewModel.toggleBolusFilter)
+            filter(Texts_TreatmentsView.smallBolus, selected: viewModel.showSmallBolusTreatments, action: viewModel.toggleSmallBolusFilter)
+                .disabled(!viewModel.showBolusTreatments)
+            filter(Texts_TreatmentsView.carbs, selected: viewModel.showCarbsTreatments, action: viewModel.toggleCarbsFilter)
+            filter(Texts_TreatmentsView.bgCheck, selected: viewModel.showBgCheckTreatments, action: viewModel.toggleBgCheckFilter)
+            filter(Texts_TreatmentsView.notes, selected: viewModel.showNoteTreatments, action: viewModel.toggleNoteFilter)
+            filter(Texts_TreatmentsView.basalInjection, selected: viewModel.showBasalInjectionTreatments, action: viewModel.toggleBasalInjectionFilter)
+            if viewModel.showBasalFilter {
+                filter(Texts_TreatmentsView.basalRate, selected: viewModel.showBasalTreatments, action: viewModel.toggleBasalFilter)
+            }
+        } label: {
+            Image(systemName: viewModel.hiddenByFilters > 0 && !viewModel.showingAllForDay
+                ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                .font(.title3)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel(Texts_TreatmentsView.filterTreatmentsLabel)
     }
 
     private func dayButton(_ title: String, date: Date) -> some View {

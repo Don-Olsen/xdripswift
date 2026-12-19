@@ -83,6 +83,38 @@ tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
   En senere ændring i behandlingshistorikken træner ikke madgenkendelsen.
   Appen hverken gemmer billeder i favoritlisten eller sender dem til behandlingsintegrationer.
 
+## Maddagbog
+
+Åbn **Historik → Maddagbog** og vælg dag. Her står dagens samlede
+kulhydratmængde og en sum for hver kategori. Kun bekræftede måltider med
+et registreret tidspunkt frem til nu tæller med. Filtrene under
+**Behandlinger** påvirker ikke dagbogen. Hurtige kulhydrater tæller med
+i oversigten, men har ingen genvej til genbrug.
+
+I beregneren kan du åbne **Kategori, fedt og protein**, når du har
+indtastet kulhydrat. Lad kategorien stå på automatisk, eller vælg den selv.
+Auto bruger spisetidspunktet i lokal tid. Morgenmad er fra kl. 05 til før
+11, frokost fra 11 til før 15 og aftensmad fra 17 til før 22. Øvrige
+tidspunkter vises som snack. Fedt og protein er valgfrie gram for hele
+måltidet og indgår ikke i insulinberegningen. Et tomt felt betyder ukendt.
+
+Når du logger en ret med ingredienser i beregneren, gemmes en lokal kopi af
+ingredienser og mængder ved måltidet. Tryk på måltidet i dagbogen for at
+se dem. Hvis du har rettet kulhydrattallet i beregneren, viser dagbogen
+den rettede total og de oprindelige mængder. Ændrer du senere kun
+kulhydratmængden i Historik, bortfalder ingredienslisten og de to
+næringsoplysninger for registreringen. En ændring af selve favoritten
+ændrer ikke tidligere registreringer. Gamle måltider får ingen gættede
+ingredienser.
+
+Med **Brug igen** åbner du en ny kladde i beregneren. Vælg for eksempel
+**Ret ingredienser** for at ændre mængden af blåbær i en ret med skyr.
+Hvis du tidligere rettede totalen og ingredienserne stadig er uændrede,
+vælger du selv mellem den rettede total og summen af ingredienserne.
+Når mængder eller ingredienser ændres, skal du indtaste eventuelle
+oplysninger om fedt og protein igen. Den oprindelige registrering
+bevares. Tidligere insulin og spisetid kopieres ikke.
+
 ## Genbrug et måltid
 
 I den tomme beregner viser **Brug igen** det nærmeste bekræftede måltid
@@ -92,6 +124,15 @@ Hurtige kulhydrater er fortsat udeladt. Ved tryk kontrolleres måltidet igen.
 Portionen bliver en redigerbar kladde. Det tidligere måltids insulin følger
 aldrig med. Beregnerens almindelige regler for et nyt forslag gælder fortsat.
 **Ryd** fjerner madkladden og en eventuel planlagt spisetid.
+
+Under **Forslag på denne tid af dagen** kan der desuden stå op til tre
+navngivne, lokale måltider fra de foregående 90 hele dage. Appen ser højst
+tre timer til hver side af det aktuelle klokkeslæt. Hyppighed, nyere
+registreringer, lignende tidspunkt og hverdag eller weekend har betydning
+for rækkefølgen. Genvejen fra i går gentages ikke. Hvert forslag viser en
+faktisk registreret portion. Et billede kræver, at der blev gemt en
+miniature ved det pågældende måltid. Genvejen kontrolleres igen ved tryk.
+Hvis der mangler egnede registreringer, er listen kortere eller skjult.
 
 **Min mad** viser også genvejen. Op til tre favoritter spist i de seneste
 syv dage står først i favoritlisten. Her bruges favoritternes standardportioner.

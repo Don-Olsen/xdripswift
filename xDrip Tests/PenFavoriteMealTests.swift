@@ -3,6 +3,116 @@ import SwiftUI
 @testable import xdrip
 
 @MainActor final class PenFavoriteMealTests: XCTestCase {
+    func testMealSuggestionsUseHabitTimeAndWeekendsAndKeepOneActualPortionPerDish() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        calendar.locale = Locale(identifier: "da_DK")
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-15T12:00:00Z")) // Tuesday
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        func meal(_ name: String, daysAgo: Int, hours: Int = 0, grams: Double = 25) -> YesterdayMealShortcut {
+            let date = now.addingTimeInterval(Double(-daysAgo * 86400 + hours * 3600))
+            let row = TreatmentEntry(date: date, value: grams, treatmentType: .Carbs, nightscoutEventType: nil,
+                enteredBy: "Synthetic", nsManagedObjectContext: core.mainManagedObjectContext)
+            return YesterdayMealShortcut(objectID: row.objectID, originalMealUUID: nil, date: date,
+                grams: grams, kind: .normal, originalDurationMinutes: 240, mealName: name)
+        }
+        let inputs = [
+            meal("Skyr", daysAgo: 7, grams: 18), meal("SKYR", daysAgo: 14, grams: 12),
+            meal("Rugbrød", daysAgo: 6), meal("Æble", daysAgo: 7), meal("Weekend", daysAgo: 2),
+            meal("Senere", daysAgo: 1, hours: 3), meal("I dag", daysAgo: 0),
+            meal("For gammel", daysAgo: 91), meal("Morgenmad", daysAgo: 1, hours: -4)
+        ]
+        let result = MealSuggestionRanking.suggestions(from: inputs, at: now, calendar: calendar, excluding: nil)
+        XCTAssertEqual(result.compactMap(\.mealName), ["Skyr", "Rugbrød", "Æble"])
+        XCTAssertEqual(result.map(\.grams), [18, 25, 25])
+        let excluded = meal(" skyr ", daysAgo: 1)
+        let remaining = MealSuggestionRanking.suggestions(from: inputs, at: now, calendar: calendar, excluding: excluded)
+        XCTAssertEqual(remaining.compactMap(\.mealName), ["Rugbrød", "Æble", "Weekend"])
+        XCTAssertEqual(MealSuggestionRanking.clockDistance(now.addingTimeInterval(11 * 3600 + 3300),
+            from: now.addingTimeInterval(12 * 3600 + 300), calendar: calendar), 600)
+        let limits = [meal("Boundary", daysAgo: 90), meal("Older", daysAgo: 91), meal("Future", daysAgo: -1)]
+        XCTAssertEqual(MealSuggestionRanking.suggestions(from: limits, at: now, calendar: calendar,
+            excluding: nil).compactMap(\.mealName), ["Boundary"])
+    }
+
+    func testMealSuggestionRefreshHonoursCommittedSourceNamesAndForcedRevalidation() throws {
+        let suite = "MealSuggestions." + UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let store = MealPlanMetadataStore(directory: directory)
+        let manager = TherapyMetricsManager()
+        defaults.therapyDataSourceType = .none
+        defaults.nightscoutEnabled = false
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-15T12:00:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        XCTAssertTrue(TreatmentSourceCutover.persist(.init(cutoff: now.addingTimeInterval(-30 * 86400),
+            insulinSourceBundleID: "synthetic.insulin", carbohydrateSourceBundleID: "synthetic.carbs"),
+            defaults: defaults))
+        manager.configure(coreDataManager: core, externalStatus: { nil })
+        @discardableResult func add(_ name: String?, _ daysAgo: Int) throws -> TreatmentEntry {
+            let date = now.addingTimeInterval(-Double(daysAgo) * 86400)
+            let row = TreatmentEntry(date: date, value: 20, treatmentType: .Carbs, nightscoutEventType: nil,
+                enteredBy: "Synthetic", nsManagedObjectContext: core.mainManagedObjectContext)
+            let uuid = UUID().uuidString
+            row.localTreatmentUUID = uuid
+            try store.stage(.init(mealUUID: uuid, bolusUUID: nil, loggedAt: date, plannedAt: nil,
+                grams: 20, pizzaSettings: nil, mealKind: .normal, mealName: name,
+                diary: MealDiaryDetails(proteinGrams: 12)))
+            return row
+        }
+        try add("Æble", 1)
+        try add("Æble", 2)
+        let allowed = try add("Skyr", 7)
+        try add("Before cutover", 31)
+        try add(nil, 3)
+        try add("Fast", 4).mealKindRaw = TreatmentMealKind.fast.rawValue
+        try add("Planned", 5).plannedMealStateRaw = TreatmentMealState.planned.rawValue
+        try add("Removed", 6).treatmentdeleted = true
+        try add("Invalid", 8).carbohydrateDurationMinutes = 900
+        // Suggestions carry permanent IDs for subsequent lookups. A child context
+        // may otherwise keep temporary IDs after its parent has committed the rows.
+        let context = core.mainManagedObjectContext
+        try context.obtainPermanentIDs(for: Array(context.insertedObjects))
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertFalse(allowed.objectID.isTemporaryID)
+        let vm = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: .init(directory: directory),
+            metadataStore: store, mealShortcutDefaults: defaults, mealShortcutTherapyManager: manager,
+            mealShortcutCalendar: { calendar })
+        defer { vm.stop() }
+        vm.refreshYesterdayMeal(now: now)
+        XCTAssertEqual(vm.yesterdayMeal?.mealName, "Æble")
+        XCTAssertEqual(vm.suggestedMeals.compactMap(\.mealName), ["Skyr"])
+        XCTAssertEqual(vm.suggestedMeals.first?.proteinGrams, 12)
+        XCTAssertTrue(vm.carbohydratesText.isEmpty)
+        var changes = 0
+        let token = vm.$suggestedMeals.dropFirst().sink { _ in changes += 1 }
+        defer { token.cancel() }
+        vm.refreshYesterdayMeal(now: now.addingTimeInterval(60))
+        XCTAssertEqual(changes, 0)
+        let displayed = try XCTUnwrap(vm.suggestedMeals.first)
+        var info = try XCTUnwrap(store.metadata(for: try XCTUnwrap(allowed.localTreatmentUUID)))
+        info.mealName = "Skyr med blåbær"
+        try store.replace(info)
+        XCTAssertFalse(vm.useSuggestedMeal(displayed, now: now))
+        XCTAssertTrue(vm.carbohydratesText.isEmpty)
+        XCTAssertEqual(vm.suggestedMeals.first?.mealName, "Skyr med blåbær")
+        let updated = try XCTUnwrap(vm.suggestedMeals.first)
+        XCTAssertTrue(vm.useSuggestedMeal(updated, now: now))
+        XCTAssertEqual(vm.currentMealName, "Skyr med blåbær")
+        XCTAssertEqual(vm.carbohydratesText, "20")
+        XCTAssertEqual(vm.repeatedMeal?.proteinGrams, 12)
+        vm.clearMealSelection()
+        allowed.value = 19
+        vm.refreshYesterdayMeal(now: now, force: true)
+        XCTAssertTrue(vm.suggestedMeals.isEmpty, "A pending correction must not be suggested")
+    }
+
     func testMealNamesAndPicturesAreLocalToReviewedMeals() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = "MealPicture." + UUID().uuidString

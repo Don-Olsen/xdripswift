@@ -1,3 +1,17 @@
+## Maddagbog og genbrug efter 7.1.1 (4400)
+
+Historik har en maddagbog med dagstotal, kategorier og mulighed for
+at genbruge en registrering i en ny kladde. Nye måltider fra beregneren
+kan gemme ingredienser med mængder og valgfri fedt- og proteinoplysninger
+lokalt. Tidligere måltider uden disse oplysninger vises fortsat.
+Se [Min mad](MIN-MAD.md) om redigering, korrigerede totaler og genbrug.
+
+Den tomme beregner kan foreslå op til tre retter fra de sidste 90 hele
+dage ud over genvejen fra i går. Listen bruger lokale data og eksisterende
+opdateringer. Ingen ny baggrundstimer, ændret dosisregel eller overførsel
+af tidligere insulin. Fysisk test udestår for betjening med egne måltider,
+forslagenes relevans og batteriforbruget over sammenlignelige dage.
+
 <!-- testflight-7.1.1-4400:start -->
 ### TestFlight 7.1.1 (4400)
 

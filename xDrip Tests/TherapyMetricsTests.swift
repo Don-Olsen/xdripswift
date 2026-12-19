@@ -4113,6 +4113,132 @@ final class TreatmentListRefreshTests: XCTestCase {
         var count: Int { TreatmentEntryAccessor(coreDataManager: core).getLatestTreatments(howOld: nil).count }
     }
 
+    func testDiaryKeepsWeighedIngredientsAndAllowsIndependentReuseWithoutInsulin() throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        let meal = f.meal(10.1)
+        try f.core.mainManagedObjectContext.obtainPermanentIDs(for: [meal])
+        f.save()
+        let uuid = try XCTUnwrap(meal.localTreatmentUUID)
+        let food = FoodPortion(barcode: "12345670", packageAmount: 1000, parts: [
+            .init(name: "Skyr", basis: .init(carbs: 4, amount: 100, unit: .g), quantity: 200),
+            .init(name: "Blåbær", basis: .init(carbs: 10, amount: 100, unit: .g), quantity: 21)
+        ], photoCorrections: ["synthetic": 1])
+        let store = MealPlanMetadataStore(directory: f.directory)
+        try store.replace(.init(mealUUID: uuid, bolusUUID: UUID().uuidString, loggedAt: meal.date,
+            plannedAt: nil, grams: meal.value, pizzaSettings: nil, mealKind: .normal,
+            favoriteID: UUID(), mealName: "Skyr med blåbær",
+            diary: .init(food: food, proteinGrams: 17.2, fatGrams: 0.4, category: .breakfast)))
+        let vm = f.calculator(); defer { vm.stop() }
+        XCTAssertTrue(vm.useDiaryMeal(meal, now: f.now))
+        XCTAssertEqual(vm.currentMealName, "Skyr med blåbær")
+        XCTAssertEqual(vm.proteinText, "17,2")
+        XCTAssertEqual(vm.fatText, "0,4")
+        XCTAssertEqual(vm.mealCategory, .breakfast)
+        XCTAssertEqual(vm.insulinToLogText, "")
+        XCTAssertNil(vm.confirmationDraft)
+        var review = try XCTUnwrap(vm.ingredientReview())
+        XCTAssertEqual(review.lines.count, 2)
+        XCTAssertNil(review.original)
+        review.lines[1].quantity = "35"
+        let edited = try XCTUnwrap(review.reviewedMeal(forCalculator: true))
+        XCTAssertTrue(vm.updateIngredients(edited, original: nil))
+        XCTAssertEqual(vm.carbohydratesText, "11,5")
+        XCTAssertTrue(vm.fatText.isEmpty && vm.proteinText.isEmpty)
+        let stored = try XCTUnwrap(store.metadata(for: uuid)?.validFood(for: 10.1))
+        XCTAssertEqual(stored.parts.map(\.quantity), [200, 21])
+        XCTAssertNil(stored.barcode)
+        XCTAssertNil(stored.photoCorrections)
+        XCTAssertEqual(meal.value, 10.1)
+        XCTAssertEqual(f.count, 1)
+        vm.clearMealSelection()
+        XCTAssertNil(vm.mealCategory)
+        XCTAssertTrue(vm.useYesterdayMeal(now: f.now))
+        XCTAssertEqual(vm.editableMeal?.food, stored)
+        XCTAssertTrue(vm.insulinToLogText.isEmpty)
+    }
+
+    func testDiaryMacrosAreOptionalAndFrozenOnlyForConfirmedFood() async throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        let vm = f.calculator(); defer { vm.stop() }
+        vm.insulinToLogText = "0"
+        vm.carbohydratesText = "12"
+        vm.manualMealName = "Frokost"
+        XCTAssertTrue(vm.mealDetailsValid)
+        for invalid in ["4,88,9", "2e2", "-1", "501", "1.235", "nan"] {
+            vm.proteinText = invalid
+            XCTAssertFalse(vm.mealDetailsValid)
+            XCTAssertFalse(vm.requestLog())
+            XCTAssertNil(vm.confirmationDraft)
+        }
+        vm.proteinText = "15,25"
+        vm.fatText = "0.5"
+        vm.mealCategory = .lunch
+        XCTAssertTrue(vm.mealDetailsValid)
+        vm.requestLog()
+        let id = try XCTUnwrap(vm.confirmationDraft?.operation.mealUUID)
+        vm.proteinText = "32"
+        let saved = await vm.confirmLog()
+        XCTAssertTrue(saved)
+        let store = MealPlanMetadataStore(directory: f.directory)
+        let metadata = try XCTUnwrap(store.metadata(for: id))
+        XCTAssertEqual(metadata.category, .lunch)
+        XCTAssertEqual(metadata.proteinGrams, 15.25)
+        XCTAssertEqual(metadata.fatGrams, 0.5)
+        XCTAssertEqual(metadata.lastStoredMealGrams, 12)
+        XCTAssertNil(metadata.bolusUUID)
+        XCTAssertEqual(f.count, 1)
+        XCTAssertTrue(vm.proteinText.isEmpty && vm.fatText.isEmpty)
+    }
+
+    func testDiaryDoesNotInferMissingIngredientsOrReplaceAManuallyCorrectedTotal() throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        let regular = f.meal(12)
+        let fast = f.meal(12, kind: .fast)
+        try f.core.mainManagedObjectContext.obtainPermanentIDs(for: [regular, fast])
+        f.save()
+        let vm = f.calculator(); defer { vm.stop() }
+        XCTAssertFalse(vm.useDiaryMeal(fast, now: f.now))
+        XCTAssertTrue(vm.useDiaryMeal(regular, now: f.now))
+        XCTAssertNil(vm.ingredientReview())
+        vm.clearMealSelection()
+        let id = try XCTUnwrap(regular.localTreatmentUUID)
+        let store = MealPlanMetadataStore(directory: f.directory)
+        let food = FoodPortion(parts: [
+            .init(name: "Test", basis: .init(carbs: 4, amount: 100, unit: .g), quantity: 200)
+        ])
+        try store.replace(.init(mealUUID: id, bolusUUID: nil, loggedAt: regular.date, plannedAt: nil,
+            grams: 12, pizzaSettings: nil, mealKind: .normal, mealName: "Test", diary: .init(food: food)))
+        XCTAssertTrue(vm.useDiaryMeal(regular, now: f.now))
+        XCTAssertEqual(vm.carbohydratesText, "12")
+        XCTAssertEqual(vm.editableMeal?.food?.calculatedGrams, 8)
+        XCTAssertEqual(vm.editableMeal?.food?.correctedGrams, 12)
+        var review = try XCTUnwrap(vm.ingredientReview())
+        review.title = "Nyt navn"
+        XCTAssertEqual(review.previousGrams, 12)
+        XCTAssertNil(review.reviewedMeal(forCalculator: true))
+        review.useCorrection = true
+        XCTAssertTrue(vm.updateIngredients(try XCTUnwrap(review.reviewedMeal(forCalculator: true)), original: nil))
+        XCTAssertEqual(vm.carbohydratesText, "12")
+        XCTAssertEqual(vm.editableMeal?.food?.correctedGrams, 12)
+        review = try XCTUnwrap(vm.ingredientReview())
+        review.useCorrection = false
+        XCTAssertTrue(vm.updateIngredients(try XCTUnwrap(review.reviewedMeal(forCalculator: true)), original: nil))
+        XCTAssertEqual(vm.carbohydratesText, "8")
+        XCTAssertNil(vm.editableMeal?.food?.correctedGrams)
+        vm.carbohydratesText = "14"
+        review = try XCTUnwrap(vm.ingredientReview())
+        XCTAssertEqual(review.previousGrams, 14)
+        review.lines[0].quantity = "250"
+        XCTAssertNil(review.previousGrams)
+        XCTAssertEqual(review.reviewedMeal(forCalculator: true)?.grams, 10)
+        vm.clearMealSelection()
+        regular.value = 22
+        XCTAssertFalse(vm.useDiaryMeal(regular, now: f.now))
+        f.save()
+        XCTAssertTrue(vm.useDiaryMeal(regular, now: f.now))
+        XCTAssertNil(vm.ingredientReview())
+    }
+
     func testNearestYesterdayMealUsesEarlierTieAndLeavesOpeningFieldsEmpty() throws {
         let f = try Fixture(); defer { f.cleanup() }
         let earlier = f.meal(45, at: f.date("2026-10-20T11:45:00+02:00"))

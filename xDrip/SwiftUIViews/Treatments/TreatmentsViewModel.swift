@@ -23,6 +23,7 @@ import OSLog
     private(set) var hiddenByFilters = 0
     private(set) var showingAllForDay = false
     @Published private(set) var filteredTreatments: [TreatmentSnapshot] = []
+    @Published private(set) var mealDiary: MealDiaryDay?
     @Published private(set) var selectedDateDayName = ""
     @Published private(set) var showBasalFilter = UserDefaults.standard.dataFlowPolicy.showsPumpData
     @Published var datePickerReset = UUID()
@@ -421,9 +422,32 @@ import OSLog
         showBasalFilter = UserDefaults.standard.dataFlowPolicy.showsPumpData
     }
 
-    private func applyFilters() {
+    func showMealDiary(_ show: Bool) {
+        guard show != (mealDiary != nil) else { return }
+        applyFilters(showDiary: show)
+    }
+
+    /// Resolve the exact row the user saw. The calculator also verifies source and
+    /// eligibility before accepting the draft. Never keep a managed object in the list.
+    func diaryEntryForReuse(_ shown: MealDiaryDay.Item) -> TreatmentEntry? {
+        let row = shown.treatment
+        guard shown.canReuse, mealDiary?.groups.contains(where: { $0.items.contains(shown) }) == true,
+              loadedTreatmentRevision == therapyMetricsManager.treatmentChangeRevision,
+              !therapyMetricsManager.hasUncommittedTreatmentChanges,
+              lastSettings.hasSameTreatmentSources(as: ListSettings()),
+              displayedMealLinkRevision == MealPlanMetadataStore.shared.revision,
+              let entry = treatmentEntryAccessor.getTreatment(objectID: row.objectID),
+              !entry.hasChanges, !entry.isDeleted, !entry.treatmentdeleted, entry.isConfirmedMeal,
+              entry.localTreatmentUUID == row.localTreatmentUUID, entry.mealKind == row.mealKind,
+              entry.date == row.date, entry.date <= clock(), entry.value == row.rawValue,
+              entry.effectiveCarbohydrateDurationMinutes == row.confirmedMealDuration else { return nil }
+        return entry
+    }
+
+    private func applyFilters(showDiary: Bool? = nil) {
         let calendar = calendarProvider()
-        let selectedDayIsToday = calendar.isDate(selectedDate, inSameDayAs: clock())
+        let now = clock()
+        let selectedDayIsToday = calendar.isDate(selectedDate, inSameDayAs: now)
 
         let dayRows = allTreatments.filter { treatment in
             calendar.isDate(treatment.date, inSameDayAs: selectedDate) ||
@@ -444,7 +468,11 @@ import OSLog
         }
         hiddenByFilters = dayRows.count - matchingRows.count
         if hiddenByFilters == 0 { showingAllForDay = false }
-        var visibleRows = showingAllForDay ? dayRows : matchingRows
+        // The diary has its own day view, independent of saved treatment filters.
+        // Reuse the same source-filtered snapshots and only read metadata for this view.
+        let diaryVisible = showDiary ?? (mealDiary != nil)
+        var visibleRows = diaryVisible ? dayRows.filter { MealDiaryDay.includes($0, at: now) }
+                                      : (showingAllForDay ? dayRows : matchingRows)
         let store = MealPlanMetadataStore.shared
         if store.revision != displayedMealLinkRevision {
             visiblePlans.removeAll(keepingCapacity: true)
@@ -463,6 +491,11 @@ import OSLog
             visibleRows[i].mealThumbnail = store.thumbnail(for: uuid)
         }
         visiblePlans = plans
+        if diaryVisible {
+            mealDiary = MealDiaryDay(rows: visibleRows, plans: plans, calendar: calendar)
+        } else if mealDiary != nil {
+            mealDiary = nil
+        }
         mealContinuations = TreatmentSnapshot.mealContinuations(in: visibleRows) { mealID in
             plans[mealID]?.bolusUUID
         }
@@ -545,6 +578,51 @@ enum TreatmentEditorState: Identifiable {
     }
 }
 
+/// A read-only view over confirmed entries on the selected day. Ingredients and
+/// optional nutrients come from that meal's own snapshot, never a later favorite.
+struct MealDiaryDay {
+    struct Item: Identifiable, Equatable {
+        let treatment: TreatmentSnapshot
+        let food: FoodPortion?
+        let proteinGrams: Double?
+        let fatGrams: Double?
+        var id: NSManagedObjectID { treatment.objectID }
+        var canReuse: Bool {
+            treatment.mealKind != .fast && treatment.rawValue <= 500 &&
+                (treatment.confirmedMealDuration ?? 0) > TreatmentMealKind.fast.durationMinutes
+        }
+    }
+
+    struct Group: Identifiable {
+        let id: MealDiaryCategory
+        let items: [Item]
+        var carbs: Double { items.reduce(0) { $0 + $1.treatment.rawValue } }
+    }
+
+    let groups: [Group]
+    var carbs: Double { groups.reduce(0) { $0 + $1.carbs } }
+
+    static func includes(_ row: TreatmentSnapshot, at now: Date) -> Bool {
+        row.confirmedMealDuration != nil && row.date <= now && row.rawValue.isFinite && row.rawValue > 0
+    }
+
+    init(rows: [TreatmentSnapshot], plans: [String: MealPlanMetadata], calendar: Calendar) {
+        var byCategory: [MealDiaryCategory: [Item]] = [:]
+        for row in rows.sorted(by: { $0.date < $1.date }) {
+            let plan = row.localTreatmentUUID.flatMap { plans[$0] }
+            let category = plan?.category ?? .suggested(at: row.date, calendar: calendar)
+            let matches = plan?.lastStoredMealGrams == row.rawValue
+            let item = Item(treatment: row, food: plan?.validFood(for: row.rawValue),
+                            proteinGrams: matches ? plan?.proteinGrams : nil,
+                            fatGrams: matches ? plan?.fatGrams : nil)
+            byCategory[category, default: []].append(item)
+        }
+        groups = MealDiaryCategory.allCases.compactMap { category in
+            byCategory[category].map { Group(id: category, items: $0) }
+        }
+    }
+}
+
 /// Immutable treatment data used by list rows and the treatment editor route.
 struct TreatmentSnapshot: Hashable {
     let objectID: NSManagedObjectID
@@ -559,6 +637,7 @@ struct TreatmentSnapshot: Hashable {
     let isPlannedMeal: Bool
     let isCancelledMeal: Bool
     let mealKind: TreatmentMealKind
+    let confirmedMealDuration: Double?
     let deletionMayLeaveHealthCopy: Bool
     var mealName: String?
     var mealThumbnail: Data?
@@ -580,6 +659,9 @@ struct TreatmentSnapshot: Hashable {
         isPlannedMeal = treatmentEntry.isPlannedMeal
         isCancelledMeal = treatmentEntry.isCancelledMeal
         mealKind = treatmentEntry.mealKind
+        confirmedMealDuration = treatmentEntry.isConfirmedMeal && !treatmentEntry.treatmentdeleted &&
+            !treatmentEntry.isDeleted && !treatmentEntry.hasChanges
+            ? treatmentEntry.effectiveCarbohydrateDurationMinutes : nil
         deletionMayLeaveHealthCopy = treatmentEntry.localTreatmentUUID != nil &&
             treatmentEntry.healthKitSyncVersion != nil &&
             (treatmentEntry.treatmentType == .Insulin || treatmentEntry.isConfirmedMeal)

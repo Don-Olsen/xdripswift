@@ -140,7 +140,7 @@ struct FoodReviewView: View {
     private var reviewForm: some View {
         ScrollViewReader { reader in
             Form {
-                if let calculatorInput, let prior = FoodLine.number(calculatorInput),
+                if review.previousGrams == nil, let calculatorInput, let prior = FoodLine.number(calculatorInput),
                    let total = review.portion?.calculatedGrams, prior != total {
                     Section {
                         Text("Brug i beregneren erstatter de \(calculatorInput) g kulhydrat med summen af ingredienserne.")

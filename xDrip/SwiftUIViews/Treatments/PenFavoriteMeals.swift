@@ -1,5 +1,58 @@
 import SwiftUI
 
+/// These are shortcuts to actual meals, never inferred portions or insulin recommendations.
+enum MealSuggestionRanking {
+    static let windowSeconds = 3 * 3600
+
+    static func clockDistance(_ meal: Date, from now: Date, calendar: Calendar) -> Int {
+        let difference = abs(YesterdayMealShortcut.clockSeconds(meal, calendar: calendar) -
+                             YesterdayMealShortcut.clockSeconds(now, calendar: calendar))
+        return min(difference, 86400 - difference)
+    }
+
+    static func suggestions(from meals: [YesterdayMealShortcut], at now: Date, calendar: Calendar,
+                            excluding yesterday: YesterdayMealShortcut?) -> [YesterdayMealShortcut] {
+        let today = calendar.startOfDay(for: now)
+        guard let start = calendar.date(byAdding: .day, value: -90, to: today) else { return [] }
+        let weekend = calendar.isDateInWeekend(now)
+        let excludedName = MealPlanMetadata.displayName(yesterday?.mealName)?.lowercased()
+        var groups: [String: (score: Double, latest: YesterdayMealShortcut)] = [:]
+        for meal in meals {
+            guard meal.date >= start, meal.date < today, meal.kind != .fast,
+                  meal.originalDurationMinutes > TreatmentMealKind.fast.durationMinutes,
+                  meal.grams.isFinite, meal.grams > 0, meal.grams <= 500,
+                  let name = MealPlanMetadata.displayName(meal.mealName)?.lowercased(),
+                  name != excludedName, meal.objectID != yesterday?.objectID,
+                  meal.favoriteID == nil || meal.favoriteID != yesterday?.favoriteID else { continue }
+            let distance = clockDistance(meal.date, from: now, calendar: calendar)
+            guard distance <= windowSeconds else { continue }
+            // Repeat occurrences add weight. Halve it after 30 days or across a weekend
+            // boundary, and favour a similar clock time even when it crosses midnight.
+            let ageInDays = now.timeIntervalSince(meal.date) / 86400
+            let similarity = 1 - 0.75 * Double(distance) / Double(windowSeconds)
+            let dayWeight = calendar.isDateInWeekend(meal.date) == weekend ? 1.0 : 0.5
+            let weight = similarity * dayWeight * pow(0.5, ageInDays / 30)
+            var group = groups[name] ?? (score: 0.0, latest: meal)
+            group.score += weight
+            if meal.date > group.latest.date { group.latest = meal }
+            groups[name] = group
+        }
+        let ranked = groups.sorted {
+            if $0.value.score != $1.value.score { return $0.value.score > $1.value.score }
+            if $0.value.latest.date != $1.value.latest.date { return $0.value.latest.date > $1.value.latest.date }
+            return $0.key < $1.key
+        }
+        var seenFavorites = Set<UUID>()
+        var results = [YesterdayMealShortcut]()
+        for (_, group) in ranked {
+            if let id = group.latest.favoriteID, !seenFavorites.insert(id).inserted { continue }
+            results.append(group.latest)
+            if results.count == 3 { break }
+        }
+        return results
+    }
+}
+
 struct PenFavoriteMeal: Identifiable, Codable, Hashable {
     var id = UUID()
     var name: String

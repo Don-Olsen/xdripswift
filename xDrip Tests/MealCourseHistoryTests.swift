@@ -103,6 +103,90 @@ import XCTest
         }
     }
 
+    func testDiaryGroupsActualIngredientsBySavedCategoryAndHonoursManualCarbTotal() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let start = calendar.startOfDay(for: f.mealDate)
+        func at(_ hour: Int) -> Date { start.addingTimeInterval(Double(hour * 3600)) }
+        let breakfast = f.row(.Carbs, 11, at: at(8), id: f.mealID)
+        let lunch = f.row(.Carbs, 30, at: at(12))
+        let snack = f.row(.Carbs, 5, at: at(13))
+        let dinner = f.row(.Carbs, 40, at: at(19))
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let food = FoodPortion(parts: [
+            .init(name: "Skyr", basis: .init(carbs: 4, amount: 100, unit: .g), quantity: 200),
+            .init(name: "Blåbær", basis: .init(carbs: 10, amount: 100, unit: .g), quantity: 21)
+        ])
+        let plan = MealPlanMetadata(mealUUID: f.mealID, bolusUUID: nil, loggedAt: breakfast.date,
+            plannedAt: nil, grams: 11, pizzaSettings: nil, mealKind: .normal,
+            diary: MealDiaryDetails(food: food, proteinGrams: 17, fatGrams: 0.4))
+        let snackID = try XCTUnwrap(snack.localTreatmentUUID)
+        let custom = MealPlanMetadata(mealUUID: snackID, bolusUUID: nil, loggedAt: snack.date,
+            plannedAt: nil, grams: 5, pizzaSettings: nil, mealKind: .normal,
+            diary: MealDiaryDetails(category: .snack))
+        let rows = [dinner, snack, lunch, breakfast].map { TreatmentSnapshot(treatmentEntry: $0) }
+        let diary = MealDiaryDay(rows: rows, plans: [f.mealID: plan, snackID: custom], calendar: calendar)
+        XCTAssertEqual(diary.groups.map(\.id), [.breakfast, .lunch, .dinner, .snack])
+        XCTAssertEqual(diary.groups.map(\.carbs), [11, 30, 40, 5])
+        XCTAssertEqual(diary.carbs, 86)
+        let item = try XCTUnwrap(diary.groups.first?.items.first)
+        XCTAssertEqual(item.food?.parts.map(\.quantity), [200, 21])
+        XCTAssertEqual(item.food?.correctedGrams, 11)
+        XCTAssertEqual(item.proteinGrams, 17)
+        XCTAssertEqual(item.fatGrams, 0.4)
+        XCTAssertNil(diary.groups[1].items.first?.food)
+    }
+
+    func testDiaryUsesOnlyConfirmedDayRowsAndRejectsStaleDraftWithoutChangingFilters() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let defaults = UserDefaults.standard
+        let keys = ["showCarbsTreatmentsInList", TreatmentSourceCutover.defaultsKey]
+        let prior = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, prior) {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+        defaults.removeObject(forKey: TreatmentSourceCutover.defaultsKey)
+        defaults.showCarbsTreatmentsInList = false
+        let manager = TherapyMetricsManager()
+        manager.configure(coreDataManager: f.core, externalStatus: { nil })
+        let normal = f.row(.Carbs, 20, at: f.mealDate)
+        let fast = f.row(.Carbs, 8, at: f.mealDate)
+        fast.mealKindRaw = TreatmentMealKind.fast.rawValue
+        f.row(.Carbs, 30, at: f.mealDate).plannedMealStateRaw = TreatmentMealState.planned.rawValue
+        f.row(.Carbs, 40, at: f.mealDate).plannedMealStateRaw = TreatmentMealState.cancelled.rawValue
+        f.row(.Carbs, 50, at: f.mealDate).treatmentdeleted = true
+        f.row(.Carbs, 60, at: f.minute(1))
+        f.row(.Carbs, 70, at: f.minute(-1440))
+        f.row(.Insulin, 4, at: f.mealDate)
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let list = TreatmentsViewModel(coreDataManager: f.core, therapyMetricsManager: manager,
+            clock: { f.mealDate }, reconcileReminders: {})
+        list.initializeViewIfNeeded()
+        list.showMealDiary(true)
+        let day = try XCTUnwrap(list.mealDiary)
+        let items = day.groups.flatMap(\.items)
+        XCTAssertEqual(day.carbs, 28)
+        XCTAssertEqual(items.count, 2)
+        let reusable = try XCTUnwrap(items.first { $0.canReuse })
+        XCTAssertEqual(list.diaryEntryForReuse(reusable)?.objectID, normal.objectID)
+        let quick = try XCTUnwrap(items.first { !$0.canReuse })
+        XCTAssertNil(list.diaryEntryForReuse(quick))
+        normal.value = 25
+        XCTAssertNil(list.diaryEntryForReuse(reusable))
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        list.reloadTreatments()
+        XCTAssertEqual(list.mealDiary?.carbs, 33)
+        XCTAssertNil(list.diaryEntryForReuse(reusable))
+        list.showMealDiary(false)
+        XCTAssertFalse(defaults.showCarbsTreatmentsInList)
+        XCTAssertFalse(list.filteredTreatments.contains { $0.treatmentType == .Carbs })
+    }
+
     func testHistoryFilterPreviewPreservesChoicesAndLimitsRowsToSelectedDayAndEligiblePlans() {
         let f = Fixture()
         defer { f.cleanup() }

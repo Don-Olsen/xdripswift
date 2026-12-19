@@ -3510,6 +3510,36 @@ extension RootHomeInteractionTests {
 
 
 extension RootHomeInteractionTests {
+    @MainActor
+    func testMealSuggestionFitsNarrowCalculatorWithAndWithoutPhoto() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let entry = TreatmentEntry(date: .now, value: 40, treatmentType: .Carbs, nightscoutEventType: nil,
+            enteredBy: "Synthetic", nsManagedObjectContext: core.mainManagedObjectContext)
+        var meal = YesterdayMealShortcut(objectID: entry.objectID, originalMealUUID: nil,
+            date: .now, grams: 40, kind: .slow, originalDurationMinutes: 360,
+            mealName: "Rugbrød med æg og grønne asparges")
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 50, height: 40)).pngData { context in
+            UIColor.systemGreen.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 50, height: 40))
+        }
+        for size in [DynamicTypeSize.large, .accessibility2] {
+            for hasPhoto in [false, true] {
+                meal.thumbnail = hasPhoto ? photo : nil
+                let row = MealRepeatRow(meal: meal, isSuggestion: true)
+                    .frame(width: 254)
+                    .background(Color(.secondarySystemGroupedBackground))
+                    .environment(\.dynamicTypeSize, size)
+                let image = try XCTUnwrap(ImageRenderer(content: row).uiImage)
+                XCTAssertGreaterThanOrEqual(image.size.height, 48)
+                XCTAssertLessThanOrEqual(image.size.width, 255)
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "Synthetic suggestion photo=\(hasPhoto) \(size)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+    }
+
     /// Mount the real screen: no treatment or dose is created by this presentation check.
     @MainActor
     func testRenderCalculatorStatusAtSmallWidthAndWithFocusedInput() async throws {

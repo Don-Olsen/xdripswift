@@ -3,12 +3,77 @@ import Foundation
 import UserNotifications
 import UIKit
 
+enum MealDiaryCategory: String, CaseIterable, Codable, Hashable, Sendable {
+    case breakfast, lunch, dinner, snack
+
+    var title: String {
+        switch self {
+        case .breakfast: return "Morgenmad"
+        case .lunch: return "Frokost"
+        case .dinner: return "Aftensmad"
+        case .snack: return "Snack"
+        }
+    }
+
+    static func suggested(at date: Date, calendar: Calendar = .current) -> Self {
+        switch calendar.component(.hour, from: date) {
+        case 5..<11: return .breakfast
+        case 11..<15: return .lunch
+        case 17..<22: return .dinner
+        default: return .snack
+        }
+    }
+}
+
+/// Private display data, captured with the confirmed draft. Never feed these
+/// quantities into treatment calculations, HealthKit or remote integrations.
+struct MealDiaryDetails: Codable, Equatable, Sendable {
+    var food: FoodPortion?
+    var proteinGrams: Double?
+    var fatGrams: Double?
+    var category: MealDiaryCategory?
+
+    static func nutrient(_ text: String) -> Double? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count <= 2, parts.count < 2 || parts[1].count <= 2,
+              value.utf8.allSatisfy({ (48...57).contains($0) || $0 == 46 }),
+              let grams = Double(value), (0...500).contains(grams) else { return nil }
+        return grams
+    }
+
+    func snapshot(for grams: Double) -> Self? {
+        var copy = self
+        if let source = food, let calculated = source.calculatedGrams {
+            // The declaration and the weighed amounts belong to this meal. A
+            // corrected total never changes the original ingredient weights.
+            copy.food = FoodPortion(parts: source.parts,
+                                    correctedGrams: abs(calculated - grams) > 0.000001 ? grams : nil)
+        } else {
+            copy.food = nil
+        }
+        return copy == Self() ? nil : copy
+    }
+}
+
 /// Local coordination data only. Core Data remains the sole source of treatments and IOB/COB.
 struct MealPlanMetadata: Codable, Equatable {
     let mealUUID: String
     let favoriteID: UUID?
     // A display-only snapshot survives renaming or deleting the favorite. Never exported.
     var mealName: String?
+    var diary: MealDiaryDetails?
+    var food: FoodPortion? { diary?.food }
+    var proteinGrams: Double? { diary?.proteinGrams }
+    var fatGrams: Double? { diary?.fatGrams }
+    var category: MealDiaryCategory? { diary?.category }
+
+    func validFood(for grams: Double) -> FoodPortion? {
+        guard let food, lastStoredMealGrams == grams, let calculated = food.calculatedGrams,
+              abs((food.correctedGrams ?? calculated) - grams) <= 0.000001 else { return nil }
+        return food
+    }
     // Older, manually logged meals have no calculator choices to restore.
     var nameOnly: Bool?
     var bolusUUID: String?
@@ -24,8 +89,9 @@ struct MealPlanMetadata: Codable, Equatable {
 
     init(mealUUID: String, bolusUUID: String?, loggedAt: Date, plannedAt: Date?, grams: Double,
          pizzaSettings: PizzaSplitSettings?, mealKind: TreatmentMealKind, favoriteID: UUID? = nil,
-         mealName: String? = nil) {
+         mealName: String? = nil, diary: MealDiaryDetails? = nil) {
         self.favoriteID = favoriteID
+        self.diary = diary?.snapshot(for: grams)
         self.mealName = Self.displayName(mealName)
         self.mealUUID = mealUUID
         self.bolusUUID = bolusUUID
@@ -183,6 +249,7 @@ struct MealPlanMetadata: Codable, Equatable {
               plan.plannedAt == nil else { throw StoreError.invalidIdentity }
         var url = try thumbnailURL(uuid)
         try jpeg.write(to: url, options: [.atomic, .completeFileProtection])
+        revision &+= 1
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try url.setResourceValues(values)
@@ -196,7 +263,10 @@ struct MealPlanMetadata: Codable, Equatable {
 
     func removeThumbnail(for uuid: String) throws {
         let url = try thumbnailURL(uuid)
-        if fileManager.fileExists(atPath: url.path) { try fileManager.removeItem(at: url) }
+        if fileManager.fileExists(atPath: url.path) {
+            try fileManager.removeItem(at: url)
+            revision &+= 1
+        }
     }
 
     func allMetadata() throws -> [MealPlanMetadata] {
@@ -503,6 +573,10 @@ struct MealPlanMetadata: Codable, Equatable {
                 metadata.lastStoredMealDate != meal.date
             let savedMealAmountChanged = metadata.lastStoredMealGrams != nil &&
                 metadata.lastStoredMealGrams != meal.value
+            if savedMealAmountChanged {
+                // A later edit to a treatment supplies only carbs, never new weights.
+                metadata.diary = metadata.category.map { MealDiaryDetails(category: $0) }
+            }
             let linkedBolus = try metadata.bolusUUID.flatMap { bolusUUID -> StoredTreatment? in
                 try readTreatments([bolusUUID])
                     .first(where: { $0.uuid == bolusUUID && $0.type == .Insulin && !$0.deleted && $0.value > 0 })
