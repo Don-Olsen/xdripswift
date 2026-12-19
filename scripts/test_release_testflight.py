@@ -78,6 +78,11 @@ class ReleaseGuardTests(unittest.TestCase):
         patch = mock.patch.object(release, "cleanup")
         self.cleanup_mock = patch.start()
         self.addCleanup(patch.stop)
+        backup = mock.Mock(spec=["automatic_backup"])
+        self.source_backup = backup.automatic_backup
+        backup_patch = mock.patch.dict(sys.modules, {"release_source_backup": backup})
+        backup_patch.start()
+        self.addCleanup(backup_patch.stop)
         api_patch = mock.patch.object(release, "apple_client", return_value=self.client)
         api_patch.start()
         self.addCleanup(api_patch.stop)
@@ -641,6 +646,11 @@ class ReleaseGuardTests(unittest.TestCase):
         root, path, state = self.prepared_checkpoint()
         state["step"] = "uploaded"
         release.save_state(path, state)
+        observed = []
+        def capture_published_state(repo, current):
+            observed.append((repo, dict(current), json.loads(path.read_text()),
+                             release.remote_ref("refs/heads/" + current["branch"])))
+        self.source_backup.side_effect = capture_published_state
         with mock.patch.object(release, "ensure_origin"):
             release.status(root, path, state, self.observation(state))
         self.assertNotEqual(self.git("rev-parse", "HEAD"), state["checkpoint"])
@@ -652,7 +662,53 @@ class ReleaseGuardTests(unittest.TestCase):
         self.assertIn("Internal / Testing", document)
         self.assertIn("Ole Internal er bekræftet tilknyttet", document)
         self.assertEqual(state["appleStatus"], "internal-testing")
+        self.assertEqual(observed, [(self.root, state, state, state["statusCommit"])])
         self.cleanup_mock.assert_called_with(self.root, self.client, apply=True)
+
+    def test_source_backup_requires_completed_internal_status_and_verified_remote_tag(self):
+        root, path, state = self.prepared_checkpoint()
+        state["step"] = "uploaded"
+        with mock.patch.object(release, "ensure_origin"):
+            release.status(root, path, state, dict(self.observation(state), status="processing"))
+            with mock.patch.object(release, "remote_ref", return_value="wrong-tag"), \
+                    self.assertRaisesRegex(SystemExit, "remote TestFlight tag changed"):
+                release.status(root, path, state, self.observation(state))
+        self.source_backup.assert_not_called()
+        self.cleanup_mock.assert_not_called()
+
+    def test_backup_failure_is_private_and_does_not_skip_cleanup_or_archive(self):
+        root, path, state = self.prepared_checkpoint()
+        state["step"] = "uploaded"
+        self.source_backup.side_effect = subprocess.CalledProcessError(1, ["helper", "PRIVATE"])
+        with mock.patch.object(release, "ensure_origin"), mock.patch("builtins.print") as output, \
+                mock.patch.object(release.release_archive, "load_config", return_value={"enabled": True}), \
+                mock.patch.object(release.release_archive, "archive") as archive, \
+                mock.patch.object(release, "upload") as upload:
+            release.status(root, path, state, self.observation(state))
+            upload.assert_not_called()
+            archive.assert_called_once_with(self.root, self.client, apply=True)
+        self.cleanup_mock.assert_called_once_with(self.root, self.client, apply=True)
+        self.assertEqual(state["appleStatus"], "internal-testing")
+        self.assertEqual(json.loads(path.read_text()), state)
+        reports = list((self.root / "build/release-automation/source-backup").glob("blocked-*.json"))
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(json.loads(reports[0].read_text())["reason"], "CalledProcessError")
+        self.assertNotIn("PRIVATE", str(output.mock_calls) + reports[0].read_text())
+
+    def test_backup_report_rejects_linked_directory_and_cleanup_can_still_run(self):
+        root, path, state = self.prepared_checkpoint()
+        state["step"] = "uploaded"
+        redirected = self.root / "build/redirected"
+        redirected.mkdir()
+        (self.root / "build/release-automation/source-backup").symlink_to(redirected)
+        self.source_backup.side_effect = RuntimeError("linked configuration")
+        self.cleanup_mock.side_effect = release.CleanupBlocked("busy")
+        with mock.patch.object(release, "ensure_origin"):
+            release.status(root, path, state, self.observation(state))
+        self.source_backup.assert_called_once_with(self.root, state)
+        self.cleanup_mock.assert_called_once_with(self.root, self.client, apply=True)
+        self.assertEqual(list(redirected.iterdir()), [])
+        self.assertEqual(state["appleStatus"], "internal-testing")
 
     def test_cleanup_hook_only_runs_after_completed_internal_release(self):
         for state in ({"step":"uploaded", "appleStatus":"internal-testing"},

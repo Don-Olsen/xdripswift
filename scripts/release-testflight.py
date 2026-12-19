@@ -720,6 +720,15 @@ def status(root, path, state, observation=None):
                  statusCommit=git("rev-parse", "HEAD"))
     save_state(path, state)
     print("Recorded Apple status without moving the TestFlight tag:", labels[value])
+    if value == "internal-testing":
+        try:
+            # The optional backup checks its own local opt-in and deduplicates
+            # by source tag. A status retry can have a new documentation commit.
+            import release_source_backup
+            release_source_backup.automatic_backup(ROOT, state)
+        except (Exception, SystemExit) as error:
+            # Subprocess errors may contain private paths or command arguments.
+            maintenance_stopped("source-backup", state, type(error).__name__)
     cleanup_after_release(state)
 
 
@@ -773,10 +782,16 @@ def maintenance_stopped(kind, state, error):
     print(kind.capitalize() + " stopped; release remains completed: " + str(error), flush=True)
     report = ROOT / ("build/release-automation/" + kind) / ("blocked-" + str(time.time_ns()) + ".json")
     try:
-        save_state(report, {"status": "blocked", "observedAt": utc_now(),
-                            "reason": str(error), "currentBuild": state["build"]})
-    except OSError as report_error:
-        print("Cannot save " + kind + " report: " + str(report_error), flush=True)
+        payload = {"status": "blocked", "observedAt": utc_now(),
+                   "reason": str(error), "currentBuild": state["build"]}
+        if kind == "source-backup":
+            # The backup itself may have rejected a linked config directory.
+            release_archive.save_json(ROOT.resolve() / report.relative_to(ROOT), payload)
+        else:
+            save_state(report, payload)
+    except (OSError, release_archive.ArchiveBlocked) as report_error:
+        detail = type(report_error).__name__ if kind == "source-backup" else str(report_error)
+        print("Cannot save " + kind + " report: " + detail, flush=True)
 
 
 def cleanup_after_release(state):

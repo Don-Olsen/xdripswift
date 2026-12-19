@@ -318,6 +318,55 @@ Arkiver, IPA og diagnosehistorik bevares. Den 22. november 2026 godkendte ejeren
 særskilt arkivering af ældre afsluttede releases i sin iCloud Drive. Det ændrer
 ikke cacheoprydningens sletteregler; arkivering har egne verificerede kvitteringer.
 
+### Kildekode i iCloud Drive
+
+Når TestFlight har bekræftet intern test, og status er gemt og pushet,
+forsøger releaseværktøjet at gemme en selvstændig Git-kopi. Hver version
+får sin egen mappe i `xDrip-arkiv/Kildekode/<tag>`. En fejl afbryder hverken
+den afsluttede udgivelse eller den sædvanlige oprydning. Den udløser ingen
+ny upload til TestFlight.
+
+Kopien kræver både aktiveret iCloud-arkivering nedenfor og
+`"enabled": true` i den lokale, Git-ignorerede JSON-fil
+`build/release-automation/source-backup/config.json`. Slå kun kildekopier
+fra ved at sætte samme felt til `false`. Værktøjet kontrollerer iCloud-mappens
+delingsstatus og afviser en delt eller ukendt placering.
+
+Git-pakken indeholder historikken fra releasegrenen frem til statuscommitten
+samt det præcise annoterede tag. Andre grene, stash, ugemte ændringer,
+nøgler uden for Git, lokale indstillinger og byggeprodukter tilføjes ikke.
+Ved den første kopi af 4399 blev de tre lokale grene med de oprindelige
+ændringer, apprettelserne og det separate oprydningsforslag valgt eksplicit.
+Fremtidige automatiske kopier medtager kun releasegrenen og tagget.
+
+Programmet venter på upload, frigiver pakkens lokale download, henter den
+igen og sammenligner SHA-256. Det indlæser alle valgte referencer i et
+tomt lokalt Git-lager og kontrollerer objekterne med `git fsck --strict`.
+Derefter frigiver det kun iCloud-downloaden af den nye pakke.
+Kildekode, eksisterende sikkerhedskopier og tidligere versioner bevares.
+
+Kør følgende fra den aktive projektmappe for først at se de valgte referencer
+og derefter oprette eller genoptage kopien af den aktive udgivelse.
+
+```sh
+python3 -B scripts/release_source_backup.py
+python3 -B scripts/release_source_backup.py --apply
+```
+
+En gentaget kørsel bruger den lokale kvittering i
+`build/release-automation/source-backup/<tag>.json` og kontrollerer skyens
+status uden at hente en allerede verificeret pakke. Hvis overførslen blev
+afbrudt før filen nåede iCloud, skal samme Git-grene stadig være tilgængelige.
+Brug eventuelt de samme eksplicitte `--include-branch local/<navn>` som
+første gang. Ved uoverensstemmelse skal de eksisterende filer bevares og
+undersøges. Start ikke en ny release for at gentage sikkerhedskopieringen.
+
+Ved gendannelse hentes både `Gendan.txt` og `<tag>.gitbundle` i Finder.
+Følg vejledningen i tekstfilen, kontrollér summen og klon til en ny, tom
+placering uden for iCloud Drive. Kontrollér origin, signering og lokale
+indstillinger før brug. Denne kopi dækker projektets Git-kode. Den
+erstatter hverken de særskilte releasearkiver eller en hel Mac-backup.
+
 ### iCloud-arkiv og gendannelse
 
 Den aktive release og den seneste tidligere verificerede release bliver på Mac'en

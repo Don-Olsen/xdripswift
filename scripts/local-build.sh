@@ -150,6 +150,8 @@ run_python_checks() {
     | tee "$logs_dir/python-release-cleanup.log"
   python3 -B scripts/test_release_archive.py 2>&1 \
     | tee "$logs_dir/python-release-archive.log"
+  python3 -B scripts/test_release_source_backup.py 2>&1 \
+    | tee "$logs_dir/python-release-source-backup.log"
   set -o pipefail
   python3 -B scripts/test-check-apple-processing.py 2>&1 \
     | tee "$logs_dir/python-check-apple-processing.log"
