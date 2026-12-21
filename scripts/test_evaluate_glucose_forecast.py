@@ -83,6 +83,38 @@ def presentation(model="model-a", presented=None, ml_values=None, capped=(), **k
 
 
 class ForecastEvaluatorTests(unittest.TestCase):
+    def test_equal_average_errors_can_hide_different_low_and_high_misses(self):
+        first = forecast(values={30: 78, 60: 172, 120: 69})
+        second = forecast(identity="ref-b", reference=180, values={30: 52, 60: 198, 120: 181})
+        actuals = [glucose(30, 65), glucose(60, 185), glucose(120, 70),
+                   glucose(210, 65), glucose(240, 185), glucose(300, 180)]
+        report = run(first + second, actuals)
+        self.assertEqual(report["point_ranges_mgdl"], {"low_below": 70, "high_above": 180})
+        early, middle, late = report["results"]
+        self.assertEqual(early["forecast"]["mae_mgdl"], 13)
+        self.assertEqual(middle["forecast"]["mae_mgdl"], 13)
+        both = {"hits": 1, "missed": 1, "false_positives": 0, "correct_negatives": 0}
+        self.assertEqual(early["forecast"]["low_points"], both)
+        self.assertEqual(middle["forecast"]["high_points"], both)
+        self.assertEqual(early["unchanged_reference"]["low_points"]["missed"], 2)
+        boundary = {"hits": 0, "missed": 0, "false_positives": 1, "correct_negatives": 1}
+        self.assertEqual(late["forecast"]["low_points"], boundary)
+        self.assertEqual(late["forecast"]["high_points"], boundary)
+
+    def test_range_counts_separate_model_display_and_fallback_on_matched_points_only(self):
+        rows = presentation(values={30: 69, 60: 180}, ml_values={30: 70, 60: 181}, capped=(30,))
+        rows += presentation(model=None, values={30: 70, 60: 200})
+        results = run(rows, [glucose(30, 65), glucose(60, 180), glucose(120, 61, sensor="other")])
+        fallback, _, _, early, middle, late = results["presentation_results"]
+        self.assertEqual(fallback["engine_fallback"]["displayed"]["low_points"]["missed"], 1)
+        self.assertEqual(sum(fallback["ml"]["low_points"].values()), 0)
+        self.assertEqual(early["ml"]["low_points"]["missed"], 1)
+        self.assertEqual(early["displayed"]["low_points"]["hits"], 1)
+        self.assertEqual(middle["engine"]["high_points"]["correct_negatives"], 1)
+        self.assertEqual(middle["displayed"]["high_points"]["false_positives"], 1)
+        self.assertEqual(late["missing_followup_measurement"], 1)
+        self.assertEqual(sum(late["displayed"]["low_points"].values()), 0)
+
     def test_known_mae_bias_and_same_baseline_pairs_at_all_offsets(self):
         report = run(forecast(), [glucose(30, 135), glucose(60, 130), glucose(120, 160)])
         expected = [(30, 5, -5, 15, -15), (60, 10, 10, 10, -10), (120, 10, -10, 40, -40)]

@@ -262,6 +262,7 @@
 /* Home controls and current alarm status */
 "homeCalculator" = "Calculator";
 "homeFoodPhoto" = "Food photo";
+"homeMeals" = "My food";
 "homeAlerts" = "Alerts";
 "homeReadings" = "Readings";
 "homeDisplay" = "Display";

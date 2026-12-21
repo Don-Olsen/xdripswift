@@ -26,6 +26,9 @@
 
 /* Section heading when choosing a new treatment type. */
 "treatments_treatmentType" = "Treatment Type";
+"treatments_mealBolus" = "Meal bolus";
+"treatments_moreMealChoices" = "More meals";
+"treatments_fewerMealChoices" = "Show fewer meals";
 
 /* Long-acting basal injection entry */
 "treatments_basalInjection" = "Basal (Injection)";

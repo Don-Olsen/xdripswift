@@ -3,6 +3,14 @@
 Vælg **Madfoto** på Hjem for at åbne kameraet eller **Beregner** for at
 indtaste et måltid. Annullering fra kameragenvejen fører tilbage til Hjem.
 Efter godkendelse af madkladden åbner beregneren med aktuelle data.
+**Min mad** på iPhones hjemmeskærm i appen går direkte til biblioteket.
+Når der vises et skøn for hurtige kulhydrater, får det plads i rækken.
+Du kan stadig åbne biblioteket fra beregneren.
+
+Tryk på billedet for at se det større. **Få forslag fra OpenAI** kræver
+en [privat forbindelse](OPENAI-OG-PROGNOSE.md). Billedet sendes kun,
+når du vælger **Send foto til OpenAI**. Du kan se resultatet og lukke
+det uden at ændre kladden. Kontrollér hver ingrediens og mængde ved brug.
 
 I den almindelige bolusberegner kan du vælge **Madfoto** eller åbne
 kameraet øverst i **Min mad**.
@@ -10,6 +18,12 @@ Annullering her bevarer den åbne kladde. Pizzapåmindelsens genberegning har
 ingen madindtastning. Ved et kamerafoto kan brugbar LiDAR-dybde og en kendt
 fødevaretæthed give et portionsskøn for én madvare. Under **Jeg spiser** står
 kilden til den valgte vægt. Skriver du selv gram, står der **Indtastet vægt**.
+
+**LiDAR klar** betyder, at kameraet kan levere dybde på det næste billede.
+Det er først ved portionsskønnet, du kan se, om appen faktisk brugte
+dybden. Ved **Kamera uden LiDAR** kan du stadig tage billedet. Hvis
+kameraet beder dig tage billedet igen, skal du selv trykke på udløseren.
+Når Madfoto lukkes eller appen går i baggrunden, stopper LiDAR-kameraet.
 
 Fotograferer du ét helt råt æble lige oppefra på et fladt underlag, kan du
 sammenligne **Helt æble · LiDAR** med køkkenvægtens tal. Skønnet kræver
@@ -159,7 +173,8 @@ Portionen bliver en redigerbar kladde. Det tidligere måltids insulin følger
 aldrig med. Beregnerens almindelige regler for et nyt forslag gælder fortsat.
 **Ryd** fjerner madkladden og en eventuel planlagt spisetid.
 
-Under **Forslag på denne tid af dagen** kan der desuden stå op til tre
+Du ser først ét forslag. **Flere måltider** viser de øvrige muligheder.
+Ud over gårsdagens måltid kan der stå op til tre
 navngivne, lokale måltider fra de foregående 90 hele dage. Appen ser højst
 tre timer til hver side af det aktuelle klokkeslæt. Hyppighed, nyere
 registreringer, lignende tidspunkt og hverdag eller weekend har betydning

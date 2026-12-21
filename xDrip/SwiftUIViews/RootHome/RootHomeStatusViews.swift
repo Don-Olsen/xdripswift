@@ -132,6 +132,7 @@ struct RootHomeAlarmPauseStatusView: View {
 struct RootHomeEntryActions: View {
     let openCalculator: () -> Void
     let openFoodCamera: () -> Void
+    let openMeals: () -> Void
     let longPressFeedback: () -> Void
     var currentReading: GlucoseForecastSample? = nil
     @ObservedObject private var help = HomeCarbohydrateMonitor.shared
@@ -161,6 +162,13 @@ struct RootHomeEntryActions: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("home.foodCamera")
+            if estimate == nil {
+                Button(action: openMeals) {
+                    entryLabel("star", text: RootHomeText.label("homeMeals", "My food"), prominent: false)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("home.meals")
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: TherapyMetricsManager.changed)
             .receive(on: RunLoop.main)) { _ in help.invalidateIfNeeded() }
@@ -177,8 +185,11 @@ struct RootHomeEntryActions: View {
         let filled = prominent && estimate == nil
         let blue = Color(red: 0.02, green: 0.39, blue: 0.79)
         return VStack(spacing: 2) {
-            Label(text, systemImage: icon)
-                .foregroundStyle(filled ? Color.white : prominent ? Color.primary : Color(.systemBlue))
+            ViewThatFits(in: .horizontal) {
+                Label(text, systemImage: icon).fixedSize(horizontal: true, vertical: false)
+                Text(text).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(filled ? Color.white : prominent ? Color.primary : Color(.systemBlue))
             if let estimate {
                 Text(estimate).font(.caption.weight(.semibold)).foregroundStyle(.orange)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)

@@ -160,6 +160,18 @@ struct FoodLibrary {
     let meals: [PenFavoriteMeal]
     let recent: [YesterdayMealShortcut]
 
+    // Display only an explicitly retained photo of this exact serving. Never
+    // copy it into a favorite or attach it to the next calculator draft.
+    func thumbnail(for favorite: PenFavoriteMeal, yesterday: YesterdayMealShortcut? = nil) -> Data? {
+        guard let food = favorite.food, food.calculatedGrams == favorite.grams else { return nil }
+        func matches(_ meal: YesterdayMealShortcut) -> Bool {
+            meal.thumbnail != nil && meal.favoriteID == favorite.id && meal.mealName == favorite.name &&
+                meal.grams == favorite.grams && meal.food?.barcode == food.barcode && meal.food?.parts == food.parts
+        }
+        if let yesterday, matches(yesterday) { return yesterday.thumbnail }
+        return recent.first(where: matches)?.thumbnail
+    }
+
     // Alternate keyboard spellings only apply to explicit searches.
     private static func normalized(_ text: String) -> String {
         text.lowercased().replacingOccurrences(of: "aa", with: "å")
@@ -326,13 +338,17 @@ struct PenFavoriteMealPicker: View {
         if !favorites.isEmpty {
             let splitEnabled = PizzaSplitSettings.load().isEnabled
             Section {
-                ForEach(favorites) { meal in favoriteRow(meal, splitEnabled: splitEnabled) }
+                ForEach(favorites) { meal in
+                    favoriteRow(meal, thumbnail: library.thumbnail(for: meal, yesterday: yesterdayMeal), splitEnabled: splitEnabled)
+                }
             } header: {
                 HStack {
                     Text(query.isEmpty && tab == .products ? "Mine varer" : "Favoritter")
                     Spacer()
                     Text("Kulhydrat").font(.caption)
                 }
+            } footer: {
+                Text("Tryk på maden for at rette dagens portion. Brug blyanten til at ændre favoritten.")
             }
         }
         if tab == .frequent, query.isEmpty, let yesterdayMeal, yesterdayMeal != unavailableMeal {
@@ -383,8 +399,8 @@ struct PenFavoriteMealPicker: View {
         }
     }
 
-    private func favoriteRow(_ meal: PenFavoriteMeal, splitEnabled: Bool) -> some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+    private func favoriteRow(_ meal: PenFavoriteMeal, thumbnail: Data?, splitEnabled: Bool) -> some View {
+        let layout = typeSize >= .xxxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout())
         return HStack(spacing: 0) {
             Button {
                 var updated = meal
@@ -401,34 +417,35 @@ struct PenFavoriteMealPicker: View {
             .accessibilityLabel((meal.pinned == true ? "Fjern fastgørelse af " : "Fastgør under Ofte, ") + meal.name)
             .buttonStyle(.borderless)
             Button { open(meal) } label: {
-                HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
                     layout {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(meal.name).font(.headline)
-                            if let summary = meal.portionSummary {
-                                Text(verbatim: summary).font(.subheadline).foregroundStyle(.secondary)
-                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                            }
-                            if meal.kind != .normal || meal.portionSummary == nil {
-                                Text(meal.kind.favoriteLabel + " optagelse").font(.caption).foregroundStyle(.secondary)
-                            }
-                            if splitEnabled && meal.prefersMealSplit {
-                                Label("Delt forslag", systemImage: "clock").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        if let thumbnail { MealThumbnail(data: thumbnail) }
+                        Text(meal.name).font(.headline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text(meal.gramsInput + " g").font(.headline.monospacedDigit())
-                            .foregroundStyle(Color.accentColor).fixedSize(horizontal: true, vertical: false)
+                            .foregroundStyle(Color.accentColor).layoutPriority(1)
                             .accessibilityLabel(meal.gramsInput + " gram kulhydrat")
+                    }
+                    if let summary = meal.portionSummary {
+                        Text(verbatim: summary).font(.subheadline).foregroundStyle(.secondary)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+                    }
+                    if meal.kind != .normal || meal.portionSummary == nil {
+                        Text(meal.kind.favoriteLabel + " optagelse").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if splitEnabled && meal.prefersMealSplit {
+                        Label("Delt forslag", systemImage: "clock").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Åbner din portion")
+            .accessibilityHint("Ret dagens portion uden at ændre favoritten")
             Button { open(meal, editing: true) } label: {
                 Image(systemName: "pencil").frame(width: 44, height: 44)
-            }.buttonStyle(.borderless).accessibilityLabel("Rediger " + meal.name)
+            }.buttonStyle(.borderless).accessibilityLabel("Rediger favorit, " + meal.name)
         }.listRowInsets(EdgeInsets(top: 8, leading: 2, bottom: 8, trailing: 2))
     }
 

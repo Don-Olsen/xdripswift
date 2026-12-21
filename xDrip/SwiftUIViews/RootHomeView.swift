@@ -268,6 +268,7 @@ struct RootHomeView: View {
     // The sheet can rebuild its content as the review keyboard closes. Keep the
     // accepted draft and the one-shot camera intent at the presentation owner.
     private enum FoodLaunch {
+        case library
         case scan(FoodCameraPreparation)
         case reviewed(PenDoseCalculatorViewModel)
     }
@@ -886,6 +887,7 @@ struct RootHomeView: View {
                 if showsCalculatorShortcut(loop) {
                     RootHomeEntryActions(openCalculator: { showsPenCalculator = true },
                                          openFoodCamera: openFoodCamera,
+                                         openMeals: openMeals,
                                          longPressFeedback: actions.toolbarLongPressActivated,
                                          currentReading: state.isScreenLocked || !scrollCoordinator.isShowingCurrentTimeRange
                                             ? nil : state.glucose.currentReading)
@@ -1178,6 +1180,7 @@ struct RootHomeView: View {
     ) -> some View {
         RootHomeMainChartView(
             selectedRange: $selectedRange,
+            forecastCoreData: coreDataManager,
             showsTreatments: showsTreatments,
             allowsTherapyCharts: !state.isScreenLocked,
             chartState: chartState,
@@ -1469,6 +1472,7 @@ struct RootHomeView: View {
             PenDoseCalculatorScreen(coreDataManager: coreDataManager,
                 refreshRequestRevision: penCalculatorQuickActionDeliveryRevision,
                 startsCartridgeChange: opensCalculatorForCartridgeChange,
+                startsInLibrary: startsInLibrary,
                 viewModel: reviewedFoodCalculator,
                 keepFoodDraft: { foodLaunch = .reviewed($0) },
                 onSave: {
@@ -1482,6 +1486,18 @@ struct RootHomeView: View {
     private var reviewedFoodCalculator: PenDoseCalculatorViewModel? {
         if case .reviewed(let model) = foodLaunch { return model }
         return nil
+    }
+
+    private var startsInLibrary: Bool {
+        if case .library = foodLaunch { return true }
+        return false
+    }
+
+    private func openMeals() {
+        guard !showsPenCalculator, !state.isScreenLocked, !state.usesScreenLockNightLayout,
+              penCalculatorQuickActionRequest == nil else { return }
+        foodLaunch = .library
+        showsPenCalculator = true
     }
 
     private func openFoodCamera() {

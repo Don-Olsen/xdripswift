@@ -31,6 +31,23 @@ struct RootHomeForecastInformation: Identifiable {
     let isML: Bool
     let hasPlannedMeal: Bool
     let isLongHorizon: Bool
+    var referenceDate: Date? = nil
+    var sensorID: String? = nil
+
+    func isCurrent(at now: Date) -> Bool {
+        guard let referenceDate, status == nil, !values.isEmpty else { return false }
+        return (0...GlucoseForecastEngine.maximumGlucoseAge).contains(now.timeIntervalSince(referenceDate))
+    }
+
+    /// Only reuse a localized point already accepted for Home. The question
+    /// interpreter selects a horizon, never a number, unit or source.
+    func answer(minutes: Int, now: Date) -> String? {
+        guard isCurrent(at: now), minutes == 30 || minutes == 60 || (minutes == 120 && isLongHorizon),
+              let point = values.first(where: { $0.hasPrefix("+\(minutes) ") }) else { return nil }
+        let value = String(point.dropFirst("+\(minutes) ".count))
+        guard !value.isEmpty, value != "–" else { return nil }
+        return "+\(minutes) min · \(value) \(unit)"
+    }
 }
 
 /// Separate from the plot so text never covers a treatment or intercepts a pan.
@@ -72,14 +89,14 @@ struct RootHomeForecastBadge: View {
                     }
                 }
                 Spacer(minLength: 0)
-                Image(systemName: "info.circle")
+                Image(systemName: "chevron.right")
                     .font(.body)
                     .accessibilityHidden(true)
             }
-            .font(.caption2)
+            .font(.caption)
             .multilineTextAlignment(.leading)
-            .foregroundStyle(Color.cyan)
-            .padding(.horizontal, 8)
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 12)
             .padding(.vertical, 5)
             .frame(minHeight: 44, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -95,7 +112,13 @@ struct RootHomeForecastBadge: View {
     }
 
     private var heading: some View {
-        Text("\(information.kind) · \(information.unit)").fontWeight(.semibold)
+        let title = information.status == nil
+            ? GlucoseForecastTexts.text("forecast.explainCurve", fallback: "Explain curve")
+            : GlucoseForecastTexts.text("forecast.shortTitle", fallback: "Forecast")
+        // At accessibility sizes there are no inline numbers. Keep the unit
+        // with the values in the detail sheet, leaving the chart visible.
+        return Text(dynamicTypeSize.isAccessibilitySize ? title : "\(title) · \(information.unit)")
+            .fontWeight(.semibold).foregroundStyle(Color(.systemBlue))
     }
 
     private var forecastValues: some View {
@@ -105,14 +128,20 @@ struct RootHomeForecastBadge: View {
 
 struct RootHomeForecastInformationView: View {
     let information: RootHomeForecastInformation
+    var coreDataManager: CoreDataManager? = nil
+    var matchesLatest = true
     @Environment(\.dismiss) private var dismiss
+    @State private var expired = false
+
+    private var isCurrent: Bool { matchesLatest && !expired }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(information.kind).font(.headline).foregroundStyle(.cyan)
+                        Label(information.kind, systemImage: "chart.xyaxis.line")
+                            .font(.headline).foregroundStyle(Color(.systemBlue))
                         if !information.reference.isEmpty {
                             Text(information.reference).foregroundStyle(.secondary)
                         }
@@ -120,42 +149,67 @@ struct RootHomeForecastInformationView: View {
                     if let status = information.status {
                         Text(status)
                     }
-                    if !information.values.isEmpty {
+                    if information.status == nil && !isCurrent {
+                        Text(GlucoseForecastTexts.text("forecast.snapshotExpired",
+                            fallback: "The reading has changed or expired. Close and reopen the forecast."))
+                            .font(.callout)
+                    }
+                    if isCurrent && !information.values.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(GlucoseForecastTexts.text("forecast.futureValues",
                                 fallback: "Estimated values")).font(.headline)
-                            ForEach(information.values, id: \.self) {
-                                Text("\($0) \(information.unit)").monospacedDigit()
+                            ForEach(information.values, id: \.self) { point in
+                                let parts = point.split(separator: " ", maxSplits: 1)
+                                if parts.count == 2 {
+                                    LabeledContent("\(parts[0]) min", value: "\(parts[1]) \(information.unit)")
+                                        .monospacedDigit()
+                                }
                             }
                         }
+                        .padding(14)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                        Text(GlucoseForecastTexts.text(information.isML ? "forecast.modelExplanation" : "forecast.baseExplanation",
+                            fallback: information.isML ? "The personal model adjusts the estimate using past readings."
+                                : "The estimate uses the recent glucose trend and recorded insulin and meals."))
+                            .font(.callout)
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(GlucoseForecastTexts.text("forecast.parametersLabel",
-                            fallback: "Calculation inputs")).font(.headline)
-                        Text(information.source)
-                        Text(GlucoseForecastTexts.text("forecast.noNewTreatments",
-                            fallback: "The estimate assumes no new meals or treatments."))
+                    if isCurrent && information.status == nil {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(GlucoseForecastTexts.text("forecast.parametersLabel",
+                                fallback: "Calculation inputs")).font(.headline)
+                            Text(information.source)
+                            Text(GlucoseForecastTexts.text("forecast.noNewTreatments",
+                                fallback: "The estimate assumes no new meals or treatments."))
+                        }
+                        if information.isML {
+                            Text(GlucoseForecastTexts.text("forecast.pointwise80Explanation",
+                                fallback: "The band targets 80% coverage at +30, +60 and +120 min. This applies at each time, not to the whole curve, and does not guarantee protection from low glucose."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        if information.isLongHorizon {
+                            Text("+120 min · " + GlucoseForecastTexts.uncertain)
+                                .foregroundStyle(.secondary)
+                        }
+                        if information.hasPlannedMeal {
+                            Text("🍽 " + GlucoseForecastTexts.text("forecast.plannedConditional",
+                                fallback: "If eaten · conditional engine estimate"))
+                                .foregroundStyle(.orange)
+                        }
                     }
-                    if information.isML {
-                        Text(GlucoseForecastTexts.text("forecast.pointwise80Explanation",
-                            fallback: "The band targets 80% coverage at +30, +60 and +120 min. This applies at each time, not to the whole curve, and does not guarantee protection from low glucose."))
-                        Text(GlucoseForecastTexts.text("forecast.pointwise80Target",
-                            fallback: "80% target at +30/+60/+120 min; intermediate widths are interpolated"))
-                            .font(.footnote).foregroundStyle(.secondary)
+                    if let coreDataManager {
+                        HomeForecastAccuracyPanel(manager: coreDataManager, unit: information.unit)
                     }
-                    if information.isLongHorizon {
-                        Text("+120 min · " + GlucoseForecastTexts.uncertain)
-                            .foregroundStyle(.secondary)
-                    }
-                    if information.hasPlannedMeal {
-                        Text("🍽 " + GlucoseForecastTexts.text("forecast.plannedConditional",
-                            fallback: "If eaten · conditional engine estimate"))
-                            .foregroundStyle(.orange)
+                    if isCurrent && information.isCurrent(at: Date()) {
+                        ForecastQuestionView(answer: { minutes in
+                            guard isCurrent else { return nil }
+                            return information.answer(minutes: minutes, now: Date())
+                        })
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle(GlucoseForecastTexts.text("forecast.detailsTitle",
                 fallback: "About the forecast"))
             .navigationBarTitleDisplayMode(.inline)
@@ -166,6 +220,82 @@ struct RootHomeForecastInformationView: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .task(id: information.id) {
+            // A one-shot expiry while this sheet remains visible, even without
+            // a new sensor sample. Closing the sheet cancels it.
+            guard let date = information.referenceDate, matchesLatest else { return }
+            let remaining = date.addingTimeInterval(GlucoseForecastEngine.maximumGlucoseAge).timeIntervalSinceNow
+            if remaining > 0, remaining <= GlucoseForecastEngine.maximumGlucoseAge {
+                try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+            }
+            if !Task.isCancelled { expired = true }
+        }
+    }
+}
+
+/// The journal and readings are accessed only after expanding this panel.
+private struct HomeForecastAccuracyPanel: View {
+    let manager: CoreDataManager
+    let unit: String
+    @State private var expanded = false
+    @State private var summary: HomeForecastAccuracy?
+    @State private var failed = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(GlucoseForecastTexts.text("forecast.sevenDayDetail",
+                    fallback: "Last 7 days · Mean absolute error against later readings from the same sensor."))
+                    .font(.footnote).foregroundStyle(.secondary)
+                if let summary {
+                    ForEach(summary.rows) { row in
+                        let count = String(format: GlucoseForecastTexts.text("forecast.comparisons",
+                            fallback: "%d comparisons"), row.count)
+                        LabeledContent {
+                            if let error = row.maeMgdl {
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text(RootHomeNumberFormatting.glucose(error, isMgDl: unit == Texts_Common.mgdl) + " " + unit)
+                                        .font(.body.weight(.semibold))
+                                    Text(count).font(.caption).foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Text(GlucoseForecastTexts.text("forecast.noMatch", fallback: "No matched readings"))
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        } label: { Text("+\(row.minutes) min") }
+                        .monospacedDigit()
+                        .accessibilityElement(children: .combine)
+                    }
+                    Text(GlucoseForecastTexts.text("forecast.accuracyLimit",
+                        fallback: "Only logged presentations are evaluated. Several can overlap."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if failed {
+                    Text(GlucoseForecastTexts.text("forecast.accuracyFailed", fallback: "Comparison unavailable."))
+                } else {
+                    ProgressView().frame(maxWidth: .infinity)
+                }
+            }
+        } label: {
+            Label(GlucoseForecastTexts.text("forecast.sevenDayAccuracy", fallback: "How accurate was the forecast?"),
+                  systemImage: "scope")
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 6)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .task(id: expanded) {
+            guard expanded, summary == nil else { return }
+            failed = false
+            do {
+                let result = try await GlucoseForecastLog.shared.homeAccuracy(
+                    parent: manager.privateManagedObjectContext, now: Date())
+                guard !Task.isCancelled else { return }
+                summary = result
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true
+            }
+        }
     }
 }
 
@@ -173,6 +303,7 @@ struct RootHomeForecastInformationView: View {
 struct RootHomeMainChartView: View {
     @AppStorage(UserDefaults.Key.targetMarkValue.rawValue) private var targetValueInMgDl = 0.0
     @Binding var selectedRange: RootHomeChartRange
+    var forecastCoreData: CoreDataManager? = nil
     let showsTreatments: Bool
     var allowsTherapyCharts = true
     let chartState: GlucoseChartState
@@ -476,7 +607,13 @@ struct RootHomeMainChartView: View {
             rangeOverlay.cancel()
         }
         .sheet(item: $forecastInformation) { information in
-            RootHomeForecastInformationView(information: information)
+            let latest = currentForecastInformation
+            RootHomeForecastInformationView(information: information, coreDataManager: forecastCoreData,
+                matchesLatest: information.isCurrent(at: Date()) && latest.status == nil &&
+                    information.referenceDate == latest.referenceDate && information.sensorID == latest.sensorID &&
+                    information.values == latest.values && information.unit == latest.unit &&
+                    information.isML == latest.isML && information.source == latest.source &&
+                    information.hasPlannedMeal == latest.hasPlannedMeal)
         }
     }
 
@@ -505,7 +642,8 @@ struct RootHomeMainChartView: View {
             } ?? [] : [],
             status: status, isML: isMLForecast,
             hasPlannedMeal: conditionalPlannedForecastPoints?.isEmpty == false,
-            isLongHorizon: forecastHorizonMinutes == 120)
+            isLongHorizon: forecastHorizonMinutes == 120, referenceDate: result?.referenceDate,
+            sensorID: result?.referenceSensorID)
     }
 
     private var forecastKind: String {

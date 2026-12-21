@@ -1016,6 +1016,16 @@ import SwiftUI
                            select: { _, _ in XCTFail("Opening the photo review must not select a meal") })
         }
         try await capture(reviewScreen(draft), size: CGSize(width: 375, height: 812), name: "ToMadvarer")
+        let photo = FoodReviewView(review: draft, dishes: [], preview: crop, assistant: { binding in
+            AnyView(Button("Få et ekstra forslag") { XCTFail("Photo review must not request analysis on its own") }
+                .onAppear {
+                    XCTAssertTrue(binding.wrappedValue.canAddIngredient)
+                    XCTAssertNil(binding.wrappedValue.reviewedMeal())
+                })
+        }, cancel: {}, retake: { _ in }, select: { _, _ in XCTFail("Review requires explicit transfer") })
+        try await capture(photo, size: CGSize(width: 375, height: 812), name: "FotoMedForslag")
+        try await capture(photo.dynamicTypeSize(.accessibility2), size: CGSize(width: 320, height: 690),
+                          name: "FotoMedForslagStor")
         var breakfast = skyrDraft()
         try await capture(reviewScreen(breakfast), size: CGSize(width: 375, height: 812), name: "SkyrEtiket")
         breakfast.addIngredient(FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("blåbær"))))

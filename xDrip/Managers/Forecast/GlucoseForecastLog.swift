@@ -1166,6 +1166,125 @@ final class GlucoseForecastLog: @unchecked Sendable {
     }
 }
 
+/// Read-only evaluation of displayed Home estimates. No replays or cloud calls.
+/// Decode just the presentation, never the treatment history in the same journal.
+struct HomeForecastAccuracy: Sendable {
+    struct Row: Identifiable, Sendable {
+        let minutes: Int
+        let count: Int
+        let maeMgdl: Double?
+        var id: Int { minutes }
+    }
+
+    struct Record: Decodable, Sendable {
+        let recordType: GlucoseForecastLogSnapshot.RecordType
+        let sourceIdentity: String
+        let sensorIdentity: String
+        let referenceDate: Date
+        let computedAt: Date
+        let horizonMinutes: Int
+        let presentation: GlucoseForecastLogSnapshot.Presentation
+    }
+
+    let rows: [Row]
+
+    init(records: [Record], readings: [GlucoseForecastSample], from start: Date, through end: Date) {
+        // A conflicting time cannot be treated as ground truth. Never cross sensors.
+        var index = [String: [Date: Double]]()
+        for sample in readings {
+            guard let sensor = sample.sensorID, !sensor.isEmpty, (start...end).contains(sample.date),
+                  (20...600).contains(sample.glucoseMgdl) else { continue }
+            if let old = index[sensor]?[sample.date], old != sample.glucoseMgdl {
+                index[sensor]?[sample.date] = .nan
+            } else {
+                index[sensor, default: [:]][sample.date] = sample.glucoseMgdl
+            }
+        }
+        let times = index.mapValues { $0.filter { $0.value.isFinite }.keys.sorted() }
+        var sums = [Int: Double]()
+        var counts = [Int: Int]()
+        var seen = [String: [Int: Set<Date>]]()
+        for record in records.sorted(by: { ($0.presentation.presentedAt ?? .distantFuture)
+                                           < ($1.presentation.presentedAt ?? .distantFuture) }) {
+            let sensor = record.sensorIdentity
+            guard record.recordType == .presentation, record.sourceIdentity == "sensor:" + sensor,
+                  let dates = times[sensor], record.referenceDate >= start,
+                  record.computedAt >= record.referenceDate,
+                  let shown = record.presentation.presentedAt, shown >= record.computedAt else { continue }
+            for point in record.presentation.displayedPoints {
+                let offset = point.offsetMinutes
+                guard [30, 60, 120].contains(offset), offset <= record.horizonMinutes,
+                      (20...600).contains(point.glucoseMgdl) else { continue }
+                let target = record.referenceDate.addingTimeInterval(Double(offset) * 60)
+                guard target > shown, target <= end else { continue }
+                var lo = 0, hi = dates.count
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    if dates[mid] < target { lo = mid + 1 } else { hi = mid }
+                }
+                // Nearest within 150 seconds, preferring the earlier reading on ties.
+                let nearest = dates[max(0, lo - 1)..<min(dates.count, lo + 1)].min {
+                    abs($0.timeIntervalSince(target)) < abs($1.timeIntervalSince(target))
+                }
+                guard let date = nearest, date > shown, abs(date.timeIntervalSince(target)) <= 150,
+                      let actual = index[sensor]?[date],
+                      seen[sensor, default: [:]][offset, default: []].insert(record.referenceDate).inserted
+                else { continue }
+                sums[offset, default: 0] += abs(point.glucoseMgdl - actual)
+                counts[offset, default: 0] += 1
+            }
+        }
+        rows = [30, 60, 120].map { offset in
+            let count = counts[offset, default: 0]
+            return Row(minutes: offset, count: count, maeMgdl: count == 0 ? nil : sums[offset, default: 0] / Double(count))
+        }
+    }
+}
+
+extension GlucoseForecastLog {
+    /// Only requested by the user. Work on a private reader, outside the live log queue.
+    func homeAccuracy(parent: NSManagedObjectContext, now: Date) async throws -> HomeForecastAccuracy {
+        let start = now.addingTimeInterval(-7 * 86400)
+        let decoder = GlucoseForecastLogSnapshot.decoder()
+        var records = [HomeForecastAccuracy.Record]()
+        let needle = Data(#""recordType":"presentation""#.utf8)
+        for day in 0...7 {
+            try Task.checkCancellation()
+            let filename = Self.day(now.addingTimeInterval(-Double(day) * 86400)) + ".jsonl"
+            let file = directory.appendingPathComponent(filename)
+            guard FileManager.default.fileExists(atPath: file.path) else { continue }
+            try readLines(file, ignoreUnfinishedTail: true) { line in
+                try Task.checkCancellation()
+                if line.range(of: needle) != nil,
+                   let record = try? decoder.decode(HomeForecastAccuracy.Record.self, from: line),
+                   record.referenceDate >= start {
+                    records.append(record)
+                }
+            }
+        }
+        guard !records.isEmpty else { return .init(records: [], readings: [], from: start, through: now) }
+        var source: NSPersistentStoreCoordinator?
+        parent.performAndWait { source = parent.persistentStoreCoordinator }
+        guard let coordinator = source else { throw GlucoseForecastLogFailure.io }
+        let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        context.undoManager = nil
+        let samples: [GlucoseForecastSample] = try await context.perform {
+            let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
+            request.predicate = NSPredicate(format: "timeStamp >= %@ AND timeStamp <= %@", start as NSDate, now as NSDate)
+            request.fetchBatchSize = 500
+            request.includesPendingChanges = false
+            request.relationshipKeyPathsForPrefetching = ["sensor"]
+            return try context.fetch(request).compactMap { reading in
+                guard reading.isValidForDownstream, let sensor = reading.sensor?.id else { return nil }
+                return GlucoseForecastSample(date: reading.timeStamp, glucoseMgdl: reading.finalValue, sensorID: sensor)
+            }
+        }
+        try Task.checkCancellation()
+        return HomeForecastAccuracy(records: records, readings: samples, from: start, through: now)
+    }
+}
+
 enum GlucoseForecastCSV {
     static let columns = ["schema_version", "record_type", "engine_version", "app_version", "app_build",
         "source_identity", "sensor_identity", "reference_identity", "reference_date_utc", "computed_at_utc",

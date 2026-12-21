@@ -476,7 +476,7 @@ struct MealThumbnail: View {
 struct MealRepeatRow: View {
     let meal: YesterdayMealShortcut
     var isSuggestion = false
-    var showPortion = false
+    var showPortion = true
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var timeLabel: String {
@@ -485,8 +485,8 @@ struct MealRepeatRow: View {
     }
 
     var body: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-                                                 : AnyLayout(HStackLayout(spacing: 10))
+        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                                          : AnyLayout(HStackLayout(spacing: 10))
         layout {
             HStack(spacing: 10) {
                 if meal.thumbnail != nil {
@@ -498,14 +498,15 @@ struct MealRepeatRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: meal.mealName ?? "Måltid uden navn")
                         .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                    Text("\(timeLabel) · \(PenDoseDisplayFormatter.carbs(meal.grams)) g kulhydrat")
-                        .font(.footnote).foregroundStyle(.secondary)
                     if showPortion, let food = meal.food,
                        let text = PenFavoriteMeal(name: meal.mealName ?? "", grams: meal.grams,
                                                   kind: meal.kind, food: food).portionSummary {
-                        Text(text).font(.footnote).foregroundStyle(.secondary)
+                        Text(food.parts.count == 1 ? "Portion · " + text : text)
+                            .font(.footnote).foregroundStyle(.secondary)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     }
+                    Text("\(timeLabel) · \(PenDoseDisplayFormatter.carbs(meal.grams)) g kulhydrat")
+                        .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
                     if meal.kind == .slow {
                         Text("Langsom optagelse").font(.caption).foregroundStyle(.secondary)
                     }
@@ -538,6 +539,8 @@ struct PenDoseCalculatorScreen: View {
     @State private var showsFavoriteMeals = false
     @State private var editsIngredients = false
     @State private var showsMealDetails = false
+    @State private var showsMoreMeals = false
+    @State private var mealFirstWhileEditing: Bool?
     @State private var showsFoodCamera = false
     @State private var didSetInitialFocus = false
     @FocusState private var focusedField: InputField?
@@ -554,12 +557,15 @@ struct PenDoseCalculatorScreen: View {
 
     init(coreDataManager: CoreDataManager, reminderMealUUID: String? = nil,
          refreshRequestRevision: Int = 0, startsCartridgeChange: Bool = false,
+         startsInLibrary: Bool = false,
          viewModel: PenDoseCalculatorViewModel? = nil,
          keepFoodDraft: @escaping (PenDoseCalculatorViewModel) -> Void = { _ in },
          onSave: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.coreDataManager = coreDataManager
         self.refreshRequestRevision = refreshRequestRevision
         self.startsCartridgeChange = startsCartridgeChange
+        _showsFavoriteMeals = State(initialValue: startsInLibrary && reminderMealUUID == nil &&
+                                    !startsCartridgeChange && viewModel == nil)
         self.keepFoodDraft = keepFoodDraft
         self.onSave = onSave
         self.onCancel = onCancel
@@ -607,23 +613,23 @@ struct PenDoseCalculatorScreen: View {
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                    insulinCard
                     if let uuid = viewModel.reminderMealUUID {
+                        insulinCard
                         MealCourseHistoryView(source: .reminder(uuid), coreDataManager: coreDataManager,
                                               usesMgdl: viewModel.glucoseUnitIsMgdl)
                             .id(uuid)
                     } else {
-                        mealCard
-                        if let favoriteID = viewModel.currentFavoriteID {
-                            MealCourseHistoryView(source: .favorite(favoriteID), coreDataManager: coreDataManager,
-                                                  usesMgdl: viewModel.glucoseUnitIsMgdl)
-                                .id(favoriteID)
-                        }
+                        calculatorInputs
                     }
                     if dynamicTypeSize.isAccessibilitySize { logBar }
                     if let forecast, let anchor = forecast.baseline.referenceDate {
                         PenDoseScenarioChart(forecast: forecast, anchor: anchor,
                                              usesMgdl: viewModel.glucoseUnitIsMgdl)
+                    }
+                    if viewModel.reminderMealUUID == nil, let favoriteID = viewModel.currentFavoriteID {
+                        MealCourseHistoryView(source: .favorite(favoriteID), coreDataManager: coreDataManager,
+                                              usesMgdl: viewModel.glucoseUnitIsMgdl)
+                            .id(favoriteID)
                     }
                 }
                 .padding()
@@ -916,6 +922,29 @@ struct PenDoseCalculatorScreen: View {
         }
     }
 
+    private enum InputCard: Hashable { case meal, insulin }
+
+    // Keep the text fields mounted and in the same position while typing.
+    // The reminder has its own insulin-only flow. Cartridge changes stay insulin-first.
+    private var calculatorInputs: some View {
+        let hasMeal = viewModel.selectedFavorite != nil || viewModel.repeatedMeal != nil ||
+            viewModel.isPlannedMeal || (FoodLine.number(viewModel.carbohydratesText) ?? 0) > 0
+        let mealFirst = !startsCartridgeChange && (mealFirstWhileEditing ?? hasMeal)
+        let order: [InputCard] = mealFirst ? [.meal, .insulin] : [.insulin, .meal]
+        return ForEach(order, id: \.self) { item in
+            switch item {
+            case .meal: mealCard
+            case .insulin: insulinCard
+            }
+        }
+        .onChange(of: focusedField != nil) { editing in
+            mealFirstWhileEditing = editing ? mealFirst : nil
+        }
+        .onChange(of: hasMeal) { selected in
+            if selected { showsMoreMeals = false }
+        }
+    }
+
     private var mealCard: some View {
         card {
             input("Kulhydrater i måltid", unit: "g", text: $viewModel.carbohydratesText,
@@ -943,13 +972,7 @@ struct PenDoseCalculatorScreen: View {
                     .font(.subheadline).frame(minHeight: 44)
                     .accessibilityIdentifier("calculator.mealName")
             } else {
-                if let meal = viewModel.yesterdayMeal {
-                    Divider()
-                    yesterdayMealButton(meal)
-                }
-                if !viewModel.suggestedMeals.isEmpty {
-                    mealSuggestions
-                }
+                mealSuggestions
             }
             if !viewModel.carbohydratesText.isEmpty || viewModel.isPlannedMeal ||
                 focusedField == .carbohydrates || viewModel.mealKind != .normal {
@@ -1002,8 +1025,9 @@ struct PenDoseCalculatorScreen: View {
                 Label("Ingredienserne giver \(PenDoseDisplayFormatter.carbs(total)) g kulhydrat. Beregneren bruger din rettede mængde.",
                       systemImage: "info.circle")
                     .font(.footnote).foregroundStyle(.secondary)
-            } else if let summary = meal.ingredientSummary {
-                Text(verbatim: summary).font(.footnote).foregroundStyle(.secondary)
+            } else if let summary = meal.portionSummary {
+                Text(meal.food?.parts.count == 1 ? "Portion · " + summary : summary)
+                    .font(.footnote).foregroundStyle(.secondary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
             }
             if !viewModel.fatText.isEmpty || !viewModel.proteinText.isEmpty {
@@ -1013,13 +1037,18 @@ struct PenDoseCalculatorScreen: View {
         }
     }
 
-    private var mealSuggestions: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    @ViewBuilder private var mealSuggestions: some View {
+        let yesterday = viewModel.yesterdayMeal
+        let suggestions = viewModel.suggestedMeals
+        let count = suggestions.count + (yesterday == nil ? 0 : 1)
+        // Prefer a named meal over anonymous grams. Keep each shortcut's
+        // original validation path and make the other choices one tap away.
+        let yesterdayFirst = yesterday?.mealName != nil || suggestions.isEmpty
+        if count > 0 {
             Divider()
-            Text("Forslag på denne tid af dagen")
-                .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isHeader)
-            ForEach(viewModel.suggestedMeals, id: \.objectID) { meal in
+            if yesterdayFirst, let yesterday { yesterdayMealButton(yesterday) }
+            let visible = showsMoreMeals ? suggestions.count : (yesterdayFirst ? 0 : 1)
+            ForEach(suggestions.prefix(visible), id: \.objectID) { meal in
                 Button {
                     focusedField = nil
                     _ = viewModel.useSuggestedMeal(meal)
@@ -1029,6 +1058,24 @@ struct PenDoseCalculatorScreen: View {
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier("calculator.suggestedMeal")
                 .accessibilityHint("Åbner måltidet som en kladde. Tidligere insulin følger ikke med.")
+            }
+            if showsMoreMeals, !yesterdayFirst, let yesterday { yesterdayMealButton(yesterday) }
+            if count > 1 {
+                let more = NSLocalizedString("treatments_moreMealChoices", tableName: "Treatments",
+                                             value: "More meals", comment: "Show other recent meal suggestions")
+                let fewer = NSLocalizedString("treatments_fewerMealChoices", tableName: "Treatments",
+                                              value: "Show fewer meals", comment: "Collapse recent meal suggestions")
+                Button {
+                    showsMoreMeals.toggle()
+                } label: {
+                    Label(showsMoreMeals ? fewer : "\(more) (\(count - 1))",
+                          systemImage: showsMoreMeals ? "chevron.up" : "chevron.down")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("calculator.moreMeals")
             }
         }
     }

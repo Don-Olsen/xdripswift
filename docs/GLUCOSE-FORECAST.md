@@ -1,3 +1,20 @@
+## Forklar kurven på Hjem
+
+Tryk på **Forklar kurven** for at se grundlag, måletid og de tilgængelige
+værdier efter 30, 60 og 120 minutter. Visningen følger den valgte
+horisont og lukker for svar om en ændret eller forældet prognose.
+**Spørg om prognosen** har faste, lokale valg. Tilvalget med
+[OpenAI](OPENAI-OG-PROGNOSE.md) kan fortolke et tidspunkt i en kort tekst.
+Alle tal kommer fra den eksisterende kurve.
+
+**Hvor præcis var prognosen?** læser ved åbning de seneste syv døgn
+af gemte visninger på Hjem. Den sammenligner højst én gang pr. sensor,
+referencetid og tidshorisont med den nærmeste senere måling på samme
+sensor inden for 150 sekunder af måltidspunktet. Antal sammenligninger
+og gennemsnitlig absolut afvigelse vises separat pr. tidshorisont.
+Manglende par bidrager aldrig med nulfejl. Flere værdier kan komme
+fra samme forløb. Resultatet ændrer hverken kurven eller alarmerne.
+
 ## Måltidsro og sikkerhedsprognose — 20. oktober 2026
 
 Den valgfrie måltidsro ændrer ikke motorens punkter eller ML. Efter en ny,
@@ -958,6 +975,17 @@ model ID, engine version and configured horizon. At each evaluated offset,
 engine, pre-cap ML, displayed and unchanged-reference metrics use exactly the
 same ML-available reference/actual pairs. Engine-only fallback is counted and
 scored separately. Model groups are not pooled into a ranking.
+
+Each variant also reports point counts in `low_points` and `high_points`.
+The fixed comparison bands use <70 and >180 mg/dL per the
+[ADA CGM range definitions](https://doi.org/10.2337/dc26-S006).
+The report records the two exclusive cutoffs in `point_ranges_mgdl`.
+For each band, hits, missed points, false positives and correct negatives
+partition the same matched pairs used for absolute error. A zero count
+with no pairs provides no evidence about performance. These counts describe
+individual timestamps. Adjacent forecasts can overlap. They cannot establish
+independent episodes, delivered alerts or the safety of a treatment decision.
+The evaluation runs offline and leaves all personal alarm settings unchanged.
 
 For presentations, both the scheduled target and matched actual must be strictly
 after **both** `computedAt` and `presentedAt`. The report gives target and actual

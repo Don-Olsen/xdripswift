@@ -1,7 +1,42 @@
+import CoreVideo
 import XCTest
 @testable import xdrip
 
 final class FoodDepthTests: XCTestCase {
+    func testKeepsPreferredVideoWithItsOwnDepthEvenWhenLastVideoOnlyHasDisparity() {
+        let pairs = FoodDepthFormat.candidates([
+            .init(width: 1920, binned: false, pixelType: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                  depthTypes: [kCVPixelFormatType_DepthFloat16, kCVPixelFormatType_DepthFloat16, kCVPixelFormatType_DepthFloat32]),
+            .init(width: 1920, binned: false, pixelType: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                  depthTypes: [kCVPixelFormatType_DisparityFloat16]),
+            .init(width: 1280, binned: false, pixelType: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                  depthTypes: [kCVPixelFormatType_DepthFloat16])
+        ])
+        XCTAssertEqual(pairs.map(\.video), [0, 2])
+        XCTAssertEqual(pairs.map(\.depth), [1, 0])
+    }
+
+    func testDifferentResolutionAndFloat32CanStillSupplyMetricDepth() {
+        let pairs = FoodDepthFormat.candidates([
+            .init(width: 1440, binned: false, pixelType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                  depthTypes: [kCVPixelFormatType_DisparityFloat32, kCVPixelFormatType_DepthFloat32]),
+            .init(width: 1920, binned: true, pixelType: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                  depthTypes: [kCVPixelFormatType_DepthFloat16])
+        ])
+        XCTAssertEqual(pairs.map(\.video), [0, 1])
+        XCTAssertEqual(pairs.map(\.depth), [1, 0])
+    }
+
+    func testNoMetricDepthKeepsRegularCameraFallback() {
+        XCTAssertTrue(FoodDepthFormat.candidates([]).isEmpty)
+        XCTAssertTrue(FoodDepthFormat.candidates([
+            .init(width: 1920, binned: false, pixelType: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                  depthTypes: []),
+            .init(width: 1920, binned: false, pixelType: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                  depthTypes: [kCVPixelFormatType_DisparityFloat16, kCVPixelFormatType_DisparityFloat32])
+        ]).isEmpty)
+    }
+
     func testClosingCameraBeforePreviewAppearsPreventsLateStartAndCapture() async {
         let camera = FoodDepthCamera()
         camera.stop()

@@ -1,3 +1,23 @@
+## Mad, bibliotek og prognose efter 7.1.1 (4402)
+
+Hjem på iPhone får genvej til Min mad. Beregneren viser ét måltid
+først og folder resten ud ved tryk. Historik forklarer tilknyttede
+boluser. Madfoto viser ingredienser og kilde til portionen og vælger
+kompatible kamera- og dybdeformater. Se [Min mad](MIN-MAD.md).
+
+Hjem forklarer den viste prognose med lokalt opslag af afvigelser
+for syv døgn. Statistik viser også ugen opdelt i dage.
+[OpenAI](OPENAI-OG-PROGNOSE.md) er et særskilt tilvalg til billeder
+og tekstspørgsmål. Serveren er ikke udrullet. Otte lokale test med
+simulerede svar bestod. Fysisk efterprøvning af LiDAR, layout,
+genbrug af måltider og en eventuel privat forbindelse udestår.
+Ingen ændringer af insulindoser, prognosemotor, sensorer eller alarmer.
+
+Første kørsel af 2.311 test havde én fejl. Prognoseknappen ved
+tilgængelighedsstørrelse 3 målte 126,33 pt mod grænsen på 120 pt.
+I denne visning står enheden nu sammen med tallene i detaljerne.
+Testkravet er uændret. Første resultat er bevaret lokalt.
+
 <!-- testflight-7.1.1-4402:start -->
 ### TestFlight 7.1.1 (4402)
 

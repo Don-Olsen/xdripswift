@@ -20,7 +20,9 @@ Engine, ML before the display cap, displayed and unchanged-reference errors use
 the SAME matched ML-available pairs; engine fallback is reported separately.
 
 Positive bias means overprediction; a large error is >=3 mmol/L (using the
-app's conversion 18.01801801801802 mg/dL per mmol/L). Separate results by engine,
+app's conversion 18.01801801801802 mg/dL per mmol/L). Range counts classify
+the single matched point at each offset, never an episode or a delivered alarm.
+Separate results by engine,
 configured horizon, and evaluated offset. Availability describes retained logged
 records, not all Home refreshes or continuous day coverage. The logger preserves
 one first valid result and throttles identical unavailable records; this export
@@ -42,6 +44,8 @@ from typing import TextIO
 MGDL_PER_MMOLL = 18.01801801801802
 MATCH_TOLERANCE_SECONDS = 150
 LARGE_ERROR_MMOLL = 3.0
+LOW_MGDL = 70
+HIGH_MGDL = 180
 EVALUATION_OFFSETS = (30, 60, 120)
 FORECAST_FIELDS = {
     "schema_version", "record_type", "engine_version", "source_identity", "sensor_identity",
@@ -288,7 +292,24 @@ def distribution(values: list[float]):
             "mean": statistics.fmean(values) if values else None, "maximum": max(values) if values else None}
 
 
-def error_metrics(errors: list[float]):
+def paired_metrics(pairs: list[tuple[float, float]]):
+    """Keep predictions and outcomes paired until both error and range are scored."""
+    def range_counts(in_range):
+        hits = missed = false_positives = correct_negatives = 0
+        for prediction, actual in pairs:
+            if in_range(actual):
+                if in_range(prediction):
+                    hits += 1
+                else:
+                    missed += 1
+            elif in_range(prediction):
+                false_positives += 1
+            else:
+                correct_negatives += 1
+        return {"hits": hits, "missed": missed, "false_positives": false_positives,
+                "correct_negatives": correct_negatives}
+
+    errors = [prediction - actual for prediction, actual in pairs]
     threshold = LARGE_ERROR_MMOLL * MGDL_PER_MMOLL
     count = len(errors)
     mae = statistics.fmean(abs(value) for value in errors) if errors else None
@@ -296,7 +317,9 @@ def error_metrics(errors: list[float]):
     large = sum(abs(value) >= threshold for value in errors)
     return {"count": count, "mae_mgdl": mae, "mae_mmoll": mae / MGDL_PER_MMOLL if mae is not None else None,
             "bias_mgdl": bias, "bias_mmoll": bias / MGDL_PER_MMOLL if bias is not None else None,
-            "large_error_count": large, "large_error_percent": large / count * 100 if count else None}
+            "large_error_count": large, "large_error_percent": large / count * 100 if count else None,
+            "low_points": range_counts(lambda value: value < LOW_MGDL),
+            "high_points": range_counts(lambda value: value > HIGH_MGDL)}
 
 
 def time_span(values: list[datetime]):
@@ -330,8 +353,8 @@ def evaluate_presentations(presentations: list[Presentation], actuals):
                       "matched_actual_not_after_computed_at": 0, "matched_actual_not_after_presented_at": 0,
                       "ml_available_points": 0, "ml_unavailable_points": 0,
                       "low_glucose_cap_applied_points": 0, "low_glucose_cap_applied_comparable_pairs": 0}
-            errors = {name: [] for name in ("engine", "ml", "displayed", "unchanged_reference")}
-            fallback_errors = {name: [] for name in ("engine", "displayed", "unchanged_reference")}
+            pairs = {name: [] for name in ("engine", "ml", "displayed", "unchanged_reference")}
+            fallback_pairs = {name: [] for name in ("engine", "displayed", "unchanged_reference")}
             target_computed, target_presented, actual_computed, actual_presented = [], [], [], []
             match_offsets, matched_dates, references, presented_dates = [], [], [], []
             fallback_dates, fallback_actual_computed, fallback_actual_presented = [], [], []
@@ -366,16 +389,16 @@ def evaluate_presentations(presentations: list[Presentation], actuals):
                 if actual[0] <= record.presented:
                     counts["matched_actual_not_after_presented_at"] += 1
                     continue
-                compared = errors if has_ml else fallback_errors
-                compared["engine"].append(record.points[offset] - actual[1])
-                compared["displayed"].append(record.displayed_points[offset] - actual[1])
-                compared["unchanged_reference"].append(record.glucose - actual[1])
+                compared = pairs if has_ml else fallback_pairs
+                compared["engine"].append((record.points[offset], actual[1]))
+                compared["displayed"].append((record.displayed_points[offset], actual[1]))
+                compared["unchanged_reference"].append((record.glucose, actual[1]))
                 if not has_ml:
                     fallback_dates.append(actual[0])
                     fallback_actual_computed.append((actual[0] - record.computed).total_seconds() / 60)
                     fallback_actual_presented.append((actual[0] - record.presented).total_seconds() / 60)
                     continue
-                compared["ml"].append(record.ml_points[offset] - actual[1])
+                compared["ml"].append((record.ml_points[offset], actual[1]))
                 counts["low_glucose_cap_applied_comparable_pairs"] += int(capped)
                 target_computed.append((target - record.computed).total_seconds() / 60)
                 target_presented.append((target - record.presented).total_seconds() / 60)
@@ -384,8 +407,8 @@ def evaluate_presentations(presentations: list[Presentation], actuals):
                 match_offsets.append((actual[0] - target).total_seconds())
                 matched_dates.append(actual[0]); references.append(record.reference); presented_dates.append(record.presented)
             results.append({**group, "offset_minutes": offset, **counts,
-                            "comparable_presentations": len(errors["ml"]),
-                            **{name: error_metrics(values) for name, values in errors.items()},
+                            "comparable_presentations": len(pairs["ml"]),
+                            **{name: paired_metrics(values) for name, values in pairs.items()},
                             "target_lead_minutes_from_computed_at": distribution(target_computed),
                             "target_lead_minutes_from_presented_at": distribution(target_presented),
                             "actual_lead_minutes_from_computed_at": distribution(actual_computed),
@@ -395,8 +418,8 @@ def evaluate_presentations(presentations: list[Presentation], actuals):
                             "comparable_reference_period": time_span(references),
                             "comparable_presented_period": time_span(presented_dates),
                             "engine_fallback": {
-                                "comparable_presentations": len(fallback_errors["engine"]),
-                                **{name: error_metrics(values) for name, values in fallback_errors.items()},
+                                "comparable_presentations": len(fallback_pairs["engine"]),
+                                **{name: paired_metrics(values) for name, values in fallback_pairs.items()},
                                 "matched_actual_period": time_span(fallback_dates),
                                 "actual_lead_minutes_from_computed_at": distribution(fallback_actual_computed),
                                 "actual_lead_minutes_from_presented_at": distribution(fallback_actual_presented)}})
@@ -432,7 +455,7 @@ def evaluate(forecast_handle: TextIO, glucose_handle: TextIO):
             counts = {"forecast_records": len(valid), "missing_prediction_point": 0,
                       "target_not_after_computed_at": 0, "missing_source_or_sensor_identity": 0,
                       "missing_followup_measurement": 0, "matched_actual_not_after_computed_at": 0}
-            errors, baseline_errors, leads, match_offsets = [], [], [], []
+            pairs, baseline_pairs, leads, match_offsets = [], [], [], []
             for forecast in valid:
                 if offset not in forecast.points:
                     counts["missing_prediction_point"] += 1
@@ -454,13 +477,13 @@ def evaluate(forecast_handle: TextIO, glucose_handle: TextIO):
                 if actual[0] <= forecast.computed:
                     counts["matched_actual_not_after_computed_at"] += 1
                     continue
-                errors.append(forecast.points[offset] - actual[1])
-                baseline_errors.append(forecast.glucose - actual[1])
+                pairs.append((forecast.points[offset], actual[1]))
+                baseline_pairs.append((forecast.glucose, actual[1]))
                 leads.append((target - forecast.computed).total_seconds() / 60)
                 match_offsets.append((actual[0] - target).total_seconds())
             results.append({"engine_version": engine, "horizon_minutes": horizon, "offset_minutes": offset,
-                            **counts, "comparable_forecasts": len(errors),
-                            "forecast": error_metrics(errors), "unchanged_reference": error_metrics(baseline_errors),
+                            **counts, "comparable_forecasts": len(pairs),
+                            "forecast": paired_metrics(pairs), "unchanged_reference": paired_metrics(baseline_pairs),
                             "actual_lead_minutes_from_computed_at": distribution(leads),
                             "matched_actual_offset_seconds_from_target": distribution(match_offsets)})
     presentation_results, presentation_availability = evaluate_presentations(presentations, actuals)
@@ -468,6 +491,7 @@ def evaluate(forecast_handle: TextIO, glucose_handle: TextIO):
     return {"report_schema_version": 2, "match_tolerance_seconds": MATCH_TOLERANCE_SECONDS,
             "match_tie_rule": "earlier valid reading", "mgdl_per_mmoll": MGDL_PER_MMOLL,
             "large_absolute_error_threshold_mmoll": LARGE_ERROR_MMOLL,
+            "point_ranges_mgdl": {"low_below": LOW_MGDL, "high_above": HIGH_MGDL},
             "bias_definition": "forecast minus actual; positive means overprediction",
             "legacy_actual_lead_definition": "In results, actual_lead_minutes_from_computed_at is target minus computed_at; presentation_results separates target and matched-actual leads.",
             "duplicate_forecast_point_rows_ignored": duplicate_rows,
@@ -481,6 +505,7 @@ def evaluate(forecast_handle: TextIO, glucose_handle: TextIO):
             "limitations": [
                 "Availability counts retained first-valid and throttled unavailable records, not every calculation attempt.",
                 "Presentation comparisons use only ML-available pairs; engine fallback is counted and scored separately.",
+                "Low and high counts refer to matched time points. They do not measure episodes, alarms, or treatment outcomes.",
                 "ML means the existing correction-guarded centre before the low-glucose display cap, not raw model output.",
                 "Presentation timestamps record acceptance for Home chart rendering, not proof that a person saw the chart.",
                 "ML-unavailable records do not identify why ML was unavailable; absence is never treated as zero error.",

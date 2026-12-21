@@ -645,6 +645,21 @@ final class RootHomeInteractionTests: XCTestCase {
         add(attachment)
     }
 
+    func testForecastQuestionsOnlyUseAvailableFreshLocalValues() {
+        let now = Date()
+        var information = forecastVisualInformation()
+        XCTAssertNil(information.answer(minutes: 30, now: now))
+        information.referenceDate = now
+        XCTAssertEqual(information.answer(minutes: 30, now: now), "+30 min · 6,9 mmol/L")
+        XCTAssertEqual(information.answer(minutes: 120, now: now), "+120 min · 7,7 mmol/L")
+        XCTAssertNil(information.answer(minutes: 90, now: now))
+        XCTAssertNil(information.answer(minutes: 60, now: now.addingTimeInterval(-1)))
+        XCTAssertNil(information.answer(minutes: 60, now: now.addingTimeInterval(GlucoseForecastEngine.maximumGlucoseAge + 1)))
+        let updating = RootHomeForecastInformation(kind: "", unit: "mg/dL", reference: "", source: "",
+            values: ["+60 125"], status: "Opdaterer", isML: false, hasPlannedMeal: false, isLongHorizon: false, referenceDate: now)
+        XCTAssertNil(updating.answer(minutes: 60, now: now))
+    }
+
     private func forecastVisualInformation(isMgDl: Bool = false) -> RootHomeForecastInformation {
         RootHomeForecastInformation(kind: "ML-estimat", unit: isMgDl ? "mg/dL" : "mmol/L",
             reference: "Fra måling kl. 14.00", source: "Manuelt angivet ISF og kulhydratfaktor",
@@ -2488,14 +2503,14 @@ final class RootHomeInteractionTests: XCTestCase {
 
     @MainActor
     func testHomeFoodPhotoAndCalculatorKeepDistinctTouchTargetsAtLargeTextSizes() {
-        let actions = RootHomeEntryActions(openCalculator: {}, openFoodCamera: {}, longPressFeedback: {})
+        let actions = RootHomeEntryActions(openCalculator: {}, openFoodCamera: {}, openMeals: {}, longPressFeedback: {})
         for textSize in [DynamicTypeSize.large, .accessibility3] {
             let host = UIHostingController(rootView: actions.frame(width: 320)
                 .environment(\.dynamicTypeSize, textSize))
             let size = host.sizeThatFits(in: CGSize(width: 320, height: 800))
             XCTAssertEqual(size.width, 320, accuracy: 1)
             if textSize.isAccessibilitySize {
-                XCTAssertGreaterThanOrEqual(size.height, 88)
+                XCTAssertGreaterThanOrEqual(size.height, 132)
             } else {
                 XCTAssertEqual(size.height, 44, accuracy: 1)
             }

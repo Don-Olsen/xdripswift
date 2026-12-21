@@ -40,6 +40,9 @@
 
 "treatments_yesterday" = "I går";
 "treatments_linkedMeal" = "Samme måltid";
+"treatments_mealBolus" = "Bolus til måltidet";
+"treatments_moreMealChoices" = "Flere måltider";
+"treatments_fewerMealChoices" = "Vis færre måltider";
 "treatments_smallBolus" = "Lille bolus";
 "treatments_recordsCount" = "%ld registreringer";
 "treatments_notes" = "Noter";

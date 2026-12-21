@@ -692,6 +692,49 @@ final class GlucoseForecastLogTests: XCTestCase {
     }
 
     @MainActor
+    func testWeekUsesOnlyDisplayedPointsSameSensorAndEarlierTieWithoutWriting() async throws {
+        let core = try evaluationStack()
+        let context = core.mainManagedObjectContext
+        let sensor = Sensor(startDate: now.addingTimeInterval(-3600), nsManagedObjectContext: context)
+        sensor.id = "sensor-A"
+        let other = Sensor(startDate: now.addingTimeInterval(-3600), nsManagedObjectContext: context)
+        other.id = "sensor-B"
+        let fixture = try presentationFixture(input(horizon: 120))
+        let confirmed = try XCTUnwrap(fixture.snapshot.confirmingPresentation(of: fixture.result, at: now))
+        let point = try XCTUnwrap(confirmed.presentation?.displayedPoints.first { $0.offsetMinutes == 30 })
+        evaluationReading("early", at: now.addingTimeInterval(1650), value: point.glucoseMgdl + 9, sensor: sensor, context: context)
+        evaluationReading("late", at: now.addingTimeInterval(1950), value: point.glucoseMgdl + 30, sensor: sensor, context: context)
+        evaluationReading("other", at: now.addingTimeInterval(3600), value: 150, sensor: other, context: context)
+        evaluationReading("outside", at: now.addingTimeInterval(7351), value: 145, sensor: sensor, context: context)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let logger = log()
+        logger.enqueue(try snapshot(input(horizon: 120)))
+        logger.enqueue(confirmed)
+        logger.waitUntilIdle()
+        let original = try Data(contentsOf: XCTUnwrap(dailyFiles().first))
+        let report = try await logger.homeAccuracy(parent: core.privateManagedObjectContext, now: now.addingTimeInterval(7400))
+        XCTAssertEqual(report.rows.map(\.minutes), [30, 60, 120])
+        XCTAssertEqual(report.rows.map(\.count), [1, 0, 0])
+        XCTAssertEqual(try XCTUnwrap(report.rows.first?.maeMgdl), 9, accuracy: 0.00001)
+        XCTAssertNil(report.rows.last?.maeMgdl)
+        XCTAssertEqual(original, try Data(contentsOf: XCTUnwrap(dailyFiles().first)))
+        XCTAssertFalse(context.hasChanges)
+    }
+
+    func testWeekRejectsConflictingOutcomesAndPointsKnownAtPresentation() throws {
+        let fixture = try presentationFixture(input(horizon: 120))
+        let confirmed = try XCTUnwrap(fixture.snapshot.confirmingPresentation(of: fixture.result, at: now.addingTimeInterval(1800)))
+        let data = try GlucoseForecastLogSnapshot.encoder().encode(confirmed)
+        let record = try GlucoseForecastLogSnapshot.decoder().decode(HomeForecastAccuracy.Record.self, from: data)
+        let samples = [(1800, 90), (3600, 140), (3600, 145), (7200, 130)].map { seconds, value in
+            GlucoseForecastSample(date: now.addingTimeInterval(Double(seconds)), glucoseMgdl: Double(value), sensorID: "sensor-A")
+        }
+        let report = HomeForecastAccuracy(records: [record, record], readings: samples, from: now, through: now.addingTimeInterval(7200))
+        XCTAssertEqual(report.rows.map(\.count), [0, 0, 1])
+        XCTAssertNil(report.rows.first?.maeMgdl)
+    }
+
+    @MainActor
     func testEvaluationExportUsesExactStoredFinalValuesUnitsDatesAndEscapedIdentity() throws {
         let core = try evaluationStack()
         let context = core.mainManagedObjectContext

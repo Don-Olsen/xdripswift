@@ -1,0 +1,403 @@
+import Foundation
+import Security
+import SwiftUI
+import UIKit
+
+/// A personal, narrowly scoped relay. An OpenAI secret is never accepted on the phone.
+struct MealAssistantRelay: Codable, Equatable, Sendable {
+    let host: String
+    private let pass: String
+
+    init?(host: String, pass: String) {
+        let domain = host.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = pass.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = domain.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count >= 2, domain.utf8.count <= 253,
+              parts.allSatisfy({ part in
+                  (1...63).contains(part.utf8.count) && part.first != "-" && part.last != "-" &&
+                  part.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+              }), parts.last?.allSatisfy(\.isLetter) == true,
+              token.utf8.count == 64, token.allSatisfy(\.isHexDigit) else { return nil }
+        self.host = domain
+        self.pass = token
+    }
+
+    private static var key: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "xdrip") + ".meal-assistant",
+         kSecAttrAccount as String: "private-relay"]
+    }
+
+    static func read() -> Self? {
+        var query = key
+        query[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data, let value = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+        return Self(host: value.host, pass: value.pass)
+    }
+
+    func save() -> Bool {
+        guard let data = try? JSONEncoder().encode(self) else { return false }
+        let attributes = [kSecValueData as String: data as Any,
+                          kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly as Any]
+        let result = SecItemUpdate(Self.key as CFDictionary, attributes as CFDictionary)
+        if result == errSecItemNotFound {
+            let item = Self.key.merging(attributes) { _, rhs in rhs }
+            return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+        }
+        return result == errSecSuccess
+    }
+
+    static func remove() -> Bool {
+        let status = SecItemDelete(key as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+
+    enum Input {
+        case photo(Data)
+        case question(String)
+    }
+
+    func request(_ input: Input) throws -> URLRequest {
+        guard let url = URL(string: "https://\(host)/v1/assist") else { throw URLError(.badURL) }
+        var body: [String: String]
+        switch input {
+        case .photo(let data):
+            guard data.starts(with: [255, 216, 255]), data.count <= 750_000 else { throw URLError(.cannotDecodeContentData) }
+            body = ["image": data.base64EncodedString()]
+        case .question(let text):
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  text.utf8.count <= 300 else { throw URLError(.badURL) }
+            body = ["question": text]
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25)
+        req.httpMethod = "POST"
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        req.httpBody = try encoder.encode(body)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization")
+        return req
+    }
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    func send(_ input: Input) async throws -> Data {
+        try Task.checkCancellation()
+        guard Self.read() == self else { throw URLError(.userAuthenticationRequired) }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 30
+        let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: request(input))
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              response.mimeType == "application/json" else { throw URLError(.badServerResponse) }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 8192 else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
+        return data
+    }
+
+    struct Suggestion: Decodable {
+        let name: String
+        let partial: Bool
+        let uncertain: Bool
+    }
+
+    struct PhotoResult: Decodable {
+        let foods: [Suggestion]
+        let isolated: Bool
+    }
+
+    /// The relay only names food. Carbohydrates, portions and matches stay local.
+    static func items(_ data: Data) throws -> [FoodPlateItem] {
+        let result = try JSONDecoder().decode(PhotoResult.self, from: data)
+        var items = try FoodPlateRecognition.validated(result.foods.map { ($0.name, nil) }, names: [])
+        var seen = Set<Int>()
+        for index in items.indices {
+            let suggestion = result.foods[index]
+            if let ref = FoodReference.lookup(items[index].name), !seen.insert(ref.foodID).inserted {
+                throw FoodPlateRecognition.Failure.inconclusive
+            }
+            items[index].needsIdentityChoice = suggestion.uncertain
+            items[index].isolatedOnFlatSurface = result.foods.count == 1 && result.isolated && !suggestion.uncertain && !suggestion.partial
+            items[index].applyPhotoPortion(grams: nil, partialFruit: suggestion.partial)
+        }
+        return items
+    }
+
+    static func horizon(_ data: Data) throws -> Int? {
+        struct Intent: Decodable { let minutes: Int }
+        let minutes = try JSONDecoder().decode(Intent.self, from: data).minutes
+        return [30, 60, 120].contains(minutes) ? minutes : nil
+    }
+}
+
+private struct RelaySetup: View {
+    @Binding var server: MealAssistantRelay?
+    @State private var address = ""
+    @State private var pass = ""
+    @State private var error = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("Din private server sender kun det valgte billede eller spørgsmål videre til OpenAI. Den kan se det, du deler. Brug kun en server, du selv har tillid til.")
+                    Link("OpenAIs behandling af data", destination: URL(string: "https://developers.openai.com/api/docs/guides/your-data")!)
+                }
+                Section {
+                    TextField("Serverens værtsnavn", text: $address)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("Adgangskode til serveren", text: $pass)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Gem forbindelse") {
+                        if let new = MealAssistantRelay(host: address, pass: pass), new.save() {
+                            server = new
+                            dismiss()
+                        } else { error = true }
+                    }
+                    if let server {
+                        Button("Fjern \(server.host)", role: .destructive) {
+                            if MealAssistantRelay.remove() { self.server = nil; dismiss() }
+                            else { error = true }
+                        }
+                    }
+                    if error { Text("Kontrollér værtsnavnet og serverens 64 tegn lange kode.").foregroundStyle(.orange) }
+                } footer: {
+                    Text("Brug kun servernavnet uden https:// og din private serverkode. OpenAI-nøglen hører kun til på serveren. Du kan fortsat bruge appen uden en forbindelse.")
+                }
+            }
+            .navigationTitle("OpenAI-forbindelse")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+        }
+        .onAppear { address = server?.host ?? "" }
+    }
+}
+
+/// Opens on explicit tap only, never on a new glucose measurement.
+private struct RelayPanel<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: (MealAssistantRelay?) -> Content
+    @State private var setup = false
+    @State private var server: MealAssistantRelay?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                content(server)
+                Section {
+                    Button { setup = true } label: {
+                        Label(server == nil ? "Opsæt privat forbindelse" : "Administrer forbindelse", systemImage: "lock.shield")
+                    }
+                } footer: {
+                    if let server {
+                        Text("Kun ved tryk på Send deles indholdet ovenfor med OpenAI via \(server.host). API-forbrug kan koste penge.")
+                    } else {
+                        Text("Ingen forbindelse til OpenAI. Alt fungerer fortsat lokalt.")
+                    }
+                }
+            }
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+        }
+        .onAppear { server = MealAssistantRelay.read() }
+        .sheet(isPresented: $setup) { RelaySetup(server: $server) }
+    }
+}
+
+struct MealPhotoAssistant: View {
+    @Binding var draft: FoodReview
+    let preview: UIImage
+    let depth: FoodDepthMeasurement?
+    let meals: [PenFavoriteMeal]
+    @State private var show = false
+    @State private var busy = false
+    @State private var task: Task<Void, Never>?
+    @State private var result: [FoodPlateItem] = []
+    @State private var message = ""
+    @State private var applied = false
+
+    // Re-render pixels. Do not copy EXIF, location, depth or the original image attachment.
+    static func jpeg(_ image: UIImage) -> Data? {
+        guard image.size.width > 0, image.size.height > 0 else { return nil }
+        let scale = min(1.0, 1024 / max(image.size.width, image.size.height))
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.84) { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    var body: some View {
+        Button {
+            message = ""
+            result = []
+            show = true
+        } label: {
+            Label(applied ? "Tjek igen med OpenAI" : "Få forslag fra OpenAI", systemImage: "sparkles")
+                .frame(minHeight: 44)
+        }
+        .sheet(isPresented: $show, onDismiss: stop) {
+            RelayPanel(title: "Madfoto med OpenAI") { server in
+                Section {
+                    Image(uiImage: preview).resizable().scaledToFit().frame(maxHeight: 210)
+                        .frame(maxWidth: .infinity).accessibilityLabel("Det valgte madfoto")
+                    Text("Kun det viste foto uden metadata sendes. Din madliste, dybdemåling og sensorhistorik bliver på telefonen.")
+                        .font(.subheadline)
+                    if busy {
+                        ProgressView("Finder madvarer…")
+                    } else if let server, result.isEmpty {
+                        Button("Send foto til OpenAI") { analyze(server) }
+                    }
+                    if !message.isEmpty { Text(message).font(.subheadline) }
+                }
+                if !result.isEmpty {
+                    Section {
+                        ForEach(result, id: \.name) { item in
+                            Text(item.name)
+                            if item.needsIdentityChoice { Text("Vælg den rigtige vare i kladden.").font(.caption) }
+                        }
+                    } header: { Text("Forslag til madvarer") }
+                    Section {
+                        Text("Dit nuværende udkast erstattes. Kontrollér navnene og vægten på hver vare. Der bliver ikke logget noget.")
+                        Button("Erstat kladden med forslaget") {
+                            guard !draft.isPackage, !draft.needsConfirmationOfCode, !draft.unresolved else { return }
+                            draft = FoodReview(label: .init(), meals: meals, items: result,
+                                               volumeML: depth?.moundML, wholeFruitML: depth?.wholeFruitML)
+                            applied = true
+                            show = false
+                        }
+                    }
+                }
+            }
+        }
+        .onDisappear(perform: stop)
+    }
+
+    private func stop() {
+        task?.cancel()
+        task = nil
+        busy = false
+    }
+
+    private func analyze(_ server: MealAssistantRelay) {
+        guard !busy, let data = Self.jpeg(preview) else { return }
+        busy = true
+        message = ""
+        task = Task { @MainActor in
+            do {
+                let response = try await server.send(.photo(data))
+                let items = try MealAssistantRelay.items(response)
+                guard !Task.isCancelled, show else { return }
+                result = items
+                if items.isEmpty { message = "Ingen sikre forslag. Du kan fortsætte med din kladde." }
+            } catch {
+                guard !Task.isCancelled, show else { return }
+                message = "Billedet kunne ikke analyseres. Din kladde er bevaret."
+            }
+            busy = false
+        }
+    }
+}
+
+struct ForecastQuestionView: View {
+    let answer: (Int) -> String?
+    @State private var show = false
+    @State private var question = ""
+    @State private var minutes: Int?
+    @State private var busy = false
+    @State private var message = ""
+    @State private var task: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            question = ""
+            minutes = nil
+            message = ""
+            show = true
+        } label: {
+            Label("Spørg om prognosen", systemImage: "text.bubble").frame(minHeight: 44)
+        }
+        .sheet(isPresented: $show, onDismiss: stop) {
+            RelayPanel(title: "Spørg om prognosen") { server in
+                Section {
+                    ForEach([30, 60, 120], id: \.self) { time in
+                        if answer(time) != nil {
+                            Button("Hvad viser kurven om \(time) min.?") {
+                                minutes = time
+                                message = ""
+                            }.disabled(busy)
+                        }
+                    }
+                    if let minutes {
+                        if let value = answer(minutes) {
+                            Text(value).font(.headline).monospacedDigit()
+                            Text("Skøn fra kurven på din iPhone.").font(.footnote).foregroundStyle(.secondary)
+                        } else { Text("Ingen aktuel prognose for det tidspunkt.") }
+                    }
+                } header: { Text("På din iPhone") }
+                Section {
+                    Text("Skriv fx »Hvad forventer kurven om en time?«. Kun din tekst sendes til OpenAI. Undlad personlige oplysninger og målinger.")
+                        .font(.subheadline)
+                    TextField("Dit spørgsmål", text: $question, axis: .vertical)
+                        .lineLimit(1...4).disabled(busy)
+                        .onChange(of: question) { _ in minutes = nil; message = "" }
+                    if busy {
+                        ProgressView("Finder tidspunkt…")
+                    } else if let server {
+                        Button("Send spørgsmål til OpenAI") { ask(server) }
+                            .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || question.utf8.count > 300)
+                    }
+                    if question.utf8.count > 300 { Text("Forkort spørgsmålet.").font(.footnote) }
+                    if !message.isEmpty { Text(message).font(.footnote) }
+                } header: { Text("Spørg med dine egne ord") }
+            }
+        }
+        .onDisappear(perform: stop)
+    }
+
+    private func stop() {
+        task?.cancel()
+        task = nil
+        busy = false
+        question = ""
+    }
+
+    private func ask(_ server: MealAssistantRelay) {
+        guard !busy else { return }
+        busy = true
+        minutes = nil
+        message = ""
+        let text = question
+        task = Task { @MainActor in
+            do {
+                let data = try await server.send(.question(text))
+                guard !Task.isCancelled, show else { return }
+                minutes = try MealAssistantRelay.horizon(data)
+                if minutes == nil { message = "Spørg om 30, 60 eller 120 minutter. Der gives ingen behandlingsråd." }
+            } catch {
+                guard !Task.isCancelled, show else { return }
+                message = "Kunne ikke kontakte OpenAI. Brug et af de lokale spørgsmål."
+            }
+            busy = false
+        }
+    }
+}

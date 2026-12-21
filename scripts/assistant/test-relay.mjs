@@ -1,0 +1,129 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import relay from "./relay.mjs";
+
+const token = () => randomBytes(32).toString("hex");
+const env = { RELAY_TOKEN: token(), OPENAI_API_KEY: token(), ASSIST_LIMITER: { limit: async () => ({ success: true }) } };
+const image = Buffer.from([255, 216, 255, 224, 0, 2, 255, 217]).toString("base64");
+const question = "Hvad viser prognosen om en halv time?";
+const plate = { foods: [{ name: "Blåbær", partial: false, uncertain: false },
+  { name: "Syrnet mælk", partial: false, uncertain: true }], isolated: false };
+const headers = { authorization: "Bearer " + env.RELAY_TOKEN, "content-type": "application/json" };
+const calls = [];
+let response;
+function completed(result) {
+  return Response.json({ status: "completed", output: [{ type: "reasoning" },
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify(result) }] }] });
+}
+test.beforeEach(t => {
+  calls.length = 0;
+  response = undefined;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, options });
+    if (!response) throw new Error("Unplanned upstream request");
+    return response;
+  });
+});
+
+async function send(body, status = 200, config = {}, options = {}, path = "/v1/assist") {
+  const request = new Request("https://localhost" + path, { method: "POST", headers,
+    body: typeof body === "string" ? body : JSON.stringify(body), ...options });
+  const result = await relay.fetch(request, { ...env, ...config });
+  assert.equal(result.status, status);
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  const value = await result.json();
+  if (status !== 200) assert.deepEqual(value, {});
+  return value;
+}
+
+test("only fixed endpoint and validated JPEG are forwarded, no user headers", async () => {
+  response = completed(plate);
+  assert.deepEqual(await send({ image }, 200, {}, { headers: { ...headers, "x-extra": "discard" } }), plate);
+  const [{ url, options }] = calls;
+  assert.equal(url, "https://api.openai.com/v1/responses");
+  assert.equal(options.redirect, "error");
+  assert.ok(options.headers.authorization === "Bearer " + env.OPENAI_API_KEY);
+  assert.ok(!options.headers["x-extra"]);
+  const body = JSON.parse(options.body);
+  assert.equal(body.store, false);
+  assert.equal(body.model, "gpt-5.4-mini");
+  assert.equal(body.text.format.strict, true);
+  assert.equal(body.text.format.schema.additionalProperties, false);
+  assert.equal(body.input[0].content[0].image_url, "data:image/jpeg;base64," + image);
+});
+
+test("reject route changes, insecure inputs, wrong authentication and missing or exceeded rate limit", async () => {
+  await send({ image }, 404, {}, {}, "/v1/assist?other");
+  await send({ image }, 404, {}, {}, "/v1/responses");
+  await send(undefined, 405, {}, { method: "GET" });
+  await send({ image }, 401, {}, { headers: {} });
+  await send({ image }, 401, {}, { headers: { ...headers, authorization: "Bearer " + token() } });
+  await send({ image }, 415, {}, { headers: { ...headers, "content-type": "text/plain" } });
+  await send({ image }, 503, { RELAY_TOKEN: "" });
+  await send({ image }, 503, { OPENAI_API_KEY: "" });
+  await send({ image }, 503, { ASSIST_LIMITER: undefined });
+  await send({ image }, 429, { ASSIST_LIMITER: { limit: async () => ({ success: false }) } });
+  assert.equal(calls.length, 0);
+});
+
+test("reject duplicate, malformed and oversized inputs before upstream", async () => {
+  for (const data of [{}, { question, image }, { image, extra: true }, { image: "abc=" },
+    { image: image + "!" }, { question: 3 }, { question: " " }, { question: "å".repeat(151) },
+    '{"question":"a","question":"b"}', '{', null]) await send(data, 400);
+  await send(" ".repeat(1_000_101), 413);
+  await send({ image: Buffer.alloc(750_001).toString("base64") }, 413);
+  assert.equal(calls.length, 0);
+});
+
+test("maximum JPEG and maximum UTF-8 prompt fit without slash escaping", async () => {
+  const bytes = Buffer.alloc(750_000, 255);
+  bytes[1] = 216;
+  bytes[bytes.length - 1] = 217;
+  response = completed(plate);
+  assert.deepEqual(await send({ image: bytes.toString("base64") }), plate);
+  assert.deepEqual(await send({ question: "å".repeat(150) }), { minutes: 0 });
+  assert.equal(calls.length, 1);
+});
+
+test("future forecast selector is the only question response", async () => {
+  for (const [q, minutes] of [[question, 30], ["Hvad forventer kurven om en time?", 60], ["Prognose om 120 min", 120]]) {
+    response = completed({ minutes });
+    assert.deepEqual(await send({ question: q }), { minutes });
+  }
+  response = completed({ minutes: 60 });
+  assert.deepEqual(await send({ question }), { minutes: 0 });
+  assert.equal(calls.length, 4);
+});
+
+test("ambiguous time, medication, advice and other questions stay out of upstream", async () => {
+  for (const q of ["Hvad viser prognosen om 30 og 60 minutter?", "Prognose om 45 min",
+    "Insulin om en time?", "Hvilken dosis om en time?", "Medicin om 30 min", "Kaffe?"]) {
+    assert.deepEqual(await send({ question: q }), { minutes: 0 });
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("incomplete responses, wrong types and out-of-contract fields never escape", async () => {
+  for (const result of [{ ...plate, extra: "text" }, { foods: Array(9).fill(plate.foods[0]), isolated: false },
+    ...["a".repeat(49), "Tal 10", "", "Mælk!"].map(name => ({
+      foods: [{ ...plate.foods[0], name }], isolated: false }))]) {
+    response = completed(result);
+    await send({ image }, 502);
+  }
+  for (const result of [{ minutes: 90 }, { minutes: "30" }, { minutes: 30, answer: "text" }]) {
+    response = completed(result);
+    await send({ question }, 502);
+  }
+  for (const bad of [Response.json({ status: "incomplete" }), new Response("details", { status: 400 }), undefined]) {
+    response = bad;
+    await send({ image }, 502);
+  }
+});
+
+test("no isolated flag for a mixed plate, a fragment or an uncertain item", async () => {
+  for (const foods of [[], plate.foods, [plate.foods[1]], [{ ...plate.foods[0], partial: true }]]) {
+    response = completed({ foods, isolated: true });
+    assert.deepEqual(await send({ image }), { foods, isolated: false });
+  }
+});

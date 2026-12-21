@@ -257,6 +257,35 @@ import SwiftUI
         XCTAssertEqual(try library.meals().last?.grams, 72)
     }
 
+    func testFavoriteOnlyShowsRetainedPhotoForSameProductAndServing() {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let entry = TreatmentEntry(date: .now, value: 8, treatmentType: .Carbs, nightscoutEventType: nil,
+            enteredBy: "Synthetic", nsManagedObjectContext: core.mainManagedObjectContext)
+        let food = FoodPortion(barcode: "4006381333931", parts: [
+            .init(name: "Skyr", basis: .init(carbs: 4, amount: 100, unit: .g), quantity: 200)
+        ])
+        let favorite = PenFavoriteMeal(name: "Skyr", grams: 8, kind: .normal, food: food)
+        let photo = Data([1, 2, 3])
+        var meal = YesterdayMealShortcut(objectID: entry.objectID, originalMealUUID: nil,
+            date: .now, grams: 8, kind: .normal, originalDurationMinutes: 240,
+            mealName: favorite.name, favoriteID: favorite.id, thumbnail: photo, food: food)
+        let library = FoodLibrary(meals: [favorite], recent: [])
+        XCTAssertEqual(library.thumbnail(for: favorite, yesterday: meal), photo)
+        XCTAssertEqual(FoodLibrary(meals: [favorite], recent: [meal]).thumbnail(for: favorite), photo)
+        meal.thumbnail = nil
+        XCTAssertNil(library.thumbnail(for: favorite, yesterday: meal))
+        meal.thumbnail = photo
+        meal.favoriteID = UUID()
+        XCTAssertNil(library.thumbnail(for: favorite, yesterday: meal))
+        meal.favoriteID = favorite.id
+        meal.food?.barcode = nil
+        XCTAssertNil(library.thumbnail(for: favorite, yesterday: meal))
+        meal.food = food
+        meal.food?.parts[0].quantity = 120
+        XCTAssertNil(library.thumbnail(for: favorite, yesterday: meal))
+        XCTAssertNil(favorite.draftThumbnail)
+    }
+
     func testRepeatRowAdaptsToNarrowAndAccessibleSizes() throws {
         let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
         let entry = TreatmentEntry(date: .now, value: 40, treatmentType: .Carbs, nightscoutEventType: nil,

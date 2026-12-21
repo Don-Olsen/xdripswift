@@ -108,6 +108,7 @@ struct StatisticsView: View {
                     .frame(maxWidth: 520)
 
                 if selectedPage == .cgmData {
+                    StatisticsWeekCard(analytics: analytics)
                     HStack(alignment: .top, spacing: 14) {
                         StatisticsSection(title: Texts_Common.statisticsTimeInRange, detail: "TIR") {
                             StatisticsRangeCard(usesMgDl: analytics.usesMgDl, buckets: analytics.rangeDistribution.timeInRangeBuckets(usesMgDl: analytics.usesMgDl))
@@ -319,6 +320,64 @@ private struct StatisticsPageScrollView<Content: View>: View {
     }
 }
 
+/// Reuse the report's local-day buckets. Empty days are never scored as 0%.
+private struct StatisticsWeekCard: View {
+    let analytics: GlucoseReportAnalytics
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        let days = Array(analytics.dailySummaries.suffix(7))
+        if let first = days.first, let last = days.last {
+            let start = first.date.formatted(.dateTime.day().month(.abbreviated))
+            let end = last.date.formatted(.dateTime.day().month(.abbreviated))
+            StatisticsSection(title: GlucoseForecastTexts.text("forecast.weekTitle", fallback: "Your week"),
+                              detail: "\(start) – \(end)") {
+                VStack(alignment: .leading, spacing: 12) {
+                    let limits = GlucoseReportClinicalConstants.self
+                    let lower = RootHomeNumberFormatting.glucose(limits.timeInRangeLowMgDl, isMgDl: analytics.usesMgDl)
+                    let upper = RootHomeNumberFormatting.glucose(limits.timeInRangeHighMgDl, isMgDl: analytics.usesMgDl)
+                    let unit = analytics.usesMgDl ? Texts_Common.mgdl : Texts_Common.mmol
+                    let caption = GlucoseForecastTexts.text("forecast.weekCaption", fallback: "Readings in range")
+                    Text("\(caption) · \(lower)–\(upper) \(unit)")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    let vertical = size >= .xxLarge
+                    let layout = vertical ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 6))
+                    layout {
+                        ForEach(days) { day in
+                            let value = day.sampleCount > 0 ? "\(Int(day.targetPercentage.rounded())) %" : "–"
+                            let label = day.date.formatted(.dateTime.weekday(.short))
+                            if vertical {
+                                LabeledContent(label, value: day.sampleCount > 0 ? value :
+                                    GlucoseForecastTexts.text("forecast.weekMissing", fallback: "No readings"))
+                            } else {
+                                VStack(spacing: 5) {
+                                    Text(value).font(.caption2.weight(.semibold)).monospacedDigit()
+                                    GeometryReader { proxy in
+                                        ZStack(alignment: .bottom) {
+                                            Capsule().fill(Color.secondary.opacity(0.12))
+                                            Capsule().fill(Color(.systemTeal))
+                                                .frame(height: proxy.size.height * CGFloat(day.targetPercentage / 100))
+                                        }
+                                    }
+                                    .frame(width: 14, height: 45)
+                                    Text(label).font(.caption)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(day.date.formatted(.dateTime.weekday(.wide).day().month()))
+                                .accessibilityValue(day.sampleCount > 0 ? value :
+                                    GlucoseForecastTexts.text("forecast.weekMissing", fallback: "No readings"))
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+    }
+}
+
 private struct StatisticsCGMDataPage: View {
     let analytics: GlucoseReportAnalytics
     @State private var showsDetails = false
@@ -328,6 +387,7 @@ private struct StatisticsCGMDataPage: View {
             StatisticsRangeCard(usesMgDl: analytics.usesMgDl, buckets: analytics.rangeDistribution.timeInRangeBuckets(usesMgDl: analytics.usesMgDl))
         }
         StatisticsSummaryView(analytics: analytics, metrics: .overview)
+        StatisticsWeekCard(analytics: analytics)
         DisclosureGroup(isExpanded: $showsDetails) {
             VStack(spacing: 12) {
                 StatisticsSummaryView(analytics: analytics, metrics: .additional)

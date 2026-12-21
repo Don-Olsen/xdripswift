@@ -772,6 +772,7 @@ private enum HistoryText {
     static let showAll = label("treatments_showAll", "Show all")
     static let allVisible = label("treatments_allVisible", "Showing all")
     static let resumeFilters = label("treatments_resumeFilters", "Apply filters")
+    static let mealBolus = label("treatments_mealBolus", "Meal bolus")
 }
 
 /// Day shortcuts and the calendar share one selection. Filters remain active when switching days.
@@ -894,15 +895,9 @@ private struct TreatmentRowView: View {
         HStack(spacing: 8) {
             layout {
                 HStack(spacing: 8) {
-                    if continuesMeal {
-                        Image(systemName: "link")
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(Texts_TreatmentsView.linkedMeal + ", " + treatment.timeString)
-                            .padding(.horizontal, 8)
-                    } else {
-                        Text(treatment.timeString)
-                            .foregroundStyle(treatment.primaryTextColor)
-                    }
+                    Text(treatment.timeString)
+                        .foregroundStyle(treatment.primaryTextColor)
+                        .fixedSize(horizontal: true, vertical: false)
                     if let image = treatment.mealThumbnail {
                         MealThumbnail(data: image)
                     } else {
@@ -914,6 +909,10 @@ private struct TreatmentRowView: View {
                 .font(.subheadline.monospacedDigit())
                 VStack(alignment: .leading, spacing: 2) {
                     treatmentTitleView
+                    if continuesMeal && treatment.treatmentType == .Carbs {
+                        Text(Texts_TreatmentsView.linkedMeal)
+                            .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                    }
                     if treatment.treatmentType == .Carbs, let name = treatment.mealName {
                         if treatment.isPlannedMeal || treatment.isCancelledMeal {
                             Text(verbatim: name).font(.footnote).foregroundStyle(.secondary)
@@ -946,7 +945,10 @@ private struct TreatmentRowView: View {
     }
 
     private var treatmentTitleView: Text {
-        var title = Text(treatment.typeText)
+        // Only the second row in a verified meal/bolus pair has this flag.
+        // Same-time entries without the saved link keep their ordinary title.
+        let isMealBolus = continuesMeal && treatment.treatmentType == .Insulin
+        var title = Text(isMealBolus ? HistoryText.mealBolus : treatment.typeText)
             .foregroundColor(Color(.colorPrimary))
 
         if let secondaryText = treatment.secondaryText {

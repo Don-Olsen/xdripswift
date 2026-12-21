@@ -589,8 +589,22 @@
 
 // Local personal forecast model
 "forecast.personalML" = "Personlig prognosemodel";
-"forecast.mlEstimate" = "ML-estimat";
-"forecast.engineEstimate" = "motor";
+"forecast.mlEstimate" = "Personlig model";
+"forecast.engineEstimate" = "Standardberegning";
+"forecast.explainCurve" = "Forklar kurven";
+"forecast.shortTitle" = "Prognose";
+"forecast.snapshotExpired" = "Målingen er ændret eller for gammel. Luk og åbn prognosen igen.";
+"forecast.modelExplanation" = "Din personlige model justerer skønnet ud fra tidligere målinger. Det farvede bånd viser usikkerheden.";
+"forecast.baseExplanation" = "Skønnet bygger på den seneste udvikling i blodsukkeret samt registreret insulin og mad.";
+"forecast.sevenDayAccuracy" = "Hvor præcis var prognosen?";
+"forecast.sevenDayDetail" = "Seneste 7 døgn · Gennemsnitlig absolut forskel mellem prognosen på Hjem og den efterfølgende måling på samme sensor.";
+"forecast.comparisons" = "%d sammenligninger";
+"forecast.noMatch" = "Mangler data";
+"forecast.accuracyFailed" = "Sammenligningen er ikke tilgængelig.";
+"forecast.accuracyLimit" = "Kun gemte visninger kan sammenlignes. Flere kan dække samme forløb. Få sammenligninger giver et usikkert billede.";
+"forecast.weekTitle" = "Din uge";
+"forecast.weekCaption" = "Andel af målingerne i målområdet";
+"forecast.weekMissing" = "Ingen målinger";
 "forecast.pointwise80Target" = "80 % mål ved +30/+60/+120 min.; bredden imellem er interpoleret";
 "forecast.mlActive" = "Aktiv personlig model";
 "forecast.mlCompatible" = "Modellen passer til de aktuelle indstillinger";
