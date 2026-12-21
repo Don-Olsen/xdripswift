@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4403:start -->
+### TestFlight 7.1.1 (4403)
+
+- Kildecommit og tag: `ea4ad386c7bbf1e6f53d6cbd68cb81ac9b67df7d` / `testflight-7.1.1-4403`.
+- Tests: 2311/2311 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-21T19:54:23.202104+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/130ba81e-493b-41b1-81e8-a3360d14017d).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4403:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Mad, bibliotek og prognose efter 7.1.1 (4402)
 
 Hjem på iPhone får genvej til Min mad. Beregneren viser ét måltid
