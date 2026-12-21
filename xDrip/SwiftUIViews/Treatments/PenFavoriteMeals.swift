@@ -61,15 +61,33 @@ struct PenFavoriteMeal: Identifiable, Codable, Hashable {
     var food: FoodPortion? = nil
     // Older slow favorites used the global pizza setting; keep that choice on upgrade.
     var splitPreference: Bool? = nil
+    // Older entries remain available in the automatic shortlist until the owner chooses.
+    var pinned: Bool? = nil
+    // Separate the serving recalled by Madfoto from the standard shown in Min mad.
+    var lastScan: FoodPortion? = nil
+    var scanFood: FoodPortion? {
+        guard let lastScan, let food, lastScan.barcode == food.barcode,
+              lastScan.parts.count == food.parts.count, lastScan.calculatedGrams != nil else { return food }
+        return lastScan
+    }
     // Transient hand-off from Madfoto to the pending calculator draft only.
     var draftThumbnail: Data? = nil
     // Keep portion sources and corrections while editing. Never persist draft state.
     var draftIngredients: [FoodLine]? = nil
     private enum CodingKeys: String, CodingKey {
-        case id, name, grams, kind, food, splitPreference
+        case id, name, grams, kind, food, splitPreference, pinned, lastScan
     }
 
     var prefersMealSplit: Bool { kind == .slow && (splitPreference ?? true) }
+
+    var portionSummary: String? {
+        guard let food, food.calculatedGrams == grams else { return nil }
+        if food.parts.count == 1, let part = food.parts.first {
+            let unit = part.basis.unit == .portion ? (part.quantity == 1 ? "portion" : "portioner") : part.basis.unit.rawValue
+            return PenDoseDisplayFormatter.profileInput(part.quantity) + " " + unit
+        }
+        return ingredientSummary
+    }
 
     /// A later logged portion can differ from the favorite's default total.
     /// Only show the breakdown next to the total it actually describes.
@@ -124,7 +142,7 @@ struct PenFavoriteMeal: Identifiable, Codable, Hashable {
     }
 }
 
-private extension TreatmentMealKind {
+extension TreatmentMealKind {
     var favoriteLabel: String {
         switch self {
         case .fast: return "Hurtig"
@@ -134,94 +152,139 @@ private extension TreatmentMealKind {
     }
 }
 
+struct FoodLibrary {
+    enum Tab: String, CaseIterable {
+        case frequent = "Ofte", recipes = "Retter", products = "Varer"
+    }
+
+    let meals: [PenFavoriteMeal]
+    let recent: [YesterdayMealShortcut]
+
+    // Alternate keyboard spellings only apply to explicit searches.
+    private static func normalized(_ text: String) -> String {
+        text.lowercased().replacingOccurrences(of: "aa", with: "å")
+            .replacingOccurrences(of: "ae", with: "æ").replacingOccurrences(of: "oe", with: "ø")
+    }
+
+    static func references(_ query: String) -> [FoodReference] {
+        let matches = FoodReference.search(query)
+        let alternate = normalized(query)
+        return matches.isEmpty && alternate != query.lowercased() ? FoodReference.search(alternate) : matches
+    }
+
+    static func matches(_ text: String, name: String, food: FoodPortion?) -> Bool {
+        if text.isEmpty { return true }
+        let terms = normalized(text).split(whereSeparator: \.isWhitespace)
+        let fields = [name, food?.barcode ?? ""] + (food?.parts.map(\.name) ?? [])
+        let haystack = normalized(fields.joined(separator: " "))
+        return terms.allSatisfy { haystack.contains($0) }
+    }
+
+    static func products(_ meals: [PenFavoriteMeal], matching query: String) -> [PenFavoriteMeal] {
+        meals.filter { $0.food?.parts.count == 1 && matches(query, name: $0.name, food: $0.food) }
+    }
+
+    func favorites(in tab: Tab, query: String) -> [PenFavoriteMeal] {
+        if !query.isEmpty { return meals.filter { Self.matches(query, name: $0.name, food: $0.food) } }
+        switch tab {
+        case .recipes: return meals.filter { $0.food?.parts.count != 1 }
+        case .products: return Self.products(meals, matching: "")
+        case .frequent:
+            let pinned = meals.filter { $0.pinned == true }
+            let automatic = meals.filter { $0.pinned == nil }.reversed()
+            let ids = recent.compactMap(\.favoriteID)
+            let latest = ids.compactMap { id in automatic.first { $0.id == id } }
+            let rest = automatic.filter { !ids.contains($0.id) }
+            return pinned + Array((latest + rest).prefix(max(0, 5 - pinned.count)))
+        }
+    }
+
+    static let starters = ["Havregryn", "Rugbrød med frø og kerner", "Skyr, 0.2 % fedt", "Blåbær", "Banan", "Æble"]
+        .compactMap(FoodReference.lookup)
+}
+
+struct FoodLibraryDraft: Identifiable {
+    let id = UUID()
+    var review: FoodReview?
+    var editing = false
+}
+
 struct PenFavoriteMealPicker: View {
     let draftGrams: String
     let draftKind: TreatmentMealKind
     let draftSplit: Bool
-    let select: (PenFavoriteMeal) -> Bool
+    let selectPortion: (PenFavoriteMeal, PenFavoriteMeal?) -> Bool
     let selectFood: (PenFavoriteMeal, PenFavoriteMeal?) -> Bool
     let favoritesDidChange: ([PenFavoriteMeal]) -> Void
     let yesterdayMeal: YesterdayMealShortcut?
     let useYesterday: () -> Bool
-    let recentFavorites: () -> [UUID: Date]
-    @State private var recentlyEaten: [UUID: Date] = [:]
+    let recentMeals: () -> [YesterdayMealShortcut]
+    let useRecent: (YesterdayMealShortcut) -> Bool
+    var store = PenFavoriteMealStore(defaults: .standard)
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var meals = [PenFavoriteMeal]()
+    @State private var recent = [YesterdayMealShortcut]()
     @State private var editorPath = [PenFavoriteMeal]()
     @State private var showsError = false
     @State private var scanning = false
-    @State private var closeAfterScan = false
+    @State private var closeAfterSelection = false
     @State private var unavailableMeal: YesterdayMealShortcut?
-    private let store = PenFavoriteMealStore(defaults: .standard)
-
-    @ViewBuilder private var foodActions: some View {
-        Button { scanning = true } label: {
-            Label("Madfoto", systemImage: "camera").frame(minHeight: 44)
-        }
-        .accessibilityIdentifier("calculator.scanFood")
-        .accessibilityHint("Scan mad eller vælg foto")
-        Button {
-            editorPath.append(PenFavoriteMeal(name: "", grams: 0, kind: draftKind, splitPreference: draftSplit))
-        } label: {
-            Label("Tilføj favorit", systemImage: "plus").frame(minHeight: 44)
-        }
-    }
+    @State private var draft: FoodLibraryDraft?
+    @State private var tab = FoodLibrary.Tab.frequent
+    @State private var search = ""
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack(path: $editorPath) {
             List {
                 Section {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 28) { foodActions }.fixedSize()
-                        VStack(alignment: .leading, spacing: 4) { foodActions }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .buttonStyle(.borderless)
-                }
-                // Use the calculator's already validated suggestion. Before applying it,
-                // the calculator checks the original committed portion once more.
-                if let yesterdayMeal, yesterdayMeal != unavailableMeal {
-                    Section("Omkring dette tidspunkt") {
-                        Button {
-                            if useYesterday() { dismiss() }
-                            else { unavailableMeal = yesterdayMeal }
-                        } label: {
-                            MealRepeatRow(meal: yesterdayMeal)
+                    FoodSearchField(query: $search, placeholder: "Søg efter mad eller retter")
+                        .padding(.horizontal, 12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                    if query.isEmpty {
+                        Picker("Vis mad", selection: $tab) {
+                            ForEach(FoodLibrary.Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("calculator.repeatFromFavorites")
+                        .pickerStyle(.segmented)
                     }
                 }
-                if !meals.isEmpty {
-                    let splitEnabled = PizzaSplitSettings.load().isEnabled
-                    let recent = meals.filter { recentlyEaten[$0.id] != nil }.sorted {
-                        recentlyEaten[$0.id, default: .distantPast] > recentlyEaten[$1.id, default: .distantPast]
-                    }.prefix(3)
-                    if !recent.isEmpty {
-                        Section("Senest spist · favoritter") {
-                            ForEach(recent) { meal in
-                                favoriteRow(meal, splitEnabled: splitEnabled)
-                            }
-                        }
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                librarySections
+                Section {
+                    Button {
+                        editorPath.append(PenFavoriteMeal(name: "", grams: 0, kind: draftKind, splitPreference: draftSplit, pinned: true))
+                    } label: {
+                        Label("Ny favorit med kulhydrattal", systemImage: "plus.circle").frame(minHeight: 36)
                     }
-                    let rest = meals.filter { meal in !recent.contains { $0.id == meal.id } }
-                    if !rest.isEmpty {
-                        Section(recent.isEmpty ? "Favoritter" : "Andre favoritter") {
-                            ForEach(rest) { meal in
-                                favoriteRow(meal, splitEnabled: splitEnabled)
-                            }
-                        }
-                    }
+                } footer: {
+                    Text("Gem et navn og gram kulhydrat uden ingredienser.")
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Min mad")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { scanning = true } label: { Label("Madfoto", systemImage: "camera.fill") }
+                        .accessibilityIdentifier("calculator.scanFood")
+                        .accessibilityHint("Scan mad eller vælg foto")
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button { draft = FoodLibraryDraft() } label: {
+                    Label("Ny ret", systemImage: "plus").font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 16))
+                .accessibilityIdentifier("food.newRecipe")
+                .padding(.horizontal).padding(.vertical, 8).background(.regularMaterial)
+            }
             .navigationDestination(for: PenFavoriteMeal.self) { meal in
                 let existing = meals.contains { $0.id == meal.id }
-                PenFavoriteMealEditor(meal: meal, initialGrams: existing
-                    ? meal.gramsInput : draftGrams,
+                PenFavoriteMealEditor(meal: meal, initialGrams: existing ? meal.gramsInput : draftGrams,
                     existing: existing, save: { updated in
                         update { try store.save(updated) }
                     }, delete: {
@@ -229,72 +292,208 @@ struct PenFavoriteMealPicker: View {
                     })
             }
         }
-        .fullScreenCover(isPresented: $scanning, onDismiss: {
-            if closeAfterScan { dismiss(); return }
-            // A dish can be saved without sending it to the calculator.
-            do { meals = try store.meals() }
-            catch { showsError = true }
-        }) {
-            FoodScanView(meals: meals, cancel: { scanning = false }) { meal, original in
-                if selectFood(meal, original) {
-                    scanning = false
-                    closeAfterScan = true
+        .sheet(item: $draft, onDismiss: finishReview) { item in
+            LibraryPortionSheet(draft: item, meals: meals, store: store, cancel: { draft = nil }) { meal, original in
+                if selectPortion(meal, original) {
+                    closeAfterSelection = true
+                    draft = nil
                 }
             }
         }
-        .onAppear {
-            do {
-                meals = try store.meals()
-                if !meals.isEmpty { recentlyEaten = recentFavorites() }
+        .fullScreenCover(isPresented: $scanning, onDismiss: finishReview) {
+            FoodScanView(meals: meals, cancel: { scanning = false }) { meal, original in
+                if selectFood(meal, original) {
+                    closeAfterSelection = true
+                    scanning = false
+                }
             }
-            catch { showsError = true }
         }
-        .alert("Favoritmåltider kunne ikke læses eller gemmes.", isPresented: $showsError) {
+        .onAppear { reload() }
+        .alert("Kunne ikke åbne eller gemme maden", isPresented: $showsError) {
             Button("OK") {}
         }
     }
 
+    @ViewBuilder private var librarySections: some View {
+        let library = FoodLibrary(meals: meals, recent: recent)
+        let favorites = library.favorites(in: tab, query: query)
+        let references = !query.isEmpty ? FoodLibrary.references(query) : (tab == .products ? FoodLibrary.starters : [])
+        let recents = recent.filter { meal in
+            if !query.isEmpty { return FoodLibrary.matches(query, name: meal.mealName ?? "", food: meal.food) }
+            return tab == .frequent && meal.objectID != yesterdayMeal?.objectID &&
+                (meal.originalMealUUID == nil || meal.originalMealUUID != yesterdayMeal?.originalMealUUID)
+        }
+        if !favorites.isEmpty {
+            let splitEnabled = PizzaSplitSettings.load().isEnabled
+            Section {
+                ForEach(favorites) { meal in favoriteRow(meal, splitEnabled: splitEnabled) }
+            } header: {
+                HStack {
+                    Text(query.isEmpty && tab == .products ? "Mine varer" : "Favoritter")
+                    Spacer()
+                    Text("Kulhydrat").font(.caption)
+                }
+            }
+        }
+        if tab == .frequent, query.isEmpty, let yesterdayMeal, yesterdayMeal != unavailableMeal {
+            Section("Omkring dette tidspunkt") {
+                Button {
+                    if useYesterday() { dismiss() } else { unavailableMeal = yesterdayMeal; reload() }
+                } label: { MealRepeatRow(meal: yesterdayMeal, showPortion: true) }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("calculator.repeatFromFavorites")
+            }
+        }
+        if !recents.isEmpty {
+            Section("Senest spist") {
+                ForEach(recents.prefix(query.isEmpty ? 3 : 6), id: \.objectID) { meal in
+                    Button {
+                        if useRecent(meal) { dismiss() } else { unavailableMeal = meal; reload() }
+                    } label: { MealRepeatRow(meal: meal, isSuggestion: true, showPortion: true) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Brug den registrerede portion som kladde")
+                }
+            }
+        }
+        if unavailableMeal != nil {
+            Text("Måltidet er ændret. Vælg igen.").foregroundStyle(.secondary)
+        }
+        if !references.isEmpty {
+            Section {
+                ForEach(references, id: \.foodID) { ref in
+                    Button {
+                        var review = FoodReview(label: .init(), meals: [])
+                        review.addIngredient(FoodLine(ingredient: ref))
+                        draft = FoodLibraryDraft(review: review)
+                    } label: { FoodChoiceLabel(reference: ref) }
+                }
+            } header: { Text(query.isEmpty ? "Fra Frida · søg efter flere" : "Fra Frida") }
+              footer: { FoodReferenceCredit() }
+        }
+        if favorites.isEmpty && references.isEmpty && recents.isEmpty && !(yesterdayMeal != nil && query.isEmpty && tab == .frequent) {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(query.isEmpty ? "Tilføj en ret" : "Ingen resultater", systemImage: "fork.knife")
+                        .font(.headline)
+                    Text(query.isEmpty ? "Start med Ny ret, søg efter en vare eller brug kameraet." :
+                         "Prøv et andet navn, eller vælg Ny ret og indtast varen selv.")
+                        .foregroundStyle(.secondary)
+                }.padding(.vertical, 6)
+            }
+        }
+    }
+
     private func favoriteRow(_ meal: PenFavoriteMeal, splitEnabled: Bool) -> some View {
-        HStack {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        return HStack(spacing: 0) {
             Button {
-                if select(meal) { dismiss() }
+                var updated = meal
+                updated.pinned = meal.pinned != true
+                update {
+                    guard try store.meals().contains(meal) else { throw CocoaError(.coderInvalidValue) }
+                    return try store.save(updated)
+                }
             } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(meal.name).font(.headline)
-                    if let summary = meal.ingredientSummary {
-                        Text(verbatim: summary).font(.subheadline).lineLimit(2)
-                    }
-                    Text("\(meal.gramsInput) g kulhydrat · \(meal.kind.favoriteLabel) optagelse")
-                        .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
-                    if let date = recentlyEaten[meal.id] {
-                        Text("Sidst \(date.formatted(.dateTime.weekday(.wide).hour().minute())) · Standardportion")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if splitEnabled && meal.prefersMealSplit {
-                        Label("Delt forslag", systemImage: "clock")
-                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Image(systemName: meal.pinned == true ? "star.fill" : "star")
+                    .foregroundStyle(meal.pinned == true ? Color.yellow : Color.secondary)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel((meal.pinned == true ? "Fjern fastgørelse af " : "Fastgør under Ofte, ") + meal.name)
+            .buttonStyle(.borderless)
+            Button { open(meal) } label: {
+                HStack(spacing: 10) {
+                    layout {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(meal.name).font(.headline)
+                            if let summary = meal.portionSummary {
+                                Text(verbatim: summary).font(.subheadline).foregroundStyle(.secondary)
+                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                            }
+                            if meal.kind != .normal || meal.portionSummary == nil {
+                                Text(meal.kind.favoriteLabel + " optagelse").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if splitEnabled && meal.prefersMealSplit {
+                                Label("Delt forslag", systemImage: "clock").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        Text(meal.gramsInput + " g").font(.headline.monospacedDigit())
+                            .foregroundStyle(Color.accentColor).fixedSize(horizontal: true, vertical: false)
+                            .accessibilityLabel(meal.gramsInput + " gram kulhydrat")
                     }
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Udfylder måltidet i beregneren")
-            Button { editorPath.append(meal) } label: {
-                Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44)
+            .accessibilityHint("Åbner din portion")
+            Button { open(meal, editing: true) } label: {
+                Image(systemName: "pencil").frame(width: 44, height: 44)
+            }.buttonStyle(.borderless).accessibilityLabel("Rediger " + meal.name)
+        }.listRowInsets(EdgeInsets(top: 8, leading: 2, bottom: 8, trailing: 2))
+    }
+
+    private func open(_ meal: PenFavoriteMeal, editing: Bool = false) {
+        if editing, meal.food == nil {
+            editorPath.append(meal)
+        } else if let review = FoodReview(libraryMeal: meal) {
+            draft = FoodLibraryDraft(review: review, editing: editing)
+        } else { showsError = true }
+    }
+
+    private func finishReview() {
+        if closeAfterSelection { dismiss() } else { reload() }
+    }
+
+    private func reload() {
+        do {
+            let loaded = try store.meals()
+            if loaded != meals {
+                meals = loaded
+                favoritesDidChange(loaded)
             }
-            .accessibilityLabel("Rediger \(meal.name)")
-            .buttonStyle(.borderless)
-        }
+            recent = recentMeals()
+        } catch { showsError = true }
     }
 
     private func update(_ change: () throws -> [PenFavoriteMeal]) {
         do {
             meals = try change()
             favoritesDidChange(meals)
+            recent = recentMeals()
             editorPath.removeAll()
         } catch { showsError = true }
+    }
+}
+
+private struct LibraryPortionSheet: View {
+    @State var draft: FoodLibraryDraft
+    let meals: [PenFavoriteMeal]
+    let store: PenFavoriteMealStore
+    let cancel: () -> Void
+    let select: (PenFavoriteMeal, PenFavoriteMeal?) -> Void
+
+    var body: some View {
+        if let review = draft.review {
+            FoodReviewView(review: review, dishes: meals, library: true,
+                           editingFavorite: draft.editing ? review.original : nil,
+                           store: store, cancel: cancel, retake: nil, select: select)
+        } else {
+            FoodSearchSheet(line: FoodLine(), suggestions: FoodLibrary.starters, products: meals,
+                            addProduct: { product in
+                if let line = FoodLine(product: product) { start(with: line) }
+            }, addManually: { name in
+                var line = FoodLine(name: name)
+                line.unit = .g
+                line.per = "100"
+                start(with: line)
+            }) { start(with: FoodLine(ingredient: $0)) }
+        }
+    }
+
+    private func start(with line: FoodLine) {
+        var review = FoodReview(label: .init(), meals: [])
+        review.addIngredient(line)
+        draft.review = review
     }
 }
 

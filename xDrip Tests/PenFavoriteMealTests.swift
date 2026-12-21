@@ -223,7 +223,17 @@ import SwiftUI
             mealKind: .slow, favoriteID: favorite.id))
         vm.refreshYesterdayMeal(now: now, force: true)
         XCTAssertEqual(vm.yesterdayMeal?.mealName, favorite.name)
-        XCTAssertEqual(vm.recentFavorites(now: now), [favorite.id: yesterday])
+        let recent = try XCTUnwrap(vm.recentLibraryMeals(now: now).first)
+        XCTAssertEqual(recent.favoriteID, favorite.id)
+        XCTAssertEqual(recent.date, yesterday)
+        XCTAssertEqual(recent.grams, 40)
+        XCTAssertTrue(vm.useRecentLibraryMeal(recent, now: now))
+        XCTAssertEqual(vm.carbohydratesText, "40")
+        vm.clearMealSelection()
+        var stale = recent
+        stale.mealName = "Et tidligere navn"
+        XCTAssertFalse(vm.useRecentLibraryMeal(stale, now: now))
+        XCTAssertEqual(vm.carbohydratesText, "")
         vm.insulinToLogText = "1,5"
         XCTAssertTrue(vm.useYesterdayMeal(now: now))
         XCTAssertEqual(vm.insulinToLogText, "1,5")

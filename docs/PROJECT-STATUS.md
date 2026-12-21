@@ -1,3 +1,18 @@
+## Madbibliotek og portionsvalg efter 7.1.1 (4401)
+
+**Min mad** samler Ofte, Retter og Varer med fælles søgning i navne,
+ingredienser, gemte stregkoder og Frida. Stjernen fastgør favoritter.
+Ny ret kan sammensættes uden kamera, og egne varer kan føjes til et foto.
+En ingrediens får ingen automatisk vægt fra sin deklaration. Se
+[Min mad](MIN-MAD.md) om kopier, standardportioner og redigering.
+
+Ved genbrug fra biblioteket bevarer Log favorittens standardportion og
+gemmer dagens mængder i maddagbogen. Senest spist læser bekræftede
+lokale måltider ved åbning og valg. Ingen ny baggrundstimer, ændringer
+i sensorkommunikation, Liveaktivitet, cloudadgang eller dosisregler.
+Fysisk afprøvning af søgning, portionsvalg og redigering på egen iPhone
+udestår. Madfoto kræver fortsat kontrol af madvare og mængde.
+
 <!-- testflight-7.1.1-4401:start -->
 ### TestFlight 7.1.1 (4401)
 

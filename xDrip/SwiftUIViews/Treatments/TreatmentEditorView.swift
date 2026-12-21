@@ -476,6 +476,7 @@ struct MealThumbnail: View {
 struct MealRepeatRow: View {
     let meal: YesterdayMealShortcut
     var isSuggestion = false
+    var showPortion = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var timeLabel: String {
@@ -499,6 +500,12 @@ struct MealRepeatRow: View {
                         .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                     Text("\(timeLabel) · \(PenDoseDisplayFormatter.carbs(meal.grams)) g kulhydrat")
                         .font(.footnote).foregroundStyle(.secondary)
+                    if showPortion, let food = meal.food,
+                       let text = PenFavoriteMeal(name: meal.mealName ?? "", grams: meal.grams,
+                                                  kind: meal.kind, food: food).portionSummary {
+                        Text(text).font(.footnote).foregroundStyle(.secondary)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    }
                     if meal.kind == .slow {
                         Text("Langsom optagelse").font(.caption).foregroundStyle(.secondary)
                     }
@@ -651,7 +658,8 @@ struct PenDoseCalculatorScreen: View {
             }
             .sheet(isPresented: $editsIngredients) {
                 if let review = viewModel.ingredientReview() {
-                    FoodReviewView(review: review, dishes: [], calculatorInput: viewModel.carbohydratesText,
+                    FoodReviewView(review: review, dishes: (try? PenFavoriteMealStore(defaults: .standard).meals()) ?? [],
+                                   calculatorInput: viewModel.carbohydratesText,
                                    cancel: { editsIngredients = false }, retake: nil) { meal, original in
                         if viewModel.updateIngredients(meal, original: original) { editsIngredients = false }
                     }
@@ -659,12 +667,14 @@ struct PenDoseCalculatorScreen: View {
             }
             .sheet(isPresented: $showsFavoriteMeals) {
                 PenFavoriteMealPicker(draftGrams: viewModel.carbohydratesText, draftKind: viewModel.mealKind,
-                                      draftSplit: viewModel.splitRequested, select: viewModel.useFavoriteMeal, selectFood: viewModel.useScannedFood,
+                                      draftSplit: viewModel.splitRequested, selectPortion: viewModel.useLibraryPortion,
+                                      selectFood: viewModel.useScannedFood,
                                       favoritesDidChange: viewModel.favoritesDidChange,
                                       yesterdayMeal: viewModel.yesterdayMeal,
                                       useYesterday: { [shown = viewModel.yesterdayMeal] in
                                           shown == viewModel.yesterdayMeal && viewModel.useYesterdayMeal()
-                                      }, recentFavorites: { viewModel.recentFavorites() })
+                                      }, recentMeals: { viewModel.recentLibraryMeals() },
+                                      useRecent: { viewModel.useRecentLibraryMeal($0) })
             }
             .sheet(item: $information) { snapshot in
                 PenDoseInformationView(snapshot: snapshot)

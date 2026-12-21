@@ -1101,7 +1101,10 @@ struct PenDoseScenarioForecast {
         return PenFavoriteMeal(name: meal.mealName ?? "", grams: food.correctedGrams ?? total,
                                kind: meal.kind, food: food)
     }
-    var currentFavoriteID: UUID? { selectedFavorite?.id ?? repeatedMeal?.favoriteID }
+    var currentFavoriteID: UUID? {
+        if let scannedFood, scannedFood.libraryOnly { return scannedFood.original?.id }
+        return selectedFavorite?.id ?? repeatedMeal?.favoriteID
+    }
     var currentMealName: String? {
         selectedFavorite?.name ?? repeatedMeal?.mealName ?? MealPlanMetadata.displayName(manualMealName)
     }
@@ -1120,7 +1123,7 @@ struct PenDoseScenarioForecast {
         splitRequested = false
         favoriteSplitWasEdited = false
     }
-    private var scannedFood: (reviewed: PenFavoriteMeal, original: PenFavoriteMeal?)?
+    private var scannedFood: (reviewed: PenFavoriteMeal, original: PenFavoriteMeal?, libraryOnly: Bool)?
     @Published private(set) var yesterdayMeal: YesterdayMealShortcut?
     @Published private(set) var suggestedMeals: [YesterdayMealShortcut] = []
     private var suggestionCache: (key: MealShortcutRefreshKey, rows: [YesterdayMealShortcut])?
@@ -1529,27 +1532,46 @@ struct PenDoseScenarioForecast {
         refreshMealSuggestions(at: now, key: key, force: force)
     }
 
-    /// Queried only when opening Min mad. Rank existing favorites, never estimate a
-    /// portion or assign an identity based on grams, meal type or time alone.
-    func recentFavorites(now: Date = .now) -> [UUID: Date] {
+    /// Only read on opening Min mad. Use the actual committed portion, including
+    /// today's meals, regardless of later changes to the favorite's standard.
+    func recentLibraryMeals(now: Date = .now) -> [YesterdayMealShortcut] {
+        guard now.timeIntervalSince1970.isFinite else { return [] }
         refreshYesterdayMeal(now: now)
         guard reminderMealUUID == nil, let key = mealShortcutRefreshKey,
               !key.pending, key.sourceIsConsistent,
-              let start = key.calendar.date(byAdding: .day, value: -7, to: now) else { return [:] }
-        let rows = TreatmentEntryAccessor(coreDataManager: coreDataManager).getTreatments(
-            fromDate: start, toDate: now, on: coreDataManager.mainManagedObjectContext)
+              let start = key.calendar.date(byAdding: .day, value: -7, to: now),
+              let coordinator = coreDataManager.privateManagedObjectContext.persistentStoreCoordinator,
+              !coordinator.persistentStores.isEmpty else { return [] }
+        // A newly saved row can still have a temporary ID in the child context.
+        // Read only committed meal rows and keep their stable IDs for revalidation.
+        let context = NSManagedObjectContext(concurrencyType: .mainQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        let request = TreatmentEntry.fetchRequest()
+        request.predicate = NSPredicate(format: "date >= %@ AND date <= %@ AND treatmentType == %@ AND localTreatmentUUID != nil",
+            start as NSDate, now as NSDate, NSNumber(value: TreatmentType.Carbs.rawValue))
+        request.sortDescriptors = [NSSortDescriptor(key: #keyPath(TreatmentEntry.date), ascending: false),
+                                   NSSortDescriptor(key: #keyPath(TreatmentEntry.localTreatmentUUID), ascending: true)]
+        guard let rows = try? context.fetch(request) else { return [] }
         let eligible = TherapyMetricsManager.eligibleTreatments(rows,
             policy: mealShortcutDefaults.dataFlowPolicy, insulinSource: nil, carbsSource: key.carbsSource,
             insulinEnabled: false, carbsEnabled: key.importsCarbs, cutover: key.cutover)
-        var dates: [UUID: Date] = [:]
-        for row in eligible where row.treatmentType == .Carbs && row.isConfirmedMeal &&
-            row.mealKind != .fast && row.effectiveCarbohydrateDurationMinutes > TreatmentMealKind.fast.durationMinutes &&
-            !row.treatmentdeleted && !row.hasChanges && !row.isDeleted && row.date <= now && row.value > 0 {
-            guard let uuid = row.localTreatmentUUID,
-                  let id = try? metadataStore.metadata(for: uuid)?.favoriteID else { continue }
-            dates[id] = max(dates[id] ?? .distantPast, row.date)
+        var seen = Set<String>()
+        var recent = [YesterdayMealShortcut]()
+        for row in eligible where row.isAppLocalTreatment {
+            guard let meal = diaryShortcut(for: row, now: now, committedContext: context),
+                  let name = MealPlanMetadata.displayName(meal.mealName),
+                  seen.insert(meal.favoriteID?.uuidString ?? name.lowercased()).inserted else { continue }
+            recent.append(meal)
+            if recent.count == 6 { break }
         }
-        return dates
+        return recent
+    }
+
+    @discardableResult func useRecentLibraryMeal(_ meal: YesterdayMealShortcut, now: Date = .now) -> Bool {
+        guard reminderMealUUID == nil, !isSaving, confirmationDraft == nil,
+              now.timeIntervalSince1970.isFinite else { return false }
+        guard recentLibraryMeals(now: now).contains(meal) else { return false }
+        return applyRepeatMeal(meal)
     }
 
     private func publishYesterdayMealIfChanged(_ candidate: YesterdayMealShortcut?) {
@@ -1574,7 +1596,14 @@ struct PenDoseScenarioForecast {
     @discardableResult func useScannedFood(_ meal: PenFavoriteMeal, original: PenFavoriteMeal?) -> Bool {
         guard meal.food?.calculatedGrams != nil, original == nil || original?.id == meal.id,
               useFavoriteMeal(meal) else { return false }
-        scannedFood = (meal, original)
+        scannedFood = (meal, original, false)
+        return true
+    }
+
+    @discardableResult func useLibraryPortion(_ meal: PenFavoriteMeal, original: PenFavoriteMeal?) -> Bool {
+        guard meal.food?.calculatedGrams != nil, original == nil || original?.id == meal.id,
+              useFavoriteMeal(meal) else { return false }
+        scannedFood = (meal, original, true)
         return true
     }
 
@@ -1584,7 +1613,8 @@ struct PenDoseScenarioForecast {
         if repeatedMeal != nil {
             return FoodReview(editing: meal, original: nil, calculatorGrams: FoodLine.number(carbohydratesText))
         }
-        return FoodReview(editing: meal, original: scannedFood == nil ? meal : scannedFood?.original)
+        return FoodReview(editing: meal, original: scannedFood == nil ? meal : scannedFood?.original,
+                          calculatorGrams: FoodLine.number(carbohydratesText))
     }
 
     /// Replacing the ingredients changes the carb input, not the user's meal type or split choice.
@@ -1612,7 +1642,7 @@ struct PenDoseScenarioForecast {
         var updated = meal
         updated.draftThumbnail = previous.draftThumbnail
         selectedFavorite = updated
-        scannedFood = (updated, original)
+        scannedFood = (updated, original, scannedFood?.libraryOnly ?? true)
         carbohydratesText = updated.gramsInput
         return true
     }
@@ -1623,6 +1653,19 @@ struct PenDoseScenarioForecast {
         guard let selectedFavorite else { return }
         let current = favorites.first { $0.id == selectedFavorite.id }
         if let scannedFood, current == scannedFood.original { return }
+        if var draft = scannedFood, draft.libraryOnly {
+            // A star toggle or separate edit of the template must not replace
+            // the ingredients currently being reviewed in the calculator.
+            if let current, current.food == draft.original?.food {
+                draft.original = current
+                draft.reviewed.name = current.name
+            } else {
+                draft.original = nil
+            }
+            scannedFood = draft
+            self.selectedFavorite = draft.reviewed
+            return
+        }
         scannedFood = nil
         if current?.food != selectedFavorite.food { resetMealDetails() }
         if current?.splitPreference != selectedFavorite.splitPreference { favoriteSplitWasEdited = false }
@@ -1662,9 +1705,10 @@ struct PenDoseScenarioForecast {
         return applyRepeatMeal(meal)
     }
 
-    private func diaryShortcut(for row: TreatmentEntry, now: Date) -> YesterdayMealShortcut? {
+    private func diaryShortcut(for row: TreatmentEntry, now: Date,
+                               committedContext: NSManagedObjectContext? = nil) -> YesterdayMealShortcut? {
         guard let key = mealShortcutRefreshKey, !key.pending, key.sourceIsConsistent,
-              row.managedObjectContext === coreDataManager.mainManagedObjectContext,
+              row.managedObjectContext === (committedContext ?? coreDataManager.mainManagedObjectContext),
               !row.objectID.isTemporaryID, !row.hasChanges, !row.isDeleted, !row.treatmentdeleted,
               row.treatmentType == .Carbs, row.isConfirmedMeal, row.date <= now,
               row.value.isFinite, row.value > 0, row.value <= 500, row.mealKind != .fast,
@@ -2138,7 +2182,7 @@ struct PenDoseScenarioForecast {
         let operation = logOperation ?? PenDoseLogOperation()
         logOperation = operation
         updateCartridgeAllocationBeforeLog(total: units)
-        let newScannedFavorite = scannedFood.map { $0.original == nil } ?? false
+        let newScannedFavorite = scannedFood.map { !$0.libraryOnly && $0.original == nil } ?? false
         let rememberSplit = mealKind == .slow && (favoriteSplitWasEdited || newScannedFavorite)
         let diary = MealDiaryDetails(food: selectedFavorite?.food ?? repeatedMeal?.food,
             proteinGrams: MealDiaryDetails.nutrient(proteinText), fatGrams: MealDiaryDetails.nutrient(fatText),
@@ -2231,16 +2275,17 @@ struct PenDoseScenarioForecast {
                 catch { foodWarning = "Måltidet er registreret. Fotoet kunne ikke gemmes." }
             }
             let favoriteStore = PenFavoriteMealStore(defaults: mealShortcutDefaults)
+            let splitSource = scannedFood?.libraryOnly == true ? scannedFood?.original : selectedFavorite
             do {
-                if let scan = scannedFood, draft.favoriteID == scan.reviewed.id,
+                if let scan = scannedFood, !scan.libraryOnly, draft.favoriteID == scan.reviewed.id,
                    receipt.confirmedMealUUID == draft.operation.mealUUID {
                     try favoriteStore.rememberFood(scan.reviewed, original: scan.original,
                         loggedGrams: draft.carbohydrateGrams, loggedKind: draft.mealKind,
                         splitPreference: draft.favoriteSplitPreference)
-                } else if let preference = draft.favoriteSplitPreference, let selectedFavorite,
-                          draft.favoriteID == selectedFavorite.id, selectedFavorite.kind == .slow,
-                          try favoriteStore.meals().first(where: { $0.id == selectedFavorite.id }) == selectedFavorite {
-                    var updated = selectedFavorite
+                } else if let preference = draft.favoriteSplitPreference, let splitSource,
+                          draft.favoriteID == splitSource.id, splitSource.kind == .slow,
+                          try favoriteStore.meals().first(where: { $0.id == splitSource.id }) == splitSource {
+                    var updated = splitSource
                     updated.splitPreference = preference
                     try favoriteStore.save(updated)
                 }

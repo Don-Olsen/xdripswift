@@ -72,6 +72,176 @@ import SwiftUI
         return product
     }
 
+    func testLibrarySearchFindsProductsAndIngredientsWithoutAssumingWeights() throws {
+        let skyr = try XCTUnwrap(skyrDraft().reviewedMeal())
+        var review = FoodReview(label: .init(), meals: [])
+        let product = try XCTUnwrap(FoodLine(product: skyr))
+        review.addIngredient(product)
+        XCTAssertEqual(review.lines.count, 1)
+        XCTAssertEqual(review.lines[0].quantity, "")
+        XCTAssertEqual(review.lines[0].carbs, "4")
+        XCTAssertNil(review.reviewedMeal())
+        review.lines[0].quantity = "200"
+        let berries = try XCTUnwrap(FoodReference.lookup("blåbær"))
+        review.addIngredient(FoodLine(ingredient: berries))
+        XCTAssertNil(review.reviewedMeal())
+        review.lines[1].quantity = "21"
+        review.title = "Morgenmad"
+        let dish = try XCTUnwrap(review.reviewedMeal())
+        XCTAssertNil(dish.food?.barcode)
+        XCTAssertNil(FoodLine(product: dish))
+        let manual = PenFavoriteMeal(name: "Supplerende", grams: 20, kind: .normal)
+        let library = FoodLibrary(meals: [skyr, dish, manual], recent: [])
+        XCTAssertEqual(library.favorites(in: .frequent, query: "BLÅBÆR skyr"), [dish])
+        XCTAssertEqual(library.favorites(in: .recipes, query: try XCTUnwrap(skyr.food?.barcode)), [skyr])
+        XCTAssertEqual(library.favorites(in: .products, query: "blaabaer"), [dish])
+        XCTAssertTrue(FoodLibrary.references("blaabaer").contains(berries))
+        var prioritized = dish
+        prioritized.pinned = true
+        var hidden = skyr
+        hidden.pinned = false
+        let favorites = FoodLibrary(meals: [prioritized, hidden, manual], recent: [])
+        XCTAssertEqual(favorites.favorites(in: .frequent, query: ""), [prioritized, manual])
+        XCTAssertEqual(favorites.favorites(in: .products, query: ""), [hidden])
+        XCTAssertEqual(library.favorites(in: .products, query: ""), [skyr])
+        XCTAssertEqual(library.favorites(in: .recipes, query: ""), [dish, manual])
+        XCTAssertEqual(FoodLibrary.products(library.meals, matching: "vanilje"), [skyr])
+        XCTAssertTrue(FoodReference.search("blåbær").contains(berries))
+        let old = try XCTUnwrap(FoodReview(libraryMeal: manual))
+        XCTAssertEqual(old.lines[0].servingChoices.map(\.1), [0.5, 1, 2])
+        XCTAssertTrue(product.servingChoices.isEmpty)
+        let bread = FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("Rugbrød med frø og kerner")))
+        XCTAssertEqual(bread.servingChoices.map(\.1), [25, 50, 100])
+        XCTAssertEqual(bread.quantity, "")
+    }
+
+    func testExplicitRecipeEditingCopiesOrReplacesAndChecksSnapshot() throws {
+        let id = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer { defaults.removePersistentDomain(forName: id) }
+        let store = PenFavoriteMealStore(defaults: defaults)
+        var review = skyrDraft()
+        try review.saveRecipe(named: "Skyr", in: store)
+        let skyr = try XCTUnwrap(review.original)
+        XCTAssertThrowsError(try review.saveRecipe(named: "Anden vare", in: store))
+        review.addIngredient(FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("blåbær"))))
+        XCTAssertThrowsError(try review.saveRecipe(named: "Ufærdig", in: store))
+        review.lines[1].quantity = "21"
+        try review.saveRecipe(named: "Skyr med blåbær", in: store)
+        let original = try XCTUnwrap(review.original)
+        review.lines[1].quantity = "35"
+        try review.saveRecipe(named: "Ekstra bær", in: store)
+        let copy = try XCTUnwrap(review.original)
+        XCTAssertEqual(copy.pinned, true)
+        XCTAssertNotEqual(copy.id, original.id)
+        XCTAssertEqual(try store.meals(), [skyr, original, copy])
+        var edit = try XCTUnwrap(FoodReview(libraryMeal: original))
+        let first = edit.lines[0].id
+        edit.replaceIngredient(lineID: first, with: skyr)
+        XCTAssertNil(edit.reviewedMeal())
+        XCTAssertEqual(edit.lines[1].quantity, "21")
+        edit.lines[0].quantity = "175"
+        try edit.saveRecipe(named: "Rettet", replacing: original, kind: .slow, split: false, in: store)
+        let updated = try XCTUnwrap(edit.original)
+        XCTAssertEqual(updated.id, original.id)
+        XCTAssertEqual(updated.food?.parts.map(\.quantity), [175, 21])
+        XCTAssertFalse(updated.prefersMealSplit)
+        XCTAssertThrowsError(try edit.saveRecipe(named: "Forældet", replacing: original, in: store))
+        edit.removeIngredient(edit.lines[1].id)
+        XCTAssertNil(edit.original)
+        XCTAssertEqual(edit.reviewedMeal()?.grams, 7)
+        XCTAssertEqual(try store.meals(), [skyr, updated, copy])
+        try store.delete(id: updated.id)
+        XCTAssertThrowsError(try edit.saveRecipe(named: "Slettet", replacing: updated, in: store))
+    }
+
+    func testConfirmedScanRecallsLastWeightSeparatelyFromSavedRecipe() throws {
+        let id = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer { defaults.removePersistentDomain(forName: id) }
+        let store = PenFavoriteMealStore(defaults: defaults)
+        var product = skyrDraft()
+        try product.saveRecipe(named: "Vaniljeskyr", in: store)
+        product.lines[0].quantity = "250"
+        let latest = try XCTUnwrap(product.reviewedMeal())
+        try store.rememberFood(latest, original: product.original, loggedGrams: 11, loggedKind: .normal)
+        let saved = try XCTUnwrap(store.meals().first)
+        XCTAssertEqual(saved.grams, 8)
+        XCTAssertEqual(FoodReview(libraryMeal: saved)?.lines[0].quantity, "200")
+        let scan = FoodReview(label: .init(barcode: bottle.barcode), meals: [saved])
+        XCTAssertEqual(scan.lines[0].quantity, "250")
+        XCTAssertEqual(scan.original, saved)
+        XCTAssertNil(scan.reviewedMeal())
+        XCTAssertEqual(scan.previousGrams, 11)
+        let berries = FoodPlateItem(name: "Blåbær, rå")
+        var photo = FoodReview(label: .init(), meals: [], items: [berries])
+        photo.lines[0].quantity = "21"
+        try photo.saveRecipe(named: "Bær", in: store)
+        photo.lines[0].quantity = "35"
+        let meal = try XCTUnwrap(photo.reviewedMeal())
+        try store.rememberFood(meal, original: photo.original, loggedGrams: meal.grams, loggedKind: .normal)
+        let library = try store.meals()
+        let favorite = try XCTUnwrap(library.last)
+        XCTAssertEqual(FoodReview(libraryMeal: favorite)?.lines[0].quantity, "21")
+        XCTAssertEqual(FoodReview(label: .init(), meals: library, items: [berries]).lines[0].quantity, "35")
+    }
+
+    func testLibraryPortionSurvivesLogWithoutRewritingFavoriteOrCreatingNewOnes() async throws {
+        let id = UUID().uuidString
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: id)
+        }
+        let store = PenFavoriteMealStore(defaults: defaults)
+        let metadata = MealPlanMetadataStore(directory: folder)
+        let model = PenDoseCalculatorViewModel(coreDataManager: CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName),
+            logJournal: .init(directory: folder), metadataStore: metadata,
+            profileProvider: { .prefilledUnconfirmed }, sourceReadyOverride: { true }, mealShortcutDefaults: defaults)
+        defer { model.stop() }
+        var recipe = skyrDraft()
+        recipe.addIngredient(FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("blåbær"))))
+        recipe.lines[1].quantity = "21"
+        try recipe.saveRecipe(named: "Skyr med blåbær", in: store)
+        let standard = try XCTUnwrap(recipe.original)
+        XCTAssertEqual(standard.grams, 10.205, accuracy: 0.0051)
+        var draft = try XCTUnwrap(FoodReview(libraryMeal: standard))
+        draft.lines[1].quantity = "35"
+        model.insulinToLogText = "1,5"
+        XCTAssertTrue(model.useLibraryPortion(try XCTUnwrap(draft.reviewedMeal(forCalculator: true)), original: standard))
+        XCTAssertEqual(model.insulinToLogText, "1,5")
+        var unpinned = standard
+        unpinned.pinned = false
+        model.favoritesDidChange([unpinned])
+        XCTAssertEqual(model.selectedFavorite?.food?.parts.map(\.quantity), [200, 35])
+        XCTAssertEqual(model.currentFavoriteID, standard.id)
+        model.favoritesDidChange([standard])
+        var reopened = try XCTUnwrap(model.ingredientReview())
+        XCTAssertEqual(reopened.lines.map(\.quantity), ["200", "35"])
+        XCTAssertTrue(model.updateIngredients(try XCTUnwrap(reopened.reviewedMeal(forCalculator: true)), original: standard))
+        XCTAssertTrue(try metadata.allMetadata().isEmpty)
+        XCTAssertEqual(model.currentFavoriteID, standard.id)
+        model.insulinToLogText = "0"
+        XCTAssertFalse(model.requestLog())
+        let uuid = try XCTUnwrap(model.confirmationDraft?.operation.mealUUID)
+        let confirmed = await model.confirmLog()
+        XCTAssertTrue(confirmed)
+        let plan = try XCTUnwrap(metadata.metadata(for: uuid))
+        XCTAssertEqual(plan.food?.parts.map(\.quantity), [200, 35])
+        XCTAssertEqual(try XCTUnwrap(plan.lastStoredMealGrams), 11.675, accuracy: 0.0051)
+        XCTAssertEqual(plan.favoriteID, standard.id)
+        XCTAssertEqual(try store.meals(), [standard])
+        reopened.removeIngredient(reopened.lines[1].id)
+        XCTAssertTrue(model.useLibraryPortion(try XCTUnwrap(reopened.reviewedMeal(forCalculator: true)), original: nil))
+        XCTAssertNil(model.currentFavoriteID)
+        model.insulinToLogText = "0"
+        XCTAssertFalse(model.requestLog())
+        let second = await model.confirmLog()
+        XCTAssertTrue(second)
+        XCTAssertEqual(try store.meals(), [standard])
+    }
+
     func testLabelBecomesAnIngredientWithoutTakingOverTheProductBarcode() throws {
         let id = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
@@ -811,6 +981,24 @@ import SwiftUI
             add(attachment)
         }
 
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PenFavoriteMealStore(defaults: defaults)
+        var example = skyrDraft()
+        try example.saveRecipe(named: "Vaniljeskyr", in: store)
+        example.addIngredient(FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("blåbær"))))
+        example.lines[1].quantity = "21"
+        try example.saveRecipe(named: "Skyr med blåbær", in: store)
+        let library = PenFavoriteMealPicker(draftGrams: "", draftKind: .normal, draftSplit: false,
+            selectPortion: { _, _ in XCTFail(); return false }, selectFood: { _, _ in false },
+            favoritesDidChange: { _ in }, yesterdayMeal: nil, useYesterday: { false },
+            recentMeals: { [] }, useRecent: { _ in false }, store: store)
+        try await capture(library, size: CGSize(width: 375, height: 812), name: "Bibliotek")
+        let portion = FoodReviewView(review: example, dishes: try store.meals(), library: true,
+                                     store: store, cancel: {}, retake: nil, select: { _, _ in XCTFail() })
+        try await capture(portion, size: CGSize(width: 375, height: 812), name: "DinPortion")
+        try await capture(portion.dynamicTypeSize(.accessibility2), size: CGSize(width: 375, height: 812), name: "StorPortion")
         var citrus = FoodPlateItem(name: "Vælg madvare", alternativeNames: ["Appelsin, rå", "Mandarin, rå"])
         let crop = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48)).image { context in
             UIColor.darkGray.setFill()

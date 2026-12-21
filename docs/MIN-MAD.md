@@ -4,8 +4,8 @@ Vælg **Madfoto** på Hjem for at åbne kameraet eller **Beregner** for at
 indtaste et måltid. Annullering fra kameragenvejen fører tilbage til Hjem.
 Efter godkendelse af madkladden åbner beregneren med aktuelle data.
 
-I den almindelige bolusberegner kan du trykke på kameraet ved tandhjulet
-eller vælge **Scan mad eller vælg foto** under stjernen ved Kulhydrater.
+I den almindelige bolusberegner kan du vælge **Madfoto** eller åbne
+kameraet øverst i **Min mad**.
 Annullering her bevarer den åbne kladde. Pizzapåmindelsens genberegning har
 ingen madindtastning. Ved et kamerafoto kan brugbar LiDAR-dybde og en kendt
 fødevaretæthed give et portionsskøn for én madvare. Under **Jeg spiser** står
@@ -30,6 +30,40 @@ Vælg kamera eller foto. Kontrollér resultatet og tryk **Brug … g i beregnere
 Dette erstatter madkladden. Det registrerer ingen behandling. Kontrollér madtype,
 tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
 ændre sig, når gram eller madtype ændres. Der er ingen ny dosisregel.
+
+## Find og gem mad
+
+Åbn **Beregner → Min mad**. Søg efter en ret, en ingrediens eller en gemt
+stregkode. En søgning på »blåbær« finder både dine retter med blåbær og
+fødevarer fra Frida. Ryd søgefeltet for at få fanerne tilbage.
+
+- **Ofte** viser fastgjorte favoritter og seneste måltider. Tryk på
+  stjernen for at fastgøre eller fjerne en favorit fra listen. Den bliver
+  liggende under **Retter** eller **Varer**.
+- **Retter** samler retter med flere ingredienser og favoritter gemt
+  med et kulhydrattal alene.
+- **Varer** viser dine gemte enkeltvarer og et udvalg fra Frida.
+  Søg for at se flere varer.
+
+Vælg **Ny ret** for at starte uden et billede. Vælg en gemt vare,
+søg i Frida eller vælg **Indtast selv**. Skriv mængden og tryk på
+**Tilføj ingrediens**. Du kan fx bruge en gemt skyr med dens egen
+deklaration og tilføje blåbær fra Frida. Hver ingrediens har sin egen
+mængde. En vare i en ret tager kun deklarationen med. Kontrollér enheden.
+Tryk på navnet for at udskifte en vare, rette næringsindhold eller fjerne
+en ingrediens. For nogle brødvarer viser menuen også skiver eller styk
+med standardvægt. Vægten kan altid rettes.
+
+**Gem i Min mad** gemmer din ret uden at logge den. Ved én madvare bliver
+den også tilgængelig som ingrediens. Brug **Ny favorit med kulhydrattal**,
+hvis du kun kender det samlede antal gram kulhydrat.
+
+Tryk på en favorit for at åbne **Din portion**. Du kan ændre mængderne
+og vælge **Brug i beregneren**. Ændringerne gælder denne kladde og følger
+med i maddagbogen ved Log. Favorittens standardportion bevares. Vælg
+**Gem som ny ret** for at gemme en variant under eget navn. En stregkode
+kan kun tilhøre én vare. Vil du opdatere selve favoritten, skal du vælge
+blyanten og **Gem ændringer**. Tidligere måltider bevares.
 
 ## Vare og tallerken
 
@@ -76,8 +110,8 @@ tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
   Portionsrettelser i udkastet ændrer summen. Nye varer starter med Normal,
   gemte retter med deres eksisterende madtype. Kontrollér især Langsom, der fortsat
   kan være knyttet til pizzafunktionen. Modellen vælger aldrig madtype eller dosis.
-- Den eksisterende favoritliste husker godkendte portioner efter vellykket Log af
-  mad nu. Gamle favoritter beholder identitet og standardportion. En rettelse af
+- Madfoto husker den senest bekræftede portion efter vellykket Log af
+  mad nu. Favoritterne beholder deres standardportion i Min mad. En rettelse af
   totalen i beregneren bliver et særskilt valg ved genkendelse af samme portion.
   Ved planlagt mad, annullering eller manglende bekræftet lagring læres ingen ny portion.
   En senere ændring i behandlingshistorikken træner ikke madgenkendelsen.
@@ -134,8 +168,13 @@ faktisk registreret portion. Et billede kræver, at der blev gemt en
 miniature ved det pågældende måltid. Genvejen kontrolleres igen ved tryk.
 Hvis der mangler egnede registreringer, er listen kortere eller skjult.
 
-**Min mad** viser også genvejen. Op til tre favoritter spist i de seneste
-syv dage står først i favoritlisten. Her bruges favoritternes standardportioner.
+**Min mad** viser også genvejen. Under **Ofte** står de fastgjorte
+favoritter først. Hvis der er færre end fem, kan nyligt brugte og gemte
+favoritter udfylde resten. Her vises standardportionerne.
+**Senest spist** viser op til tre forskellige navngivne måltider fra
+de seneste syv dage med de registrerede mængder. Ved søgning indgår op
+til seks. Ved tryk kontrollerer appen, at den viste registrering stadig
+findes og er uændret, før den kopieres til beregneren.
 Det er måltidets gemte favorit-ID, der knytter det til tidligere forløb.
 Ens gram alene er aldrig tilstrækkeligt. Ved et nyt Log følger navnet med
 som en lokal kopi. Ved gamle registreringer uden kopi vises eventuelt den
