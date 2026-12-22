@@ -615,6 +615,99 @@ struct PenDoseCalculatorScreen: View {
 
     private var calculator: some View {
         NavigationStack {
+            calculatorForm
+                .navigationTitle(viewModel.reminderMealUUID == nil && !startsCartridgeChange ? "Mad og insulin" : "Bolusberegner")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button("Luk", action: onCancel).disabled(viewModel.isSaving)
+                    }
+                    ToolbarItemGroup(placement: .navigationBarTrailing) {
+                        NavigationLink {
+                            PenDoseSettingsView()
+                        } label: {
+                            Image(systemName: "gearshape")
+                        }
+                        .accessibilityLabel("Doseringsprofil")
+                        .disabled(viewModel.isSaving)
+                    }
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Færdig") { focusedField = nil }
+                    }
+                }
+                .sheet(item: $ingredientDraft) { draft in
+                    FoodReviewView(review: draft.review, dishes: (try? PenFavoriteMealStore(defaults: .standard).meals()) ?? [],
+                                   calculatorInput: viewModel.carbohydratesText,
+                                   startsAddingIngredient: draft.adding,
+                                   cancel: { ingredientDraft = nil }, retake: nil) { meal, original in
+                        if viewModel.updateIngredients(meal, original: original) { ingredientDraft = nil }
+                    }
+                }
+                .sheet(isPresented: $showsFavoriteMeals) {
+                    PenFavoriteMealPicker(draftGrams: viewModel.carbohydratesText, draftKind: viewModel.mealKind,
+                                          draftSplit: viewModel.splitRequested, selectPortion: viewModel.useLibraryPortion,
+                                          selectFood: viewModel.useScannedFood,
+                                          favoritesDidChange: viewModel.favoritesDidChange,
+                                          yesterdayMeal: viewModel.yesterdayMeal,
+                                          useYesterday: { [shown = viewModel.yesterdayMeal] in
+                                              shown == viewModel.yesterdayMeal && viewModel.useYesterdayMeal()
+                                          }, recentMeals: { viewModel.recentLibraryMeals() },
+                                          useRecent: { viewModel.useRecentLibraryMeal($0) })
+                }
+                .sheet(item: $information) { snapshot in
+                    PenDoseInformationView(snapshot: snapshot)
+                }
+                .sheet(item: $carbohydrateEditor) { request in
+                    TreatmentEditorContainerView(coreDataManager: coreDataManager,
+                        editorState: .quickCarbs(request.grams), carbohydrateAdviceEvidence: request.evidence,
+                        onSave: {
+                            carbohydrateEditor = nil
+                            viewModel.scheduleCalculation(debounce: false)
+                        }, onCancel: { carbohydrateEditor = nil })
+                }
+                .sheet(item: $cartridgeAllocation) { request in
+                    PenCartridgeSplitEditor(request: request) { oldUnits, startsNew in
+                        viewModel.saveCartridgeAllocation(request, oldUnits: oldUnits,
+                                                          startsNewCartridge: startsNew)
+                    }
+                }
+                .alert(logConfirmationTitle, isPresented: Binding(
+                    get: { showsLogConfirmation && viewModel.confirmationDraft != nil },
+                    set: { showsLogConfirmation = $0 }
+                )) {
+                    Button("Annuller", role: .cancel) { viewModel.cancelLogConfirmation() }
+                    Button("Log alligevel") { saveConfirmedDraft() }
+                } message: {
+                    if let draft = viewModel.confirmationDraft {
+                        Text("Registrér kun insulin, du faktisk har taget. \(draft.plannedDate.map { "Du planlægger samtidig \(PenDoseDisplayFormatter.carbs(draft.carbohydrateGrams)) g kulhydrat til \($0.formatted(date: .omitted, time: .shortened))." } ?? "")")
+                    }
+                }
+                .onAppear { viewModel.start() }
+                .onDisappear { viewModel.stop() }
+                .onChange(of: refreshRequestRevision) { _ in
+                    // Reuse the open screen and its draft, but invalidate the old suggestion and
+                    // request current inputs even if an action arrived while the app was active.
+                    viewModel.scheduleCalculation(debounce: false)
+                }
+                .task {
+                    // Ordinary opening stays unfocused. Both explicit intents start in insulin;
+                    // a cartridge request never opens or confirms an allocation automatically.
+                    guard viewModel.reminderMealUUID != nil || startsCartridgeChange,
+                          !didSetInitialFocus else { return }
+                    didSetInitialFocus = true
+                    await Task.yield()
+                    focusedField = .insulin
+                }
+                .modifier(CalculatorUpdates(viewModel: viewModel, coreDataManager: coreDataManager))
+        }
+    }
+
+    // Keep the form's generic type out of the navigation, sheet and subscription
+    // chains. In optimized builds their combined stack frame overflowed on launch.
+    @inline(never)
+    private var calculatorForm: AnyView {
+        AnyView(
             ScrollView {
                 VStack(spacing: 12) {
                     let forecast = viewModel.scenarioForecast
@@ -635,7 +728,7 @@ struct PenDoseCalculatorScreen: View {
                         }
                     }
                     if let uuid = viewModel.reminderMealUUID {
-                        insulinCard
+                        inputCard(.insulin)
                         MealCourseHistoryView(source: .reminder(uuid), coreDataManager: coreDataManager,
                                               usesMgdl: viewModel.glucoseUnitIsMgdl)
                             .id(uuid)
@@ -663,138 +756,7 @@ struct PenDoseCalculatorScreen: View {
                 // room for the inputs instead of covering the screen with a fixed footer.
                 if !dynamicTypeSize.isAccessibilitySize { logBar }
             }
-            .navigationTitle(viewModel.reminderMealUUID == nil && !startsCartridgeChange ? "Mad og insulin" : "Bolusberegner")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Luk", action: onCancel).disabled(viewModel.isSaving)
-                }
-                ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    NavigationLink {
-                        PenDoseSettingsView()
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .accessibilityLabel("Doseringsprofil")
-                    .disabled(viewModel.isSaving)
-                }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Færdig") { focusedField = nil }
-                }
-            }
-            .sheet(item: $ingredientDraft) { draft in
-                FoodReviewView(review: draft.review, dishes: (try? PenFavoriteMealStore(defaults: .standard).meals()) ?? [],
-                               calculatorInput: viewModel.carbohydratesText,
-                               startsAddingIngredient: draft.adding,
-                               cancel: { ingredientDraft = nil }, retake: nil) { meal, original in
-                    if viewModel.updateIngredients(meal, original: original) { ingredientDraft = nil }
-                }
-            }
-            .sheet(isPresented: $showsFavoriteMeals) {
-                PenFavoriteMealPicker(draftGrams: viewModel.carbohydratesText, draftKind: viewModel.mealKind,
-                                      draftSplit: viewModel.splitRequested, selectPortion: viewModel.useLibraryPortion,
-                                      selectFood: viewModel.useScannedFood,
-                                      favoritesDidChange: viewModel.favoritesDidChange,
-                                      yesterdayMeal: viewModel.yesterdayMeal,
-                                      useYesterday: { [shown = viewModel.yesterdayMeal] in
-                                          shown == viewModel.yesterdayMeal && viewModel.useYesterdayMeal()
-                                      }, recentMeals: { viewModel.recentLibraryMeals() },
-                                      useRecent: { viewModel.useRecentLibraryMeal($0) })
-            }
-            .sheet(item: $information) { snapshot in
-                PenDoseInformationView(snapshot: snapshot)
-            }
-            .sheet(item: $carbohydrateEditor) { request in
-                TreatmentEditorContainerView(coreDataManager: coreDataManager,
-                    editorState: .quickCarbs(request.grams), carbohydrateAdviceEvidence: request.evidence,
-                    onSave: {
-                        carbohydrateEditor = nil
-                        viewModel.scheduleCalculation(debounce: false)
-                    }, onCancel: { carbohydrateEditor = nil })
-            }
-            .sheet(item: $cartridgeAllocation) { request in
-                PenCartridgeSplitEditor(request: request) { oldUnits, startsNew in
-                    viewModel.saveCartridgeAllocation(request, oldUnits: oldUnits,
-                                                      startsNewCartridge: startsNew)
-                }
-            }
-            .alert(logConfirmationTitle, isPresented: Binding(
-                get: { showsLogConfirmation && viewModel.confirmationDraft != nil },
-                set: { showsLogConfirmation = $0 }
-            )) {
-                Button("Annuller", role: .cancel) { viewModel.cancelLogConfirmation() }
-                Button("Log alligevel") { saveConfirmedDraft() }
-            } message: {
-                if let draft = viewModel.confirmationDraft {
-                    Text("Registrér kun insulin, du faktisk har taget. \(draft.plannedDate.map { "Du planlægger samtidig \(PenDoseDisplayFormatter.carbs(draft.carbohydrateGrams)) g kulhydrat til \($0.formatted(date: .omitted, time: .shortened))." } ?? "")")
-                }
-            }
-            .onAppear { viewModel.start() }
-            .onDisappear { viewModel.stop() }
-            .onChange(of: refreshRequestRevision) { _ in
-                // Reuse the open screen and its draft, but invalidate the old suggestion and
-                // request current inputs even if an action arrived while the app was active.
-                viewModel.scheduleCalculation(debounce: false)
-            }
-            .task {
-                // Ordinary opening stays unfocused. Both explicit intents start in insulin;
-                // a cartridge request never opens or confirms an allocation automatically.
-                guard viewModel.reminderMealUUID != nil || startsCartridgeChange,
-                      !didSetInitialFocus else { return }
-                didSetInitialFocus = true
-                await Task.yield()
-                focusedField = .insulin
-            }
-            .onReceive(NotificationCenter.default.publisher(for: TherapyMetricsManager.changed)) { _ in
-                viewModel.refreshYesterdayMeal()
-                viewModel.scheduleCalculation()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .penDoseSettingsChanged)) { _ in
-                viewModel.scheduleCalculation()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-                viewModel.refreshYesterdayMeal(force: true)
-                viewModel.scheduleCalculation()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in
-                viewModel.refreshYesterdayMeal()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification).receive(on: RunLoop.main)) { _ in
-                viewModel.refreshYesterdayMeal(force: true)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange).receive(on: RunLoop.main)) { _ in
-                viewModel.refreshYesterdayMeal(force: true)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSManagedObjectContext.didSaveObjectIDsNotification,
-                object: coreDataManager.privateManagedObjectContext).filter { notification in
-                    [NSInsertedObjectIDsKey, NSUpdatedObjectIDsKey, NSDeletedObjectIDsKey].contains { key in
-                        (notification.userInfo?[key] as? Set<NSManagedObjectID>)?.contains {
-                            $0.entity.name == "BgReading" || $0.entity.name == "Sensor"
-                        } == true
-                    }
-                }.receive(on: RunLoop.main)) { _ in
-                viewModel.scenarioReadingsDidChange()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: GlucoseForecastMLManager.modelDidChange)) { _ in
-                viewModel.objectWillChange.send()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: Notification.Name(
-                ConstantsNotifications.NotificationIdentifierForBgPostProcessing.bgPostProcessingDidUpdate))) { _ in
-                viewModel.scenarioReadingsDidChange()
-                viewModel.scheduleCalculation()
-            }
-            .task {
-                // Keep the visible age and fixed meal deadline current while this sheet is open.
-                // A view-owned task survives ordinary SwiftUI redraws and is cancelled on close.
-                viewModel.refreshClock()
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(PenDoseCalculatorViewModel.clockInterval))
-                    guard !Task.isCancelled else { break }
-                    viewModel.refreshClock()
-                }
-            }
-        }
+        )
     }
 
     @ViewBuilder private var storageStatus: some View {
@@ -942,16 +904,23 @@ struct PenDoseCalculatorScreen: View {
         }
     }
 
+    private enum InputCard: Hashable { case meal, insulin }
+
+    // Each card has one stable identity. Build its large view tree in a separate
+    // frame instead of embedding both possible orderings in the form's tuple.
+    @inline(never)
+    private func inputCard(_ card: InputCard) -> AnyView {
+        switch card {
+        case .meal: return AnyView(mealCard)
+        case .insulin: return AnyView(insulinCard)
+        }
+    }
+
     // Keep both fields in a fixed order even when the keyboard closes.
     // Reuse is optional and must never push the insulin field below a list of meals.
     @ViewBuilder private var calculatorInputs: some View {
-        if insulinFirst {
-            insulinCard
-            mealCard
-        } else {
-            mealCard
-            insulinCard
-        }
+        let order: [InputCard] = insulinFirst ? [.insulin, .meal] : [.meal, .insulin]
+        ForEach(order, id: \.self) { inputCard($0) }
         if viewModel.selectedFavorite == nil, viewModel.repeatedMeal == nil,
            viewModel.carbohydratesText.isEmpty, viewModel.manualMealName.isEmpty,
            !viewModel.isPlannedMeal, focusedField == nil, !startsCartridgeChange,
@@ -1642,6 +1611,63 @@ struct PenDoseCalculatorScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+private struct CalculatorUpdates: ViewModifier {
+    let viewModel: PenDoseCalculatorViewModel
+    let coreDataManager: CoreDataManager
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: TherapyMetricsManager.changed)) { _ in
+                viewModel.refreshYesterdayMeal()
+                viewModel.scheduleCalculation()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .penDoseSettingsChanged)) { _ in
+                viewModel.scheduleCalculation()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                viewModel.refreshYesterdayMeal(force: true)
+                viewModel.scheduleCalculation()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in
+                viewModel.refreshYesterdayMeal()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification).receive(on: RunLoop.main)) { _ in
+                viewModel.refreshYesterdayMeal(force: true)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange).receive(on: RunLoop.main)) { _ in
+                viewModel.refreshYesterdayMeal(force: true)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSManagedObjectContext.didSaveObjectIDsNotification,
+                object: coreDataManager.privateManagedObjectContext).filter { notification in
+                    [NSInsertedObjectIDsKey, NSUpdatedObjectIDsKey, NSDeletedObjectIDsKey].contains { key in
+                        (notification.userInfo?[key] as? Set<NSManagedObjectID>)?.contains {
+                            $0.entity.name == "BgReading" || $0.entity.name == "Sensor"
+                        } == true
+                    }
+                }.receive(on: RunLoop.main)) { _ in
+                viewModel.scenarioReadingsDidChange()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: GlucoseForecastMLManager.modelDidChange)) { _ in
+                viewModel.objectWillChange.send()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name(
+                ConstantsNotifications.NotificationIdentifierForBgPostProcessing.bgPostProcessingDidUpdate))) { _ in
+                viewModel.scenarioReadingsDidChange()
+                viewModel.scheduleCalculation()
+            }
+            .task {
+                // Keep the visible age and fixed meal deadline current while this sheet is open.
+                // A view-owned task survives ordinary SwiftUI redraws and is cancelled on close.
+                viewModel.refreshClock()
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(PenDoseCalculatorViewModel.clockInterval))
+                    guard !Task.isCancelled else { break }
+                    viewModel.refreshClock()
+                }
+            }
     }
 }
 

@@ -1,3 +1,31 @@
+## Rettelse efter 4405 – Min mad og Beregner
+
+Tre nedbrud fra den installerede 4405 ramte samme sted i
+`PenDoseCalculatorScreen.calculator`. Hovedtrådens kaldestak løb tør for
+plads, mens SwiftUI oprettede beregneren. Begge genveje bruger den skærm.
+Den optimerede simulatorudgave af 4405 kunne åbne biblioteket med normal
+stakplads. Med 1 MiB kunne fejlen genskabes på både biblioteket og beregneren.
+
+Formularen og de to indtastningskort opbygges nu i mindre dele. En separat
+SwiftUI-modifikator håndterer de samme opdateringer som før. Ingen ændring
+af beregningsregler eller lagrede måltider. Se [lokal test med begrænset
+kaldestak](MAC-BUILD.md#test-af-beregner-og-min-mad-med-begrænset-kaldestak).
+
+Den optimerede simulatortest med 1 MiB bestod 796 af 796 test uden genstart
+efter rettelsen. Alle 16 forløb, der afbrød testappen før rettelsen, bestod.
+De to nye test åbner henholdsvis indtastningsfelterne og søgefeltet oven på
+beregneren og kontrollerer, at der ikke gemmes behandlinger.
+
+Nedbruddene i kontrolkørslen efterlod en syntetisk datakilde i simulatoren.
+Ved første fulde kørsel fejlede 17 test. Testindstillingerne blev fjernet
+med kontrol af kildens test-id og de øvrige simulatorindstillinger.
+Ved genkørsel den 22. december 2026 bestod alle 2.331 XCTest uden
+oversprungne test, herunder de 17 som først fejlede. Python-kontrollerne
+og simulatorbygningerne til iPhone og Watch bestod også. Appkoden var den
+samme i de to fulde testkørsler.
+
+Begge genveje skal stadig afprøves på en fysisk iPhone med en ny version.
+
 <!-- testflight-7.1.1-4405:start -->
 ### TestFlight 7.1.1 (4405)
 

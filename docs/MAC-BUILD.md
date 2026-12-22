@@ -56,6 +56,26 @@ installation; det kræver ikke i sig selv geninstallation af Xcode.
 Dette forløb blev verificeret med iPhone 18 Pro-simulatoren den 19. oktober 2026.
 `xcrun simctl` bruges fortsat af de eksisterende automatiske tests og builds.
 
+## Test af Beregner og Min mad med begrænset kaldestak
+
+Ved ændringer i beregnerens opbygning kan du fra projektets rod køre
+
+```sh
+XCODE_XCCONFIG_FILE="$PWD/scripts/calculator-stack-test.xcconfig" ./scripts/local-build.sh test-ci
+```
+
+Kørslen bruger en optimeret app med 1 MiB hovedtrådsstak i iPhone-simulatoren.
+Med simulatorens normale 8 MiB kunne samme test åbne begge skærme i 4405,
+selv om appen på telefonen løb tør for stakplads. Kontrollér både at de to
+genvejstest i `RootHomeInteractionTests` består, og at testappen gennemfører
+uden genstart. Indstillingerne gælder kun denne lokale kørsel. Den almindelige
+test af den præcise udgivelseskode køres fortsat separat.
+
+Hvis du bevidst vil genskabe et nedbrud i en ældre version, så vælg en
+separat testsimulator med `XDRIP_SIMULATOR_ID`. Ved nedbrud kan testen ikke
+gendanne sine midlertidige indstillinger for datakilder, og efterfølgende
+test på den samme simulator kan derfor mangle syntetiske registreringer.
+
 ## Permanent automatisk TestFlight-proces
 
 Læs [AGENTS.md](../AGENTS.md) og [PROJECT-STATUS.md](PROJECT-STATUS.md).

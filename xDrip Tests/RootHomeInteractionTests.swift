@@ -3062,6 +3062,26 @@ private struct HostedHomeCalculatorContent: View {
     }
 }
 
+/// Keep the outer sheet in the hierarchy. Mounting the picker alone skips the
+/// calculator navigation stack that Home constructs when opening Min mad.
+@MainActor
+private struct HomeCalculatorSheetHost: View {
+    let core: CoreDataManager
+    let startsInLibrary: Bool
+    let open: PassthroughSubject<Void, Never>
+    @State private var presented = false
+
+    var body: some View {
+        Color.clear
+            .onReceive(open) { _ in presented = true }
+            .sheet(isPresented: $presented) {
+                PenDoseCalculatorScreen(coreDataManager: core, startsInLibrary: startsInLibrary,
+                    onSave: { XCTFail("Opening the calculator must not log a treatment") },
+                    onCancel: { presented = false })
+            }
+    }
+}
+
 /// Controls only clock/execution order. Queries, range selection, merging, invalidation and
 /// main-queue completion all use RootHomeHistoricalDataCache and the real in-memory Core Data store.
 @MainActor
@@ -3553,6 +3573,67 @@ extension RootHomeInteractionTests {
                 add(attachment)
             }
         }
+    }
+
+    @MainActor
+    func testHomeLibraryShortcutPresentsSearchOverNarrowCalculatorWithoutLogging() async throws {
+        try await checkHomeCalculatorSheet(startsInLibrary: true)
+    }
+
+    @MainActor
+    func testHomeCalculatorShortcutPresentsInputsWithoutLogging() async throws {
+        try await checkHomeCalculatorSheet(startsInLibrary: false)
+    }
+
+    @MainActor
+    private func checkHomeCalculatorSheet(startsInLibrary: Bool) async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SIMULATOR_UDID"] != nil,
+                          "Only use temporary calculator settings in a simulator")
+        let harness = try HostedHomeCalculatorHarness(attachRootImmediately: false)
+        defer { harness.finish() }
+        let defaults = UserDefaults.standard
+        let keys = [PenDoseProfile.storageKey, "penDose.favoriteMeals.v1"]
+        let saved = keys.map { ($0, defaults.object(forKey: $0)) }
+        defer { for (key, value) in saved { defaults.set(value, forKey: key) } }
+        for key in keys { defaults.removeObject(forKey: key) }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let open = PassthroughSubject<Void, Never>()
+        let sheet = HomeCalculatorSheetHost(core: harness.core, startsInLibrary: startsInLibrary, open: open)
+        let host = UIHostingController(rootView: sheet.environment(\.locale, Locale(identifier: "da_DK")))
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 680)
+        defer {
+            host.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        await harness.renderPendingChanges()
+        open.send(())
+
+        // Wait for the outer sheet and, for Min mad, the nested picker.
+        let expected = startsInLibrary ? ["Søg efter mad eller retter"] : ["0", "0,0"]
+        var visibleInputs = Set<String>()
+        for _ in 0 ..< 100 {
+            let calculator = host.presentedViewController
+            let target = startsInLibrary ? calculator?.presentedViewController : calculator
+            if let target, !target.isBeingPresented, let content = target.viewIfLoaded, content.window != nil {
+                content.layoutIfNeeded()
+                visibleInputs = Set(calculatorTextFields(in: content)
+                    .filter { $0.window != nil && $0.isEnabled }.compactMap(\.placeholder))
+                if visibleInputs.isSuperset(of: expected) { break }
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(visibleInputs.isSuperset(of: expected), "Expected \(expected), saw \(visibleInputs)")
+        if !startsInLibrary { XCTAssertNil(host.presentedViewController?.presentedViewController) }
+        XCTAssertTrue(try harness.core.mainManagedObjectContext.fetch(TreatmentEntry.fetchRequest()).isEmpty)
+        XCTAssertFalse(harness.core.mainManagedObjectContext.hasChanges)
     }
 
     @MainActor

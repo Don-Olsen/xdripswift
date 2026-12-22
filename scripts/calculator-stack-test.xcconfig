@@ -1,0 +1,11 @@
+// Opt-in through XCODE_XCCONFIG_FILE for local-build.sh test-ci only.
+// Match the optimized app and 1 MiB main stack that reproduced the 4405 crash.
+// Leave the XCTest bundle unoptimized and never change the device executable.
+STACK_TEST_OPT_xdrip = -O
+STACK_TEST_MODE_xdrip = wholemodule
+STACK_TEST_LINK_xdrip = -Wl,-stack_size,0x100000
+SWIFT_OPTIMIZATION_LEVEL[config=Debug][sdk=iphonesimulator*] = $(STACK_TEST_OPT_$(TARGET_NAME):default=-Onone)
+SWIFT_COMPILATION_MODE[config=Debug][sdk=iphonesimulator*] = $(STACK_TEST_MODE_$(TARGET_NAME):default=singlefile)
+SWIFT_ENABLE_OPAQUE_TYPE_ERASURE[config=Debug][sdk=iphonesimulator*] = NO
+ENABLE_DEBUG_DYLIB[config=Debug][sdk=iphonesimulator*] = NO
+OTHER_LDFLAGS[config=Debug][sdk=iphonesimulator*] = $(inherited) $(STACK_TEST_LINK_$(TARGET_NAME))
