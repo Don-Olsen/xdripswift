@@ -8,6 +8,16 @@
 - Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
 <!-- testflight-7.1.1-4404:end -->
 
+## Privat madgenkendelse efter 4404
+
+4404 er bekræftet installeret på iPhone. Den private server er sat i drift.
+En Swift-klient på Mac fik afvist et kald uden kode og godkendt en testbesked
+over HTTPS. Ét kunstigt billede af et æble gav et OpenAI-svar efter 3,1 sekunder.
+Svaret brugte stavemåden `aeble`. Serveren retter nu kendte omskrivninger af
+danske bogstaver, før appen søger lokalt. Samme svar blev afprøvet offline.
+Alle 14 servertest bestod. Ændringen gælder kun serveren. Tagget for 4404
+er uændret. Tilvalg på iPhone og et rigtigt madfoto fra appen mangler endnu.
+
 De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
 
 ## Madfoto efter 7.1.1 (4403)

@@ -37,6 +37,18 @@ async function send(body, status = 200, config = {}, options = {}, path = "/v1/a
   return value;
 }
 
+test("Danish spelling matches local food names and preserves preparation and uncertainty", async () => {
+  const food = (name, partial = false, uncertain = false) => ({ name, partial, uncertain });
+  response = completed({ foods: [food("aeble")], isolated: true });
+  assert.deepEqual(await send({ image }), { foods: [food("æble")], isolated: true });
+  response = completed({ foods: [food("Aeblebaade", true), food("Syrnet maelk", false, true),
+    food("Blaabaer"), food("Aeblekage"), food("rugbroed")], isolated: false });
+  assert.deepEqual((await send({ image })).foods, [food("æblebåde", true), food("syrnet mælk", false, true),
+    food("blåbær"), food("Aeblekage"), food("rugbrød")]);
+  response = completed({ foods: [food("aeble"), food("Æble")], isolated: false });
+  await send({ image }, 502);
+});
+
 test("only fixed endpoint and validated JPEG are forwarded, no user headers", async () => {
   response = completed(plate);
   assert.deepEqual(await send({ image }, 200, {}, { headers: { ...headers, "x-extra": "discard" } }), plate);
