@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4404:start -->
+### TestFlight 7.1.1 (4404)
+
+- Kildecommit og tag: `85eddfd2127361c871c2f722ff8fd3ffe782d18d` / `testflight-7.1.1-4404`.
+- Tests: 2321/2321 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-22T16:20:21.610504+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/54fd3517-18b3-4f6c-a32d-c21cd013c36f).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4404:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Madfoto efter 7.1.1 (4403)
 
 Automatisk madgenkendelse er et særskilt valg under Madfoto → Genkendelse.
