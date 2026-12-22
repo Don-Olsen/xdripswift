@@ -145,7 +145,7 @@ struct FoodReference: Hashable, Sendable {
         }
         if ["ris", "hvide ris"].contains(first) { return ["Kogte ris"].compactMap(lookup) }
         if ["pasta", "spaghetti"].contains(first) { return ["Kogt pasta"].compactMap(lookup) }
-        if ["yoghurt", "yogurt", "skyr"].contains(first) {
+        if ["yoghurt", "yogurt", "skyr", "syrnet mælk"].contains(first) {
             let common = ["Skyr, 0.2 % fedt", "Yoghurt naturel, sødmælk"].compactMap(lookup)
             return common + FoodReferenceCatalog.choices("yoghurt").filter { !common.contains($0) }
         }

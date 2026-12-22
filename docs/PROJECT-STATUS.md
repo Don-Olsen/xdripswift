@@ -1,3 +1,15 @@
+## Madfoto efter 7.1.1 (4403)
+
+Automatisk madgenkendelse er et særskilt valg under Madfoto → Genkendelse.
+Det gælder nye madfotos ved den valgte private forbindelse. Gamle opsætninger
+er fortsat manuelle. Kameraet viser tilstanden og kladden viser kilden.
+Ved manglende svar bruges den lokale genkendelse. Portionsskøn, kulhydrater,
+prognose og logning forbliver lokale. Se [opsætning](OPENAI-OG-PROGNOSE.md).
+
+13 lokale test af serverkoden bestod med simulerede svar. TestFlight
+udruller alene klienten. Fysisk efterprøvning af kamera, fotovælger,
+LiDAR og blandede måltider med og uden forbindelse udestår.
+
 <!-- testflight-7.1.1-4403:start -->
 ### TestFlight 7.1.1 (4403)
 

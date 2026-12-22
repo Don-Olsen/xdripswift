@@ -1,6 +1,28 @@
 import SwiftUI
 import ImageIO
 
+/// One decision per capture, before the editable draft is shown.
+struct AutomaticMealPhoto {
+    enum Source: Equatable { case localOnly, interrupted, openAI, fallback }
+    private var attempted: UUID?
+
+    mutating func begin(id: UUID, server: MealAssistantRelay?, label: FoodLabelRead?,
+                        pendingCode: String?, appleCloud: Bool) -> Bool {
+        guard attempted != id, server?.recognizesAutomatically == true, !appleCloud,
+              pendingCode == nil, let label, label.barcode == nil, label.evidence == nil,
+              label.basis == nil, !label.ambiguous, label.packageAmount == nil,
+              !label.preventAutomaticSharing else { return false }
+        attempted = id
+        return true
+    }
+
+    // A valid empty answer means no food. Only a failed request falls back to local guesses.
+    static func result(local: [FoodPlateItem], remote: Data?) -> (items: [FoodPlateItem], source: Source) {
+        guard let remote, let items = try? MealAssistantRelay.items(remote) else { return (local, .fallback) }
+        return (FoodPlateRecognition.combiningAutomaticItems(items, local: local), .openAI)
+    }
+}
+
 /// Only a reviewed draft leaves this view. The original photo is never retained.
 struct FoodScanView: View {
     // “Min mad” already has the library. Direct camera entry needs it only after capture.
@@ -17,6 +39,10 @@ struct FoodScanView: View {
     @State private var pendingCode: String?
     @State private var readingPlate = false
     @State private var useCloudForPhoto = false
+    @State private var photoServer: MealAssistantRelay?
+    @State private var automatic = AutomaticMealPhoto()
+    @State private var photoSource: AutomaticMealPhoto.Source?
+    @State private var waitingForServer = false
 
     private var dishes: [PenFavoriteMeal] { meals?.filter { $0.food?.barcode == nil } ?? [] }
 
@@ -30,6 +56,9 @@ struct FoodScanView: View {
             } else if let review {
                 FoodReviewView(review: review, dishes: meals ?? [], preview: preview, assistant: { binding in
                     if let preview, !binding.wrappedValue.isPackage {
+                        if let photoSource {
+                            return AnyView(sourceLabel(photoSource))
+                        }
                         return AnyView(MealPhotoAssistant(draft: binding, preview: preview, depth: depth, meals: meals ?? []))
                     }
                     return AnyView(EmptyView())
@@ -38,6 +67,8 @@ struct FoodScanView: View {
                     // Pick up any dish saved in the previous review.
                     meals = nil
                     useCloudForPhoto = false
+                    photoSource = nil
+                    waitingForServer = false
                     preview = nil
                     photo = nil
                     depth = nil
@@ -57,17 +88,25 @@ struct FoodScanView: View {
             } else if let photo, let meals {
                 let id = request
                 VStack(spacing: 24) {
-                    ProgressView(readingPlate ? (useCloudForPhoto ? "Genkender mad…" : "Genkender mad på iPhone…") : "Læser stregkode og etiket…")
+                    ProgressView(waitingForServer ? "Genkender mad med OpenAI…" : readingPlate ?
+                                 (useCloudForPhoto ? "Genkender mad…" : "Genkender mad på iPhone…") : "Læser stregkode og etiket…")
                     Button("Indtast selv") {
                         request = UUID()
+                        if photoSource == .openAI || photoSource == .fallback { photoSource = .interrupted }
+                        waitingForServer = false
                         readingPlate = false
                         if pendingCode != nil { self.photo = nil; depth = nil }
                         review = FoodReview(label: .init(barcode: pendingCode), meals: meals)
                     }
-                    Button("Annuller", action: cancel)
+                    Button("Annuller") {
+                        request = UUID()
+                        self.photo = nil
+                        cancel()
+                    }
                 }
                 .task(id: id) {
-                    var label = (try? await FoodLabelReader.read(photo)) ?? FoodLabelRead()
+                    let scan = try? await FoodLabelReader.read(photo)
+                    var label = scan ?? FoodLabelRead()
                     guard !Task.isCancelled, id == request else { return }
                     let attachCode = pendingCode != nil && label.barcode == nil && label.basis != nil && !label.ambiguous
                     if attachCode { label.barcode = pendingCode }
@@ -75,8 +114,32 @@ struct FoodScanView: View {
                     if label.barcode == nil && label.evidence == nil && !label.ambiguous &&
                         label.basis == nil && pendingCode == nil {
                         readingPlate = true
-                        items = (try? await FoodPlateRecognition.recognize(photo, names: dishes.map(\.name),
-                                                                          useCloud: useCloudForPhoto)) ?? []
+                        let names = dishes.map(\.name)
+                        let appleCloud = useCloudForPhoto
+                        async let local = try? FoodPlateRecognition.recognize(photo, names: names, useCloud: appleCloud)
+                        if !appleCloud, let server = photoServer, server.recognizesAutomatically {
+                            if photoSource == nil { photoSource = .localOnly }
+                            if automatic.begin(id: id, server: server, label: scan, pendingCode: pendingCode, appleCloud: appleCloud),
+                               let pixels = await Self.reviewPreview(photo),
+                               await FoodPlateRecognition.isShareablePlate(pixels),
+                               !Task.isCancelled, id == request,
+                               let jpeg = MealPhotoAssistant.jpeg(UIImage(cgImage: pixels)) {
+                                // Cancellation can stop a reply, but cannot undo an upload.
+                                photoSource = .interrupted
+                                waitingForServer = true
+                                let response = try? await server.send(.photo(jpeg), automaticPhoto: true)
+                                guard !Task.isCancelled, request == id else { return }
+                                waitingForServer = false
+                                let result = AutomaticMealPhoto.result(local: await local ?? [], remote: response)
+                                guard !Task.isCancelled, request == id else { return }
+                                photoSource = result.source
+                                items = result.items
+                            } else {
+                                items = await local ?? []
+                            }
+                        } else {
+                            items = await local ?? []
+                        }
                     }
                     guard !Task.isCancelled, id == request else { return }
                     var draft = FoodReview(label: label, meals: meals, items: items,
@@ -104,8 +167,25 @@ struct FoodScanView: View {
                     }
                     depth = measurement
                     photo = data
-                }, onCancel: cancel, useCloudForPhoto: $useCloudForPhoto)
+                }, onCancel: cancel, useCloudForPhoto: $useCloudForPhoto, photoServer: $photoServer)
             }
+        }
+    }
+
+    @ViewBuilder private func sourceLabel(_ source: AutomaticMealPhoto.Source) -> some View {
+        switch source {
+        case .openAI:
+            Label("Madforslag fra OpenAI · Tjek mængderne", systemImage: "sparkles")
+                .font(.subheadline).foregroundStyle(.secondary)
+        case .localOnly:
+            Label("Kun på iPhone · Fotoet blev ikke delt", systemImage: "iphone")
+                .font(.subheadline).foregroundStyle(.secondary)
+        case .interrupted:
+            Label("Genkendelsen blev afbrudt. Fotoet kan være sendt til OpenAI.", systemImage: "info.circle")
+                .font(.subheadline).foregroundStyle(.secondary)
+        case .fallback:
+            Label("OpenAI var utilgængelig. Tjek iPhones forslag.", systemImage: "wifi.exclamationmark")
+                .font(.subheadline).foregroundStyle(.secondary)
         }
     }
 

@@ -57,16 +57,83 @@ final class FoodPlateRecognitionTests: XCTestCase {
         }
     }
 
-    func testBlankFramesAreRejectedBeforeLookingAtTheFoodVocabulary() throws {
+    func testAutomaticSharingRequiresSuccessfulChecksAndNoFacesOrDocuments() {
+        let plate: [String: Float] = ["plate": 0.9]
+        XCTAssertTrue(FoodPlateRecognition.allowsAutomaticSharing(labels: plate, faceCount: 0))
+        XCTAssertFalse(FoodPlateRecognition.allowsAutomaticSharing(labels: plate, faceCount: nil))
+        XCTAssertFalse(FoodPlateRecognition.allowsAutomaticSharing(labels: plate, faceCount: 1))
+        XCTAssertFalse(FoodPlateRecognition.allowsAutomaticSharing(labels: [:], faceCount: 0))
+        for label in ["document", "screenshot"] {
+            XCTAssertFalse(FoodPlateRecognition.allowsAutomaticSharing(labels: [label: 1, "food": 1], faceCount: 0))
+        }
+    }
+
+    func testBlankFramesAreRejectedBeforeLookingAtTheFoodVocabulary() async throws {
         let image = try XCTUnwrap(CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8,
                                             bytesPerRow: 64, space: CGColorSpaceCreateDeviceGray(),
                                             bitmapInfo: CGImageAlphaInfo.none.rawValue))
         image.setFillColor(gray: 0.5, alpha: 1)
         image.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
-        XCTAssertFalse(FoodPlateRecognition.hasVisibleDetail(try XCTUnwrap(image.makeImage())))
+        let blank = try XCTUnwrap(image.makeImage())
+        XCTAssertFalse(FoodPlateRecognition.hasVisibleDetail(blank))
+        let shareable = await FoodPlateRecognition.isShareablePlate(blank)
+        XCTAssertFalse(shareable)
         image.setFillColor(gray: 0.9, alpha: 1)
         image.fill(CGRect(x: 16, y: 16, width: 32, height: 32))
         XCTAssertTrue(FoodPlateRecognition.hasVisibleDetail(try XCTUnwrap(image.makeImage())))
+    }
+
+    func testAutomaticLabelsPreserveLocalWholeAppleEvidenceOnlyWhenBothSeeIsolation() throws {
+        let local = FoodPlateItem(name: "Æble, råt", count: 1, isolatedOnFlatSurface: true, estimatedGrams: 135)
+        var remote = FoodPlateItem(name: "Æble", count: 9, isolatedOnFlatSurface: true, estimatedGrams: 900)
+        let items = FoodPlateRecognition.combiningAutomaticItems([remote], local: [local])
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item.name, "Æble")
+        XCTAssertEqual(item.count, 1)
+        XCTAssertEqual(item.estimatedGrams, 135)
+        XCTAssertNotNil(WholeAppleEstimate(item: item, moundML: 160, wholeFruitML: 140))
+        remote.isolatedOnFlatSurface = false
+        let onPlate = FoodPlateRecognition.combiningAutomaticItems([remote], local: [local])
+        XCTAssertFalse(try XCTUnwrap(onPlate.first).isolatedOnFlatSurface)
+    }
+
+    func testAutomaticLabelsNeverApplyAWholeWeightToFruitPieces() throws {
+        let whole = FoodPlateItem(name: "Æble", count: 1, isolatedOnFlatSurface: true, estimatedGrams: 160)
+        var pieces = FoodPlateItem(name: "Æblebåde")
+        pieces.applyPhotoPortion(grams: 45, partialFruit: false)
+        var citrus = FoodPlateItem(name: "Mandarin")
+        citrus.applyPhotoPortion(grams: nil, partialFruit: false)
+        let mandarin = FoodPlateItem(name: "Mandarin", count: 1, isolatedOnFlatSurface: true, estimatedGrams: 120)
+        for (remote, local) in [(whole, pieces), (pieces, whole), (citrus, mandarin)] {
+            let items = FoodPlateRecognition.combiningAutomaticItems([remote], local: [local])
+            let item = try XCTUnwrap(items.first)
+            XCTAssertTrue(item.isPartialFruit)
+            XCTAssertNil(item.count)
+            XCTAssertNil(item.estimatedGrams)
+            XCTAssertFalse(item.isolatedOnFlatSurface)
+            let draft = FoodReview(label: .init(), meals: [], items: items, volumeML: 160, wholeFruitML: 140)
+            XCTAssertNil(draft.reviewedMeal())
+        }
+    }
+
+    func testAutomaticMixedPlateMatchesOnlyTheSameDistinctFoodsInAnyOrder() {
+        let apple = FoodPlateItem(name: "Æble", count: 1, isolatedOnFlatSurface: true, estimatedGrams: 130)
+        let berries = FoodPlateItem(name: "Friske blåbær", estimatedGrams: 20)
+        let remote = [FoodPlateItem(name: "Blåbær"), FoodPlateItem(name: "Råt æble", isolatedOnFlatSurface: true)]
+        let items = FoodPlateRecognition.combiningAutomaticItems(remote, local: [apple, berries])
+        XCTAssertEqual(items.map(\.name), remote.map(\.name))
+        XCTAssertEqual(items.compactMap(\.estimatedGrams), [20, 130])
+        XCTAssertTrue(items.allSatisfy { !$0.isolatedOnFlatSurface })
+        XCTAssertTrue(FoodPlateRecognition.combiningAutomaticItems([], local: [apple]).isEmpty)
+
+        var uncertain = apple
+        uncertain.needsIdentityChoice = true
+        for local in [[], [apple, berries], [apple, apple], [uncertain], [berries]] {
+            let merged = FoodPlateRecognition.combiningAutomaticItems([apple], local: local)
+            XCTAssertEqual(merged, [FoodPlateItem(name: "Æble")])
+        }
+        let choice = FoodPlateRecognition.combiningAutomaticItems([uncertain], local: [apple])
+        XCTAssertEqual(choice, [FoodPlateItem(name: "Æble", needsIdentityChoice: true)])
     }
 
     func testVisualWeightIsOptionalBoundedAndRoundedWithoutInventingAPortion() {

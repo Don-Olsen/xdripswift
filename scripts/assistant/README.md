@@ -1,19 +1,53 @@
 # Privat forbindelse til Madfoto og Prognose
 
-Denne Cloudflare Worker er beregnet til én bruger. Den skal opsættes af
-ejeren. Koden opretter ingen tjeneste, nøgler eller abonnementer.
+Forbindelsen er beregnet til én bruger. Vælg enten din egen server eller
+en Cloudflare Worker. Koden opretter ingen konto, nøgler eller abonnementer.
 
 ## Kontrollér lokalt
 
-Kør i denne mappe med Node 24. Testen erstatter alle netværkskald med
-lokale svar og kræver ingen nøgler.
+Kør i denne mappe med Node 22 eller nyere. Testene bruger kun lokal
+trafik og simulerede OpenAI-svar. De kræver ingen nøgler.
 
 ```sh
 node --check relay.mjs
-node --test test-relay.mjs
+node --check server.mjs
+node --test test-relay.mjs test-server.mjs
 ```
 
-## Privat opsætning
+## Egen server med HTTPS
+
+1. Placér `relay.mjs` og `server.mjs` sammen. Kør `node server.mjs` som
+   en tjeneste uden administratorrettigheder med automatisk genstart.
+   Ingen npm-pakker er nødvendige. Giv processen `OPENAI_API_KEY` og
+   `RELAY_TOKEN` via tjenestens hemmelige miljøvariabler. Brug 32
+   tilfældige byte skrevet som 64 hextegn til serverkoden. Gem aldrig
+   nøgler i Git, kommandolinjen, chat eller logs.
+2. Brug en HTTPS-proxy på samme maskine. Videresend kun den præcise
+   sti `/v1/assist` til `http://127.0.0.1:8787/v1/assist`. Overskriv
+   `X-Forwarded-Proto` med `https` efter TLS. Bevar Authorization.
+   Slå cache, adgangslog og lagring af indhold fra. Begræns størrelsen
+   til 1.000.100 byte og afvis øvrig trafik. Den lokale proces tillader
+   ti godkendte kald pr. rullende minut. Tælleren nulstilles ved genstart.
+3. Kontrollér en POST uden godkendelse (401) og en godkendt POST med
+   `{"question":"ping"}` (200 og `{"minutes":0}`). Ingen af de to
+   kald bruger OpenAI. I **OpenAI-forbindelse** kan du indsætte
+   `domænenavn#serverkode` eller indtaste de to dele separat.
+   Kontrollér domænet, vælg eventuelt **Genkend mad automatisk**, og
+   tryk **Gem**. Brug kun OpenAI-nøglen på serveren.
+
+### Docker
+
+Som standard lytter serveren kun på `127.0.0.1`. Brug kun
+`RELAY_CONTAINER=1` i en isoleret container, hvor processen skal lytte på
+`0.0.0.0:8787`. Brug et privat netværk mellem proxy og server, og giv
+serveren adgang til udgående HTTPS til OpenAI. Undlad at udgive port 8787
+eller bruge værtens netværk. Lad proxyen videresende til tjenestens
+interne navn på port 8787 med de samme HTTPS-krav som ovenfor.
+
+Et lokalt `GET http://127.0.0.1:8787/v1/assist` inde i containeren skal
+give 405 uden adgangskode. Det kontrollerer kun, at tjenesten svarer.
+
+## Cloudflare Worker
 
 1. Kopiér `relay.mjs` til en ny, privat mappe uden for Git og synkroniserede
    mapper. Brug en separat Cloudflare Worker og en særskilt OpenAI-projektnøgle
@@ -89,7 +123,7 @@ af et mellemrum og relayets adgangskode samt `Content-Type: application/json`.
   Skriv ingen målinger, navne eller medicinoplysninger i feltet. Telefonen
   beregner prognosen. Serveren modtager ingen sensorserie fra appen.
 
-Tjenesten sender det valgte indhold gennem Cloudflare til OpenAI med
+Tjenesten sender det valgte indhold via den valgte server til OpenAI med
 `store: false`. Den skriver ingen egne logs. [OpenAIs datakontrol](https://developers.openai.com/api/docs/guides/your-data)
 beskriver blandt andet, at misbrugslogs normalt kan opbevares i op til
 30 dage. Afbryd forbindelsen ved at fjerne adgangen i appen og tilbagekalde

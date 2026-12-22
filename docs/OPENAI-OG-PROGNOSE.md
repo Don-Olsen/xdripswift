@@ -1,24 +1,30 @@
 # OpenAI i Madfoto og Prognose
 
 Tilvalget kræver en [privat server](../scripts/assistant/README.md).
-TestFlight installerer appen alene. Server og API-adgang er endnu ikke
-aktiveret. Den lokale madgenkendelse, de faste spørgsmål og statistikken
-virker uafhængigt af serveren.
+TestFlight installerer appen alene. Den lokale madgenkendelse, de faste
+spørgsmål og statistikken virker uafhængigt af serveren.
 
 ## Sådan bruger du tilvalget
 
-Åbn **Få forslag fra OpenAI** under et madfoto eller **Spørg om prognosen**
-i **Forklar kurven**. Vælg **Opsæt privat forbindelse** og angiv din egen
-servers værtsnavn og adgangskode. Adgangskoden gemmes i telefonens nøglering.
-Fjern den under **Administrer forbindelse**. OpenAI-nøglen hører kun til
-på serveren. Brug aldrig en offentlig demo eller en fremmed server.
+1. Åbn **Madfoto → Genkendelse**. Indsæt den private opsætningskode
+   eller angiv servernavn og kode separat. Tjek servernavnet.
+2. Slå **Genkend mad automatisk** til, hvis dine nye madfotos må deles
+   med OpenAI via din server. Tryk **Gem**. Tidligere forbindelser kræver
+   samme tilvalg. Appen tjekker forbindelsen med en fast testbesked
+   uden foto, før den gemmer tilvalget og serverkoden i telefonens nøglering.
+3. Tag eller vælg et billede. Gennemgå kladden og ret mængderne.
+   Tryk **OpenAI · Auto** i kameraet for at slå deling fra eller fjerne
+   forbindelsen. OpenAI-nøglen hører kun til på serveren.
 
-- **Madfoto** sender først ved et ekstra tryk en ny JPEG af de viste pixels
-  uden originalfilens metadata. Tjek hele billedet for personlige oplysninger.
-  OpenAI foreslår navne, usikkerhed og synlige dele. Det kan være svært at
-  skelne skyr fra yoghurt. Vælg selv, om forslaget skal erstatte kladden.
-  Telefonen slår madvarer op og beregner mængder og kulhydrater lokalt.
-  Kontrollér hver linje. Ved en fejl bevares den eksisterende kladde.
+- **Madfoto** deler kun en ny JPEG uden originalfilens metadata. Ved
+  automatisk genkendelse tjekker telefonen først billedet lokalt.
+  Registrerede ansigter, dokumenter og etiketter udelukker automatisk deling.
+  Kontrollen kan overse noget. Undgå altid private oplysninger i billedet.
+  OpenAI foreslår navne og markerer tvivl og delvise portioner. Telefonen
+  slår maden op og beregner mængder og kulhydrater lokalt. Ved forbindelsesfejl
+  bruges iPhones forslag. Ved et tomt svar kan du selv tilføje maden.
+  Kladden registreres aldrig automatisk. Uden tilvalg kan du sende ét foto
+  med **Få forslag fra OpenAI** og selv vælge at erstatte kladden.
 - **Spørg om prognosen** har lokale knapper og et tekstfelt til korte
   danske spørgsmål, fx »Hvad forventer kurven om en time?«. Kun det
   indtastede spørgsmål sendes ved tryk på Send. Undlad personoplysninger,

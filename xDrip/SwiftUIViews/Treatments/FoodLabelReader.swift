@@ -8,6 +8,7 @@ struct FoodLabelRead: Sendable {
     var evidence: String? = nil
     var ambiguous: Bool = false
     var packageAmount: Double? = nil
+    var preventAutomaticSharing = false
 }
 
 enum FoodLabelReader {
@@ -59,7 +60,11 @@ enum FoodLabelReader {
                 guard let best = row.topCandidates(1).first else { return nil }
                 return Fragment(text: best.string, box: row.boundingBox)
             }
-            return parse(lines: lines(from: fragments), barcodes: (codes.results ?? []).compactMap(\.payloadStringValue))
+            let rows = lines(from: fragments)
+            var read = parse(lines: rows, barcodes: (codes.results ?? []).compactMap(\.payloadStringValue))
+            // Text-heavy frames and even unreadable codes may be labels or private documents.
+            read.preventAutomaticSharing = codes.results?.isEmpty != true || text.results == nil || rows.count >= 4
+            return read
         }
         return try await withTaskCancellationHandler(operation: { try await scan.value }, onCancel: { scan.cancel() })
     }

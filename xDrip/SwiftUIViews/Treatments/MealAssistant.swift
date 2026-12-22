@@ -7,6 +7,9 @@ import UIKit
 struct MealAssistantRelay: Codable, Equatable, Sendable {
     let host: String
     private let pass: String
+    // Missing in older Keychain records. A manual connection never implies consent.
+    private var autoPhotos: Bool?
+    var recognizesAutomatically: Bool { autoPhotos == true }
 
     init?(host: String, pass: String) {
         let domain = host.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -17,9 +20,38 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
                   (1...63).contains(part.utf8.count) && part.first != "-" && part.last != "-" &&
                   part.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
               }), parts.last?.allSatisfy(\.isLetter) == true,
-              token.utf8.count == 64, token.allSatisfy(\.isHexDigit) else { return nil }
+              token.utf8.count == 64, token.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
         self.host = domain
         self.pass = token
+    }
+
+    init?(setupCode: String) {
+        let code = setupCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = code.split(separator: "#", omittingEmptySubsequences: false)
+        guard parts.count == 2, !code.contains(where: \.isWhitespace) else { return nil }
+        self.init(host: String(parts[0]), pass: String(parts[1]))
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let host = try fields.decode(String.self, forKey: .host)
+        let pass = try fields.decode(String.self, forKey: .pass)
+        guard let relay = Self(host: host, pass: pass) else {
+            throw DecodingError.dataCorruptedError(forKey: .host, in: fields, debugDescription: "Invalid relay")
+        }
+        self = relay
+        autoPhotos = try fields.decodeIfPresent(Bool.self, forKey: .autoPhotos)
+    }
+
+    func usingAutomaticPhotos(_ value: Bool) -> Self {
+        var copy = self
+        copy.autoPhotos = value
+        return copy
+    }
+
+    // The setup form may change the destination or credential after the user opts in.
+    func applyingPhotoConsent(_ approved: Self?) -> Self {
+        usingAutomaticPhotos(approved == usingAutomaticPhotos(true))
     }
 
     private static var key: [String: Any] {
@@ -33,8 +65,8 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         query[kSecReturnData as String] = true
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data, let value = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
-        return Self(host: value.host, pass: value.pass)
+              let data = item as? Data else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
     }
 
     func save() -> Bool {
@@ -88,14 +120,32 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         }
     }
 
-    func send(_ input: Input) async throws -> Data {
+    func send(_ input: Input, automaticPhoto: Bool = false) async throws -> Data {
         try Task.checkCancellation()
+        if automaticPhoto {
+            guard case .photo = input, recognizesAutomatically else { throw URLError(.userAuthenticationRequired) }
+        }
         guard Self.read() == self else { throw URLError(.userAuthenticationRequired) }
+        return try await perform(input, timeout: automaticPhoto ? 15 : 30)
+    }
+
+    // Verify the exact destination and credential before the first automatic photo.
+    // The relay handles this fixed probe locally, without forwarding it to a model.
+    func checkConnection() async throws {
+        let data = try await perform(.question("ping"), timeout: 8)
+        struct Probe: Decodable { let minutes: Int }
+        guard try JSONDecoder().decode(Probe.self, from: data).minutes == 0 else {
+            throw URLError(.badServerResponse)
+        }
+    }
+
+    private func perform(_ input: Input, timeout: TimeInterval) async throws -> Data {
+        try Task.checkCancellation()
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        config.timeoutIntervalForResource = 30
+        config.timeoutIntervalForResource = timeout
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request(input))
@@ -145,47 +195,137 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
     }
 }
 
-private struct RelaySetup: View {
+struct RelaySetup: View {
     @Binding var server: MealAssistantRelay?
+    @State private var approved: MealAssistantRelay?
+    @State private var changing = false
+    @State private var manual = false
     @State private var address = ""
     @State private var pass = ""
     @State private var error = false
+    @State private var checking: MealAssistantRelay?
+    @State private var connectionFailed = false
     @Environment(\.dismiss) private var dismiss
+
+    init(server: Binding<MealAssistantRelay?>) {
+        _server = server
+        _approved = State(initialValue: server.wrappedValue)
+    }
+
+    private var candidate: MealAssistantRelay? {
+        if let server, !changing { return server }
+        return manual ? MealAssistantRelay(host: address, pass: pass) : MealAssistantRelay(setupCode: pass)
+    }
+
+    private var configured: MealAssistantRelay? { candidate?.applyingPhotoConsent(approved) }
 
     var body: some View {
         NavigationStack {
             Form {
+                connection
                 Section {
-                    Text("Din private server sender kun det valgte billede eller spørgsmål videre til OpenAI. Den kan se det, du deler. Brug kun en server, du selv har tillid til.")
-                    Link("OpenAIs behandling af data", destination: URL(string: "https://developers.openai.com/api/docs/guides/your-data")!)
+                    Toggle("Genkend mad automatisk", isOn: Binding(
+                        get: { configured?.recognizesAutomatically == true },
+                        set: { approved = $0 ? candidate?.usingAutomaticPhotos(true) : nil }
+                    ))
+                    .disabled(candidate == nil)
+                } footer: {
+                    Text("Når du slår det til, sender Madfoto automatisk de måltidsbilleder, du tager eller vælger, via din server til OpenAI. Undgå private oplysninger i billedet. Kun billedet deles, uden metadata. Du tjekker selv kladden før logning.")
                 }
                 Section {
-                    TextField("Serverens værtsnavn", text: $address)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("Adgangskode til serveren", text: $pass)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("Gem forbindelse") {
-                        if let new = MealAssistantRelay(host: address, pass: pass), new.save() {
-                            server = new
-                            dismiss()
-                        } else { error = true }
-                    }
-                    if let server {
+                    Link("OpenAIs behandling af data", destination: URL(string: "https://developers.openai.com/api/docs/guides/your-data")!)
+                } footer: {
+                    Text("Din server og OpenAI kan se det, du deler. API-forbrug kan koste penge. Uden automatisk genkendelse deler du kun fotos ved tryk på Send. Prognosespørgsmål sendes altid manuelt.")
+                }
+                if let server, !changing {
+                    Section {
                         Button("Fjern \(server.host)", role: .destructive) {
                             if MealAssistantRelay.remove() { self.server = nil; dismiss() }
                             else { error = true }
                         }
                     }
-                    if error { Text("Kontrollér værtsnavnet og serverens 64 tegn lange kode.").foregroundStyle(.orange) }
-                } footer: {
-                    Text("Brug kun servernavnet uden https:// og din private serverkode. OpenAI-nøglen hører kun til på serveren. Du kan fortsat bruge appen uden en forbindelse.")
+                }
+                if error { Text("Kunne ikke opdatere forbindelsen i nøgleringen.").foregroundStyle(.orange) }
+                if connectionFailed {
+                    Text("Ingen forbindelse. Kontrollér servernavn, kode og internet. Intet foto blev sendt.")
+                        .foregroundStyle(.orange)
                 }
             }
+            .disabled(checking != nil)
             .navigationTitle("OpenAI-forbindelse")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annuller") { checking = nil; dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if checking != nil {
+                        ProgressView().accessibilityLabel("Tjekker forbindelse")
+                    } else {
+                        Button("Gem") {
+                            guard let configured else { return }
+                            error = false
+                            connectionFailed = false
+                            if configured.recognizesAutomatically && configured != server {
+                                checking = configured
+                            } else {
+                                save(configured)
+                            }
+                        }.disabled(configured == nil)
+                    }
+                }
+            }
         }
-        .onAppear { address = server?.host ?? "" }
+        .task(id: checking) {
+            guard let checking else { return }
+            defer { if self.checking == checking { self.checking = nil } }
+            do {
+                try await checking.checkConnection()
+                guard !Task.isCancelled, self.checking == checking else { return }
+                save(checking)
+            } catch {
+                if !Task.isCancelled { connectionFailed = true }
+            }
+        }
+    }
+
+    private func save(_ value: MealAssistantRelay) {
+        guard value.save() else { error = true; return }
+        server = value
+        dismiss()
+    }
+
+    private var connection: some View {
+        Section {
+            if let server, !changing {
+                Label(server.host, systemImage: "lock.shield")
+                Button("Skift forbindelse") {
+                    changing = true
+                    approved = nil
+                }
+            } else {
+                if manual {
+                    TextField("Serverens værtsnavn", text: $address)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                SecureField(manual ? "Adgangskode til serveren" : "Indsæt opsætningskode", text: $pass)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if let candidate {
+                    Label(candidate.host, systemImage: "server.rack")
+                } else if !pass.isEmpty {
+                    Text("Kontrollér servernavnet og koden på 64 tegn.").foregroundStyle(.orange)
+                }
+                Button(manual ? "Brug opsætningskode" : "Indtast server og kode separat") {
+                    pass = ""
+                    approved = nil
+                    manual.toggle()
+                }
+            }
+        } footer: {
+            if server == nil || changing {
+                Text("Brug kun din egen server. OpenAI-nøglen skal blive på serveren.")
+            }
+        }
     }
 }
 

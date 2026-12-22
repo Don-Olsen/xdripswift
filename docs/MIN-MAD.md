@@ -7,10 +7,11 @@ Efter godkendelse af madkladden åbner beregneren med aktuelle data.
 Når der vises et skøn for hurtige kulhydrater, får det plads i rækken.
 Du kan stadig åbne biblioteket fra beregneren.
 
-Tryk på billedet for at se det større. **Få forslag fra OpenAI** kræver
-en [privat forbindelse](OPENAI-OG-PROGNOSE.md). Billedet sendes kun,
-når du vælger **Send foto til OpenAI**. Du kan se resultatet og lukke
-det uden at ændre kladden. Kontrollér hver ingrediens og mængde ved brug.
+Tryk på billedet for at se det større. Under **Madfoto → Genkendelse**
+kan du tilvælge [automatisk genkendelse med OpenAI](OPENAI-OG-PROGNOSE.md).
+Når der står **OpenAI · Auto** i kameraet, vises forslaget direkte i kladden.
+Tryk samme sted for at slå det fra. Uden tilvalget kan du stadig hente
+et forslag manuelt. Kontrollér hver ingrediens og mængde ved brug.
 
 I den almindelige bolusberegner kan du vælge **Madfoto** eller åbne
 kameraet øverst i **Min mad**.

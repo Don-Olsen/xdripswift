@@ -33,23 +33,32 @@ function reply(status, body = {}) {
   return Response.json(body, { status, headers: { "cache-control": "no-store" } });
 }
 
-async function parseInput(request) {
-  if (Number(request.headers.get("content-length")) > maxBody) return 413;
-  if (!request.body) return 400;
-  const reader = request.body.getReader();
-  const chunks = [];
+// Limit the actual bytes read, including chunked messages and decoded upstream data.
+async function boundedText(message, limit) {
+  if (!message.body) return "";
+  const reader = message.body.getReader();
+  if (Number(message.headers.get("content-length")) > limit) {
+    await reader.cancel();
+    return null;
+  }
+  const buffer = new Uint8Array(limit);
   let size = 0;
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
-    size += value.byteLength;
-    if (size > maxBody) {
+    if (size + value.byteLength > limit) {
       await reader.cancel();
-      return 413;
+      return null;
     }
-    chunks.push(value);
+    buffer.set(value, size);
+    size += value.byteLength;
   }
-  const raw = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)).trim();
+  return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, size)).trim();
+}
+
+async function parseInput(request) {
+  const raw = await boundedText(request, maxBody);
+  if (raw === null) return 413;
   // Parse the single string separately so duplicate JSON keys are rejected too.
   const key = /^\{\s*"(question|image)"\s*:\s*(?=")/.exec(raw);
   if (!key || !raw.endsWith("}")) return 400;
@@ -134,8 +143,13 @@ async function handle(request, env) {
         strict: true, schema: photo ? foodSchema : intentSchema } }
     })
   });
-  if (!upstream.ok) return reply(502);
-  const response = await upstream.json();
+  if (!upstream.ok) {
+    await upstream.body?.cancel();
+    return reply(502);
+  }
+  const raw = await boundedText(upstream, 128 * 1024);
+  if (!raw) return reply(502);
+  const response = JSON.parse(raw);
   if (response.status !== "completed" || !Array.isArray(response.output)) return reply(502);
   const messages = response.output.filter(item => item.type !== "reasoning");
   const [message] = messages;

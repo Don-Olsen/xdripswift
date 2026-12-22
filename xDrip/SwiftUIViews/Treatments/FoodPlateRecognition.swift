@@ -65,6 +65,48 @@ enum FoodPlateRecognition {
         return false
     }
 
+    /// Check the upright preview before automatic sharing. A food name is
+    /// deliberately not required, since the local model may not recognize it.
+    static func isShareablePlate(_ image: CGImage) async -> Bool {
+        guard !Task.isCancelled, hasVisibleDetail(image) else { return false }
+        let faces = VNDetectFaceRectanglesRequest()
+        let codes = VNDetectBarcodesRequest()
+        let labels = visualLabels(image, alongside: [faces, codes])
+        return !Task.isCancelled && codes.results?.isEmpty == true &&
+            allowsAutomaticSharing(labels: labels, faceCount: faces.results?.count)
+    }
+
+    static func allowsAutomaticSharing(labels: [String: Float], faceCount: Int?) -> Bool {
+        !labels.isEmpty && !isDocument(labels) && faceCount == 0
+    }
+
+    /// Match by exact Frida preparation, independent of order. When one model
+    /// splits a dish into several foods, a weight may refer to the whole dish.
+    static func combiningAutomaticItems(_ remote: [FoodPlateItem], local: [FoodPlateItem]) -> [FoodPlateItem] {
+        let localIDs = local.compactMap { FoodReference.lookup($0.name)?.foodID }
+        let remoteIDs = remote.compactMap { FoodReference.lookup($0.name)?.foodID }
+        let sameFoods = localIDs.count == local.count && remoteIDs.count == remote.count &&
+            Set(remoteIDs).count == remote.count && localIDs.sorted() == remoteIDs.sorted()
+
+        return remote.map { suggestion in
+            var item = FoodPlateItem(name: suggestion.name, needsIdentityChoice: suggestion.needsIdentityChoice,
+                                     isPartialFruit: suggestion.isPartialFruit)
+            guard let ref = FoodReference.lookup(item.name) else { return item }
+            let matches = local.filter { FoodReference.lookup($0.name)?.foodID == ref.foodID }
+            // Either model can veto a whole-fruit default, even on a mixed plate.
+            item.isPartialFruit = item.isPartialFruit || matches.contains(where: \.isPartialFruit)
+            guard sameFoods, let source = matches.first, !source.needsIdentityChoice, !item.needsIdentityChoice,
+                  source.isPartialFruit == suggestion.isPartialFruit else { return item }
+            item.estimatedGrams = source.estimatedGrams
+            if !item.isPartialFruit {
+                item.count = source.count
+                item.isolatedOnFlatSurface = remote.count == 1 && source.isolatedOnFlatSurface &&
+                    suggestion.isolatedOnFlatSurface
+            }
+            return item
+        }
+    }
+
     static func recognize(_ data: Data, names: [String], useCloud: Bool = false) async throws -> [FoodPlateItem] {
         try Task.checkCancellation()
         // Pass upright pixels only. Never pass the original file or metadata to a model.
@@ -228,10 +270,10 @@ enum FoodPlateRecognition {
         "cucumber": "Agurk, rå", "mango": "Mango, rå", "kiwi": "Kiwi, rå"
     ]
 
-    private static func visualLabels(_ image: CGImage) -> [String: Float] {
+    private static func visualLabels(_ image: CGImage, alongside checks: [VNRequest] = []) -> [String: Float] {
         let request = VNClassifyImageRequest()
         do {
-            try VNImageRequestHandler(cgImage: image).perform([request])
+            try VNImageRequestHandler(cgImage: image).perform(checks + [request])
             return Dictionary(uniqueKeysWithValues: (request.results ?? []).map { ($0.identifier, $0.confidence) })
         } catch { return [:] }
     }

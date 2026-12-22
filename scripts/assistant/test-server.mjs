@@ -1,0 +1,88 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { randomBytes } from "node:crypto";
+import { request, Server } from "node:http";
+import { listen } from "./server.mjs";
+
+const secret = () => randomBytes(32).toString("hex");
+const env = { RELAY_TOKEN: secret(), OPENAI_API_KEY: secret() };
+const headers = { authorization: "Bearer " + env.RELAY_TOKEN,
+  "content-type": "application/json", "x-forwarded-proto": "https" };
+const ping = JSON.stringify({ question: "ping" });
+
+async function fixture(t) {
+  const upstream = t.mock.method(globalThis, "fetch", async () => { throw new Error("Unexpected call"); });
+  const server = listen(env, 0);
+  t.after(() => server.close());
+  await once(server, "listening");
+  const { address: host, port } = server.address();
+  assert.equal(host, "127.0.0.1");
+  async function send(status, options = {}, chunks = [ping]) {
+    const req = request({ host, port, path: "/v1/assist", method: "POST", headers, ...options });
+    const response = once(req, "response");
+    for (const chunk of chunks) req.write(chunk);
+    req.end();
+    const [result] = await response;
+    let data = "";
+    for await (const chunk of result) data += chunk;
+    assert.equal(result.statusCode, status);
+    assert.equal(result.headers["cache-control"], "no-store");
+    assert.equal(result.headers["content-type"], "application/json");
+    if (status !== 200) assert.equal(data, "{}");
+    return JSON.parse(data);
+  }
+  return { send, upstream };
+}
+
+test("invalid or reused secrets never start a listener", () => {
+  for (const config of [{}, { ...env, RELAY_TOKEN: "invalid" }, { ...env, OPENAI_API_KEY: "" },
+    { ...env, OPENAI_API_KEY: env.RELAY_TOKEN }]) {
+    assert.throws(() => listen(config, 0), /invalid server configuration/);
+  }
+});
+
+test("only explicit container mode binds beyond loopback", t => {
+  // Intercept listen so the test itself never opens a non-loopback socket.
+  const bind = t.mock.method(Server.prototype, "listen", () => {});
+  for (const flag of [undefined, "0", "true", 1, "1"]) {
+    listen({ ...env, RELAY_CONTAINER: flag });
+    assert.deepEqual(bind.mock.calls.at(-1).arguments, [8787, flag === "1" ? "0.0.0.0" : "127.0.0.1"]);
+  }
+});
+
+test("TLS proxy, fixed endpoint and bearer required, authenticated ping stays local", async t => {
+  const { send, upstream } = await fixture(t);
+  await send(404, { path: "/v1/assist?unexpected" });
+  await send(405, { method: "GET", headers: {} }, []);
+  await send(400, { headers: { ...headers, "x-forwarded-proto": "http" } });
+  await send(401, { headers: { "x-forwarded-proto": "https" } });
+  await send(401, { headers: { ...headers, authorization: "Bearer " + secret() } });
+  assert.deepEqual(await send(200), { minutes: 0 });
+  assert.equal(upstream.mock.callCount(), 0);
+});
+
+test("chunked and declared oversized bodies are rejected, rate limit spans clients", async t => {
+  const { send, upstream } = await fixture(t);
+  const large = Buffer.alloc(1_000_101, 32);
+  // The server should reject the advertised size before a large upload starts.
+  await send(413, { headers: { ...headers, "content-length": String(large.length) } }, []);
+  await send(413, {}, [large.subarray(0, 500000), large.subarray(500000)]);
+  for (let i = 0; i < 8; i++) await send(200, { headers: { ...headers, "x-forwarded-for": "unused-" + i } });
+  await send(429);
+  assert.equal(upstream.mock.callCount(), 0);
+});
+
+test("the proxy uses the server key, filters structured replies and bounds response streams", async t => {
+  const { send, upstream } = await fixture(t);
+  const prompt = [JSON.stringify({ question: "Hvad viser kurven om en time?" })];
+  const output = JSON.stringify({ status: "completed", output: [{ type: "message", role: "assistant",
+    content: [{ type: "output_text", text: JSON.stringify({ minutes: 60 }) }] }] });
+  upstream.mock.mockImplementation(async () => new Response(output));
+  assert.deepEqual(await send(200, {}, prompt), { minutes: 60 });
+  const [url, options] = upstream.mock.calls[0].arguments;
+  assert.equal(url, "https://api.openai.com/v1/responses");
+  assert.ok(options.headers.authorization === "Bearer " + env.OPENAI_API_KEY);
+  upstream.mock.mockImplementation(async () => new Response(" ".repeat(128 * 1024) + output));
+  await send(502, {}, prompt);
+});

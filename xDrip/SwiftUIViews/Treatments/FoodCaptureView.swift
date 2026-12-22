@@ -31,6 +31,8 @@ import UIKit
     private enum CameraState { case checking, ready, denied, unavailable }
     @Environment(\.scenePhase) private var scenePhase
     @Binding var useCloudForPhoto: Bool
+    @Binding var photoServer: MealAssistantRelay?
+    @State private var showRecognitionSetup = false
     @State private var explainCloud = false
     @State private var state = CameraState.checking
     @State private var lidar: FoodDepthCamera?
@@ -67,7 +69,23 @@ import UIKit
                     }
                     .accessibilityLabel("Luk")
                     Spacer()
-                    if useCloudForPhoto || FoodPlateRecognition.cloudAvailable {
+                    if !useCloudForPhoto {
+                        Button { showRecognitionSetup = true } label: {
+                            let automatic = photoServer?.recognizesAutomatically == true
+                            ViewThatFits(in: .horizontal) {
+                                Label(automatic ? "OpenAI · Auto" : "Genkendelse", systemImage: automatic ? "sparkles" : "slider.horizontal.3")
+                                    .fixedSize()
+                                Image(systemName: automatic ? "sparkles" : "slider.horizontal.3")
+                            }
+                            .font(.subheadline.weight(.medium)).padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
+                            .background(.black.opacity(0.7), in: Capsule())
+                        }
+                        .accessibilityLabel(photoServer?.recognizesAutomatically == true
+                                             ? "Automatisk madgenkendelse med OpenAI. Indstillinger" : "Indstil madgenkendelse")
+                        .disabled(takingPhoto || selection != nil)
+                        Spacer()
+                    }
+                    if useCloudForPhoto || (photoServer?.recognizesAutomatically != true && FoodPlateRecognition.cloudAvailable) {
                         Button {
                             if useCloudForPhoto { useCloudForPhoto = false }
                             else { explainCloud = true }
@@ -146,6 +164,10 @@ import UIKit
         .preferredColorScheme(.dark)
         .foregroundStyle(.white)
         .multilineTextAlignment(.center)
+        .onAppear { photoServer = MealAssistantRelay.read() }
+        .sheet(isPresented: $showRecognitionSetup) {
+            RelaySetup(server: $photoServer)
+        }
         .task(id: scenePhase == .background ? nil : retryDepth) {
             guard !Task.isCancelled, !finished else { return }
             guard scenePhase != .background else {
