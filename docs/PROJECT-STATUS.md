@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4405:start -->
+### TestFlight 7.1.1 (4405)
+
+- Kildecommit og tag: `19741480a8c66db1f4228b3c26743cd3a6a3c033` / `testflight-7.1.1-4405`.
+- Tests: 2329/2329 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-22T20:23:13.074451+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/5b5c69c3-6344-49f5-ac4d-0baa98e523e8).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4405:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Mad og insulin efter 4404
 
 På iPhone kan man rette gram ud for hver ingrediens, tilføje en vare fra
