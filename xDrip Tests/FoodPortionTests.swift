@@ -72,6 +72,47 @@ import SwiftUI
         return product
     }
 
+    func testCompanionShortcutsUseOnlyTheSelectedFoodAndNeverCopyThePortion() throws {
+        let berries = try XCTUnwrap(FoodReference.lookup("blåbær"))
+        var saved = skyrDraft()
+        saved.addIngredient(FoodLine(ingredient: berries))
+        saved.lines[1].quantity = "21"
+        let breakfast = try XCTUnwrap(saved.reviewedMeal())
+
+        var today = skyrDraft()
+        today.lines[0].quantity = "175"
+        let matches = today.companionFoods(in: [breakfast, breakfast])
+        XCTAssertEqual(matches, [berries])
+        today.addIngredient(FoodLine(ingredient: try XCTUnwrap(matches.first)))
+        XCTAssertEqual(today.lines.map(\.quantity), ["175", ""])
+        XCTAssertNil(today.reviewedMeal())
+        XCTAssertEqual(today.pendingPhotoInput?.id, today.lines[1].id)
+        today.lines[1].quantity = "13"
+        XCTAssertTrue(today.companionFoods(in: [breakfast]).isEmpty)
+        XCTAssertEqual(today.reviewedMeal()?.food?.parts.map(\.quantity), [175, 13])
+        XCTAssertEqual(breakfast.food?.parts.map(\.quantity), [200, 21])
+    }
+
+    func testCompanionsDoNotGuessWithIncompleteOrDifferentDeclarations() throws {
+        var saved = skyrDraft()
+        saved.addIngredient(FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("blåbær"))))
+        saved.lines[1].quantity = "21"
+        var meal = try XCTUnwrap(saved.reviewedMeal())
+        var draft = skyrDraft()
+        draft.unresolved = true
+        XCTAssertTrue(draft.companionFoods(in: [meal]).isEmpty)
+        XCTAssertEqual(draft.nextStep, "Vælg deklaration for varen")
+        draft.unresolved = false
+        draft.lines[0].quantity = ""
+        XCTAssertTrue(draft.companionFoods(in: [meal]).isEmpty)
+        XCTAssertEqual(draft.nextStep, "Skriv den mængde, du spiser")
+        draft.lines[0].quantity = "200"
+        draft.lines[0].carbs = "6"
+        XCTAssertTrue(draft.companionFoods(in: [meal]).isEmpty)
+        meal.food?.correctedGrams = 15
+        XCTAssertTrue(skyrDraft().companionFoods(in: [meal]).isEmpty)
+    }
+
     func testLibrarySearchFindsProductsAndIngredientsWithoutAssumingWeights() throws {
         let skyr = try XCTUnwrap(skyrDraft().reviewedMeal())
         var review = FoodReview(label: .init(), meals: [])
@@ -960,12 +1001,12 @@ import SwiftUI
         let window = UIWindow(windowScene: scene)
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
 
-        func capture<V: View>(_ screen: V, size: CGSize, name: String) async throws {
+        func capture<V: View>(_ screen: V, size: CGSize, name: String, style: UIUserInterfaceStyle = .dark) async throws {
             let appeared = expectation(description: name)
             window.frame = CGRect(origin: .zero, size: size)
             let host = UIHostingController(rootView: screen.environment(\.locale, Locale(identifier: "da_DK"))
                 .onAppear { appeared.fulfill() })
-            host.overrideUserInterfaceStyle = .dark
+            host.overrideUserInterfaceStyle = style
             window.rootViewController = host
             window.makeKeyAndVisible()
             await fulfillment(of: [appeared], timeout: 4)
@@ -1032,6 +1073,11 @@ import SwiftUI
         breakfast.lines[1].quantity = "21"
         breakfast.title = "Skyr med blåbær"
         try await capture(reviewScreen(breakfast), size: CGSize(width: 375, height: 812), name: "SkyrMedBlaabaer")
+        let photoBreakfast = FoodReviewView(review: breakfast, dishes: [], preview: crop, assistant: { _ in
+            AnyView(Label("Forslag fra OpenAI", systemImage: "sparkles").font(.subheadline))
+        }, cancel: {}, retake: { _ in }, select: { _, _ in XCTFail("Photo must remain a draft") })
+        try await capture(photoBreakfast, size: CGSize(width: 375, height: 812), name: "HurtigtMadfoto")
+        try await capture(photoBreakfast, size: CGSize(width: 320, height: 690), name: "LilleMadfoto", style: .light)
         let picker = FoodSearchSheet(line: unknown, suggestions: unknown.visualChoices, addManually: nil,
                                      select: { _ in XCTFail("Opening food search must not select a result") })
         try await capture(picker, size: CGSize(width: 375, height: 812), name: "RetMadvare")

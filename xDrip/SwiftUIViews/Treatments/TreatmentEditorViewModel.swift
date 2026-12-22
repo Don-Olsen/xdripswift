@@ -1415,8 +1415,9 @@ struct PenDoseScenarioForecast {
             return insulin.map { "Log \($0) · planlæg \(food) kl. \(time)" }
                 ?? "Planlæg \(food) · kl. \(time)"
         }
-        if let insulin, let food { return "Log \(food) og \(insulin)" }
-        return "Log \(food ?? insulin ?? "")"
+        if let insulin, let food { return "Log \(food) kulhydrat og \(insulin) insulin" }
+        if let insulin { return "Log \(insulin) insulin" }
+        return "Log kun mad · \(food ?? "") kulhydrat"
     }
     var canLog: Bool {
         logValidationMessage == nil

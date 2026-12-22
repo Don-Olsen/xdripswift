@@ -257,6 +257,74 @@ import SwiftUI
         XCTAssertEqual(try library.meals().last?.grams, 72)
     }
 
+    func testLibraryListsEachSavedPortionOnceAndKeepsPinnedAndOlderFavoritesAvailable() {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let saved = (1...7).map { PenFavoriteMeal(name: "Ret \($0)", grams: Double($0), kind: .normal) }
+        let pinned = PenFavoriteMeal(name: "Fastgjort", grams: 12, kind: .normal, pinned: true)
+        let hidden = PenFavoriteMeal(name: "Fjernet fra overblik", grams: 9, kind: .normal, pinned: false)
+        func serving(_ meal: PenFavoriteMeal) -> YesterdayMealShortcut {
+            let entry = TreatmentEntry(date: .now, value: 18, treatmentType: .Carbs, nightscoutEventType: nil,
+                enteredBy: "Synthetic", nsManagedObjectContext: core.mainManagedObjectContext)
+            return YesterdayMealShortcut(objectID: entry.objectID, originalMealUUID: nil, date: .now, grams: 18,
+                kind: .normal, originalDurationMinutes: 240, mealName: meal.name, favoriteID: meal.id)
+        }
+        let library = FoodLibrary(meals: saved + [pinned, hidden],
+            recent: [serving(saved[1]), serving(pinned), serving(saved[1]), serving(hidden), serving(saved[3])])
+        let overview = library.favorites(in: .frequent, query: "")
+        XCTAssertEqual(Array(overview.prefix(3)), [pinned, saved[1], saved[3]])
+        XCTAssertEqual(overview.count, saved.count + 1)
+        XCTAssertEqual(Set(overview), Set(saved + [pinned]))
+        XCTAssertEqual(library.favorites(in: .frequent, query: "fjernet"), [hidden])
+    }
+
+    func testLibrarySearchSeparatesHistoryFromSavedPortionsAndDoesNotRepeatYesterday() {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        func serving(_ uuid: String?, _ name: String?) -> YesterdayMealShortcut {
+            let entry = TreatmentEntry(date: .now, value: 8, treatmentType: .Carbs, nightscoutEventType: nil,
+                enteredBy: "Synthetic", nsManagedObjectContext: core.mainManagedObjectContext)
+            return YesterdayMealShortcut(objectID: entry.objectID, originalMealUUID: uuid, date: .now,
+                grams: 8, kind: .normal, originalDurationMinutes: 240, mealName: name)
+        }
+        let id = UUID().uuidString
+        let yesterday = serving(id, "Skyr")
+        let unnamed = serving(nil, nil)
+        var breakfast = serving(nil, "Morgenmad")
+        breakfast.food = FoodPortion(parts: [
+            .init(name: "Blåbær", basis: .init(carbs: 8, amount: 100, unit: .g), quantity: 100)
+        ])
+        let library = FoodLibrary(meals: [], recent: [yesterday, serving(id, "Skyr"), unnamed, breakfast, breakfast])
+        XCTAssertEqual(library.recentPortions(in: .frequent, query: "", excluding: yesterday), [unnamed, breakfast])
+        XCTAssertEqual(library.recentPortions(in: .products, query: "blaabaer", excluding: nil), [breakfast])
+        XCTAssertEqual(library.recentPortions(in: .recipes, query: "skyr", excluding: nil), [yesterday])
+        XCTAssertTrue(library.recentPortions(in: .products, query: "", excluding: nil).isEmpty)
+    }
+
+    func testNewFoodFromSearchUsesOnlyNameUntilQuantityAndCarbsAreEntered() throws {
+        let draft = FoodLibraryDraft.manual("  Min   vaniljeskyr ")
+        var review = try XCTUnwrap(draft.review)
+        XCTAssertEqual(review.lines.count, 1)
+        XCTAssertEqual(review.lines[0].name, "Min vaniljeskyr")
+        XCTAssertEqual(review.lines[0].per, "100")
+        XCTAssertEqual(review.lines[0].unit, .g)
+        XCTAssertTrue(review.lines[0].quantity.isEmpty)
+        XCTAssertTrue(review.lines[0].carbs.isEmpty)
+        XCTAssertNil(review.reviewedMeal())
+        review.lines[0].carbs = "4,0"
+        XCTAssertNil(review.reviewedMeal())
+        review.lines[0].quantity = "200"
+        XCTAssertEqual(review.reviewedMeal()?.grams, 8)
+        let berries = try XCTUnwrap(FoodReference.lookup("blåbær"))
+        let ingredient = FoodLibraryDraft.ingredient(FoodLine(ingredient: berries))
+        XCTAssertNil(ingredient.review?.reviewedMeal())
+        XCTAssertEqual(ingredient.review?.lines.first?.quantity, "")
+        review.addIngredient(try XCTUnwrap(ingredient.review?.lines.first))
+        XCTAssertNil(review.reviewedMeal())
+        review.lines[1].quantity = "21"
+        let meal = try XCTUnwrap(review.reviewedMeal())
+        XCTAssertEqual(meal.food?.parts.map(\.quantity), [200, 21])
+        XCTAssertEqual(meal.grams, ((800 + 21 * berries.carbsPer100g).rounded()) / 100)
+    }
+
     func testFavoriteOnlyShowsRetainedPhotoForSameProductAndServing() {
         let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
         let entry = TreatmentEntry(date: .now, value: 8, treatmentType: .Carbs, nightscoutEventType: nil,
@@ -284,6 +352,29 @@ import SwiftUI
         meal.food?.parts[0].quantity = 120
         XCTAssertNil(library.thumbnail(for: favorite, yesterday: meal))
         XCTAssertNil(favorite.draftThumbnail)
+    }
+
+    func testSavedMealLabelFitsCompactWidthsWithAccessibleType() throws {
+        let food = FoodPortion(parts: [
+            .init(name: "Vaniljeskyr", basis: .init(carbs: 4, amount: 100, unit: .g), quantity: 200),
+            .init(name: "Blåbær", basis: .init(carbs: 9, amount: 100, unit: .g), quantity: 21)
+        ])
+        let meal = PenFavoriteMeal(name: "Vaniljeskyr med blåbær", grams: try XCTUnwrap(food.calculatedGrams),
+                                   kind: .normal, food: food)
+        XCTAssertEqual(meal.portionSummary, "200 g Vaniljeskyr · 21 g Blåbær")
+        for size in [DynamicTypeSize.large, .accessibility2] {
+            let width: CGFloat = size.isAccessibilitySize ? 248 : 188
+            let view = SavedMealLabel(meal: meal, thumbnail: nil, splitEnabled: false).frame(width: width)
+                .background(Color(.secondarySystemGroupedBackground))
+                .environment(\.dynamicTypeSize, size).environment(\.colorScheme, size.isAccessibilitySize ? .dark : .light)
+            let image = try XCTUnwrap(ImageRenderer(content: view).uiImage)
+            XCTAssertGreaterThanOrEqual(image.size.height, 48)
+            XCTAssertLessThanOrEqual(image.size.width, width + 1)
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "SavedMeal-\(size)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
     }
 
     func testRepeatRowAdaptsToNarrowAndAccessibleSizes() throws {

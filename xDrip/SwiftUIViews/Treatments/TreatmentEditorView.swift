@@ -485,45 +485,58 @@ struct MealRepeatRow: View {
     }
 
     var body: some View {
-        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-                                          : AnyLayout(HStackLayout(spacing: 10))
-        layout {
-            HStack(spacing: 10) {
-                if meal.thumbnail != nil {
-                    MealThumbnail(data: meal.thumbnail)
-                } else {
-                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                                                  : AnyLayout(HStackLayout(spacing: 10))
+        let portion = PenFavoriteMeal(name: meal.mealName ?? "", grams: meal.grams,
+                                      kind: meal.kind, food: meal.food)
+        VStack(alignment: .leading, spacing: 6) {
+            layout {
+                MealThumbnail(data: meal.thumbnail)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: meal.mealName ?? "Måltid uden navn")
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                    if showPortion, let food = meal.food,
-                       let text = PenFavoriteMeal(name: meal.mealName ?? "", grams: meal.grams,
-                                                  kind: meal.kind, food: food).portionSummary {
-                        Text(food.parts.count == 1 ? "Portion · " + text : text)
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    Text(verbatim: portion.mealDisplayTitle)
+                        .font(.headline)
+                    if showPortion, let summary = portion.portionSummary {
+                        Text(verbatim: summary).font(.subheadline)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                     }
-                    Text("\(timeLabel) · \(PenDoseDisplayFormatter.carbs(meal.grams)) g kulhydrat")
-                        .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                    Text(timeLabel).font(.footnote).foregroundStyle(.secondary)
                     if meal.kind == .slow {
-                        Text("Langsom optagelse").font(.caption).foregroundStyle(.secondary)
+                        Text("Langsom optagelse").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.leading)
             }
-            Text(isSuggestion ? "Vælg" : "Brug igen").font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Color.accentColor.opacity(0.13), in: Capsule())
-                .fixedSize(horizontal: true, vertical: false)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { repeatAction }
+                VStack(alignment: .leading, spacing: 6) { repeatAction }
+            }
         }
+        .multilineTextAlignment(.leading)
         .foregroundStyle(Color.primary)
         .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var repeatAction: some View {
+        MealCarbBadge(grams: PenDoseDisplayFormatter.carbs(meal.grams))
+            .frame(maxWidth: .infinity, alignment: .leading)
+        Label(isSuggestion ? "Vælg" : "Brug igen", systemImage: "arrow.uturn.backward")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color.accentColor)
+    }
+}
+
+private extension PenFavoriteMeal {
+    // A diary entry can have ingredients even if nobody gave it a title.
+    // Derive a display label only from the actual serving, never a guess.
+    var mealDisplayTitle: String {
+        if let title = MealPlanMetadata.displayName(name) { return title }
+        guard let food, food.calculatedGrams == grams else { return "Måltid uden navn" }
+        let names = food.parts.compactMap { MealPlanMetadata.displayName($0.name) }
+        guard names.count == food.parts.count else { return "Måltid uden navn" }
+        return names.joined(separator: " + ")
     }
 }
 
@@ -537,10 +550,11 @@ struct PenDoseCalculatorScreen: View {
     @ScaledMetric(relativeTo: .body) private var amountWidth: CGFloat = 120
     @Environment(\.colorScheme) private var calculatorColorScheme
     @State private var showsFavoriteMeals = false
-    @State private var editsIngredients = false
+    @State private var ingredientDraft: IngredientDraft?
     @State private var showsMealDetails = false
+    // The shortcut is consumed on appearance. Retain the launch order for this sheet.
+    @State private var insulinFirst: Bool
     @State private var showsMoreMeals = false
-    @State private var mealFirstWhileEditing: Bool?
     @State private var showsFoodCamera = false
     @State private var didSetInitialFocus = false
     @FocusState private var focusedField: InputField?
@@ -555,15 +569,22 @@ struct PenDoseCalculatorScreen: View {
 
     private enum InputField: Hashable { case carbohydrates, insulin, glucose, mealName, fat, protein }
 
+    private struct IngredientDraft: Identifiable {
+        let id = UUID()
+        let review: FoodReview
+        let adding: Bool
+    }
+
     init(coreDataManager: CoreDataManager, reminderMealUUID: String? = nil,
          refreshRequestRevision: Int = 0, startsCartridgeChange: Bool = false,
-         startsInLibrary: Bool = false,
+         startsWithCorrection: Bool = false, startsInLibrary: Bool = false,
          viewModel: PenDoseCalculatorViewModel? = nil,
          keepFoodDraft: @escaping (PenDoseCalculatorViewModel) -> Void = { _ in },
          onSave: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.coreDataManager = coreDataManager
         self.refreshRequestRevision = refreshRequestRevision
         self.startsCartridgeChange = startsCartridgeChange
+        _insulinFirst = State(initialValue: startsCartridgeChange || startsWithCorrection)
         _showsFavoriteMeals = State(initialValue: startsInLibrary && reminderMealUUID == nil &&
                                     !startsCartridgeChange && viewModel == nil)
         self.keepFoodDraft = keepFoodDraft
@@ -642,7 +663,7 @@ struct PenDoseCalculatorScreen: View {
                 // room for the inputs instead of covering the screen with a fixed footer.
                 if !dynamicTypeSize.isAccessibilitySize { logBar }
             }
-            .navigationTitle("Bolusberegner")
+            .navigationTitle(viewModel.reminderMealUUID == nil && !startsCartridgeChange ? "Mad og insulin" : "Bolusberegner")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -662,13 +683,12 @@ struct PenDoseCalculatorScreen: View {
                     Button("Færdig") { focusedField = nil }
                 }
             }
-            .sheet(isPresented: $editsIngredients) {
-                if let review = viewModel.ingredientReview() {
-                    FoodReviewView(review: review, dishes: (try? PenFavoriteMealStore(defaults: .standard).meals()) ?? [],
-                                   calculatorInput: viewModel.carbohydratesText,
-                                   cancel: { editsIngredients = false }, retake: nil) { meal, original in
-                        if viewModel.updateIngredients(meal, original: original) { editsIngredients = false }
-                    }
+            .sheet(item: $ingredientDraft) { draft in
+                FoodReviewView(review: draft.review, dishes: (try? PenFavoriteMealStore(defaults: .standard).meals()) ?? [],
+                               calculatorInput: viewModel.carbohydratesText,
+                               startsAddingIngredient: draft.adding,
+                               cancel: { ingredientDraft = nil }, retake: nil) { meal, original in
+                    if viewModel.updateIngredients(meal, original: original) { ingredientDraft = nil }
                 }
             }
             .sheet(isPresented: $showsFavoriteMeals) {
@@ -922,61 +942,50 @@ struct PenDoseCalculatorScreen: View {
         }
     }
 
-    private enum InputCard: Hashable { case meal, insulin }
-
-    // Keep the text fields mounted and in the same position while typing.
-    // The reminder has its own insulin-only flow. Cartridge changes stay insulin-first.
-    private var calculatorInputs: some View {
-        let hasMeal = viewModel.selectedFavorite != nil || viewModel.repeatedMeal != nil ||
-            viewModel.isPlannedMeal || (FoodLine.number(viewModel.carbohydratesText) ?? 0) > 0
-        let mealFirst = !startsCartridgeChange && (mealFirstWhileEditing ?? hasMeal)
-        let order: [InputCard] = mealFirst ? [.meal, .insulin] : [.insulin, .meal]
-        return ForEach(order, id: \.self) { item in
-            switch item {
-            case .meal: mealCard
-            case .insulin: insulinCard
-            }
+    // Keep both fields in a fixed order even when the keyboard closes.
+    // Reuse is optional and must never push the insulin field below a list of meals.
+    @ViewBuilder private var calculatorInputs: some View {
+        if insulinFirst {
+            insulinCard
+            mealCard
+        } else {
+            mealCard
+            insulinCard
         }
-        .onChange(of: focusedField != nil) { editing in
-            mealFirstWhileEditing = editing ? mealFirst : nil
-        }
-        .onChange(of: hasMeal) { selected in
-            if selected { showsMoreMeals = false }
+        if viewModel.selectedFavorite == nil, viewModel.repeatedMeal == nil,
+           viewModel.carbohydratesText.isEmpty, viewModel.manualMealName.isEmpty,
+           !viewModel.isPlannedMeal, focusedField == nil, !startsCartridgeChange,
+           viewModel.yesterdayMeal != nil || !viewModel.suggestedMeals.isEmpty {
+            card { mealSuggestions }
         }
     }
 
     private var mealCard: some View {
         card {
-            input("Kulhydrater i måltid", unit: "g", text: $viewModel.carbohydratesText,
+            input("Kulhydrat i alt", unit: "g", text: $viewModel.carbohydratesText,
                   field: .carbohydrates, accessibilityTitle: "Kulhydrater")
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    cameraButton.frame(maxWidth: .infinity)
-                    Divider().frame(height: 22)
-                    favoriteMealsButton.frame(maxWidth: .infinity)
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    cameraButton
-                    favoriteMealsButton
-                }
-            }
-            .font(.subheadline.weight(.medium))
             if viewModel.selectedFavorite != nil || viewModel.repeatedMeal != nil {
                 Divider()
                 selectedMeal
-            } else if !viewModel.carbohydratesText.isEmpty || !viewModel.manualMealName.isEmpty || focusedField == .mealName {
-                TextField("Måltidets navn (valgfrit)", text: $viewModel.manualMealName)
-                    .focused($focusedField, equals: .mealName)
-                    .textInputAutocapitalization(.sentences).submitLabel(.done)
-                    .onSubmit { focusedField = nil }
-                    .font(.subheadline).frame(minHeight: 44)
-                    .accessibilityIdentifier("calculator.mealName")
             } else {
-                mealSuggestions
+                foodActions {
+                    foodAction("Madfoto", icon: "camera.fill", id: "calculator.foodCamera", action: openCamera)
+                        .accessibilityHint("Tag eller vælg et foto til et nyt måltid")
+                    foodAction("Min mad", icon: "books.vertical.fill", id: "calculator.favoriteMeals", action: openLibrary)
+                        .accessibilityHint("Søg i varer, retter og tidligere måltider")
+                }
+                if !viewModel.carbohydratesText.isEmpty || !viewModel.manualMealName.isEmpty || focusedField == .mealName {
+                    TextField("Måltidets navn (valgfrit)", text: $viewModel.manualMealName)
+                        .focused($focusedField, equals: .mealName)
+                        .textInputAutocapitalization(.sentences).submitLabel(.done)
+                        .onSubmit { focusedField = nil }
+                        .font(.subheadline).frame(minHeight: 44)
+                        .accessibilityIdentifier("calculator.mealName")
+                }
             }
             if !viewModel.carbohydratesText.isEmpty || viewModel.isPlannedMeal ||
                 focusedField == .carbohydrates || viewModel.mealKind != .normal {
-                mealSettings
+                mealOptions
             }
             if viewModel.isPlannedMeal {
                 if viewModel.expiredPlan {
@@ -992,33 +1001,37 @@ struct PenDoseCalculatorScreen: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            if !viewModel.carbohydratesText.isEmpty {
-                mealDiaryDetails
-            }
         }
     }
 
     @ViewBuilder private var selectedMeal: some View {
         let meal = viewModel.editableMeal
-        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                                                        : AnyLayout(HStackLayout(spacing: 10))
+        let layout = dynamicTypeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                                : AnyLayout(HStackLayout(spacing: 10))
         layout {
             MealThumbnail(data: viewModel.selectedFavorite?.draftThumbnail ?? viewModel.repeatedMeal?.thumbnail)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: viewModel.currentMealName ?? "Måltid uden navn")
-                    .font(.subheadline.weight(.semibold))
-                if meal?.food != nil {
-                    Button("Ret ingredienser") {
-                        focusedField = nil
-                        editsIngredients = true
-                    }.buttonStyle(.borderless).font(.subheadline).frame(minHeight: 44)
+            Text(verbatim: meal?.mealDisplayTitle ?? viewModel.currentMealName ?? "Måltid uden navn")
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Menu {
+                Button(action: openCamera) { Label("Erstat med madfoto", systemImage: "camera") }
+                Button(action: openLibrary) { Label("Erstat fra Min mad", systemImage: "books.vertical") }
+                Divider()
+                Button(role: .destructive) {
+                    focusedField = nil
+                    viewModel.clearMealSelection()
+                } label: {
+                    Label("Ryd måltid og kulhydrater", systemImage: "xmark.circle")
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            Button("Ryd") {
-                focusedField = nil
-                viewModel.clearMealSelection()
-            }.buttonStyle(.borderless).frame(minHeight: 44)
-                .accessibilityLabel("Ryd valgt mad og kulhydrater")
+            } label: {
+                Label("Skift", systemImage: "chevron.down")
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: 44)
+            }
+            .accessibilityLabel("Skift eller ryd måltid")
+            .accessibilityIdentifier("calculator.changeMeal")
+            .layoutPriority(1)
         }
         if let meal, let total = meal.food?.calculatedGrams, let entered = FoodLine.number(viewModel.carbohydratesText) {
             if abs(entered - total) > 0.000001 {
@@ -1026,13 +1039,30 @@ struct PenDoseCalculatorScreen: View {
                       systemImage: "info.circle")
                     .font(.footnote).foregroundStyle(.secondary)
             } else if let summary = meal.portionSummary {
-                Text(meal.food?.parts.count == 1 ? "Portion · " + summary : summary)
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                Text(verbatim: summary)
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !viewModel.fatText.isEmpty || !viewModel.proteinText.isEmpty {
                 Text("Retter du ingredienserne, skal du indtaste fedt og protein igen.")
                     .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        if let review = viewModel.ingredientReview() {
+            foodActions {
+                foodAction("Ret portion", icon: "pencil", id: "calculator.editIngredients") {
+                    focusedField = nil
+                    ingredientDraft = IngredientDraft(review: review, adding: false)
+                }
+                .accessibilityHint("Ret mængder eller skift en ingrediens i dette måltid")
+                if review.canAddIngredient {
+                    foodAction("Tilføj mad", icon: "plus", id: "calculator.addIngredient") {
+                        focusedField = nil
+                        ingredientDraft = IngredientDraft(review: review, adding: true)
+                    }
+                    .accessibilityHint("Tilføj en ingrediens til dette måltid")
+                }
             }
         }
     }
@@ -1045,7 +1075,6 @@ struct PenDoseCalculatorScreen: View {
         // original validation path and make the other choices one tap away.
         let yesterdayFirst = yesterday?.mealName != nil || suggestions.isEmpty
         if count > 0 {
-            Divider()
             if yesterdayFirst, let yesterday { yesterdayMealButton(yesterday) }
             let visible = showsMoreMeals ? suggestions.count : (yesterdayFirst ? 0 : 1)
             ForEach(suggestions.prefix(visible), id: \.objectID) { meal in
@@ -1080,37 +1109,53 @@ struct PenDoseCalculatorScreen: View {
         }
     }
 
-    private var mealDiaryDetails: some View {
+    private var mealOptions: some View {
         let at = viewModel.isPlannedMeal ? viewModel.plannedDate : viewModel.currentTime
         let automatic = MealDiaryCategory.suggested(at: at)
-        return VStack(alignment: .leading, spacing: 8) {
-            Divider()
+        let when = viewModel.isPlannedMeal ? "Kl. " + at.formatted(date: .omitted, time: .shortened) : "Spiser nu"
+        return VStack(alignment: .leading, spacing: 6) {
             DisclosureGroup(isExpanded: $showsMealDetails) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Picker("Kategori", selection: $viewModel.mealCategory) {
-                        Text("Automatisk · \(automatic.title)").tag(nil as MealDiaryCategory?)
-                        ForEach(MealDiaryCategory.allCases, id: \.self) { category in
-                            Text(verbatim: category.title).tag(Optional(category))
+                VStack(alignment: .leading, spacing: 8) {
+                    mealSettings
+                    if !viewModel.carbohydratesText.isEmpty {
+                        Divider()
+                        Picker("Måltid", selection: $viewModel.mealCategory) {
+                            Text("Automatisk · \(automatic.title)").tag(nil as MealDiaryCategory?)
+                            ForEach(MealDiaryCategory.allCases, id: \.self) { category in
+                                Text(verbatim: category.title).tag(Optional(category))
+                            }
                         }
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("calculator.diaryCategory")
+                        Text("Valgfrit til maddagbogen. Fedt og protein påvirker ikke beregningen.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        input("Fedt", unit: "g", text: $viewModel.fatText, field: .fat)
+                        input("Protein", unit: "g", text: $viewModel.proteinText, field: .protein)
                     }
-                    .pickerStyle(.menu)
-                    .accessibilityIdentifier("calculator.diaryCategory")
-                    Text("Fedt og protein er valgfrie og påvirker ikke insulinberegningen. Angiv gram for hele måltidet.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    input("Fedt", unit: "g", text: $viewModel.fatText, field: .fat)
-                    input("Protein", unit: "g", text: $viewModel.proteinText, field: .protein)
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Kategori, fedt og protein").font(.subheadline.weight(.medium))
-                    Text(verbatim: diarySummary(category: viewModel.mealCategory ?? automatic))
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Label(when + " · " + viewModel.mealKind.favoriteLabel.lowercased() + " optagelse",
+                          systemImage: "clock")
+                        .font(.subheadline.weight(.medium))
+                    if viewModel.mealCategory != nil || !viewModel.fatText.isEmpty || !viewModel.proteinText.isEmpty {
+                        Text(verbatim: diarySummary(category: viewModel.mealCategory ?? automatic))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+                .contentShape(Rectangle())
+                .accessibilityHint("Ret spisetid, optagelse eller oplysninger til maddagbogen")
             }
+            .accessibilityIdentifier("calculator.mealOptions")
             .onChange(of: showsMealDetails) { expanded in
                 if !expanded { focusedField = nil }
+            }
+            if viewModel.showsSplitChoice {
+                Toggle("Delt forslag og påmindelse", isOn: Binding(
+                    get: { viewModel.splitRequested }, set: viewModel.chooseMealSplit))
+                    .accessibilityIdentifier("calculator.mealSplit")
             }
             if !viewModel.mealDetailsValid {
                 Label("Angiv 0–500 g med højst to decimaler, eller lad feltet stå tomt.", systemImage: "exclamationmark.triangle")
@@ -1140,11 +1185,6 @@ struct PenDoseCalculatorScreen: View {
         }
         .padding(3)
         .background(Color(.systemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-        if viewModel.showsSplitChoice {
-            Toggle("Delt forslag og påmindelse", isOn: Binding(
-                get: { viewModel.splitRequested }, set: viewModel.chooseMealSplit))
-                .accessibilityIdentifier("calculator.mealSplit")
-        }
         let minutes = Int(viewModel.mealKind.durationMinutes)
         let duration = minutes % 60 == 0 ? "\(minutes / 60) timer" : "\(minutes) min"
         let absorption = Text("Optagelse · \(duration)").font(.footnote).foregroundStyle(.secondary)
@@ -1258,12 +1298,15 @@ struct PenDoseCalculatorScreen: View {
                     let heading = viewModel.showsCombinedInsulinSuggestion
                         ? "Samlet insulinforslag inkl. tidligere mad" : "Forslag nu"
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("\(heading) · \(PenDoseDisplayFormatter.insulinInput(suggestion)) E")
-                            .monospacedDigit()
-                        if automatic {
-                            Label("Udfyldt automatisk", systemImage: "arrow.triangle.2.circlepath")
-                                .font(.footnote).foregroundStyle(.secondary)
+                        if automatic && !viewModel.showsCombinedInsulinSuggestion {
+                            Label("Forslag udfyldt automatisk", systemImage: "pencil")
                                 .accessibilityHint("Ret til den dosis, du faktisk har taget.")
+                        } else {
+                            Text("\(heading) · \(PenDoseDisplayFormatter.insulinInput(suggestion)) E")
+                                .monospacedDigit()
+                            if automatic {
+                                Text("Udfyldt automatisk").font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -1284,10 +1327,13 @@ struct PenDoseCalculatorScreen: View {
             }
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !automatic && viewModel.suggestedUnits != nil && viewModel.isReviewCurrent && !suggestionIsBlocked {
+            // A meal can have a zero suggestion. After clearing a manual entry,
+            // reselecting it is how the user opts back in to automatic updates.
+            if !automatic, let units = viewModel.suggestedUnits, viewModel.isReviewCurrent, !suggestionIsBlocked,
+               units > 0 || !viewModel.insulinToLogText.isEmpty || !viewModel.carbohydratesText.isEmpty {
                 Button {
                     viewModel.copySuggestion()
-                    focusedField = .insulin
+                    focusedField = nil
                 } label: {
                     Text("Brug forslag").font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 12).frame(minHeight: 44)
@@ -1356,8 +1402,8 @@ struct PenDoseCalculatorScreen: View {
     private var cobMetric: some View {
         let evidence = viewModel.isReviewCurrent ? viewModel.calculationDetails?.calculation.cobEvidence : nil
         let value = evidence.map { PenDoseDisplayFormatter.number($0.usedGrams, maxDecimals: 1) } ?? "—"
-        let caption = evidence.map { PenDoseCOBPresentation.usesCGMEstimate($0) ? "COB · CGM-skøn" : "COB · kurve" }
-        return metric(value, unit: "g", caption: caption ?? "COB")
+        let caption = evidence.map { PenDoseCOBPresentation.usesCGMEstimate($0) ? "Aktivt kulhydrat · skøn" : "Aktivt kulhydrat" }
+        return metric(value, unit: "g", caption: caption ?? "Aktivt kulhydrat")
             .accessibilityLabel(PenDoseCOBPresentation.proposalText(evidence))
             .accessibilityHint(evidence.map(PenDoseCOBPresentation.sourceText) ?? "Aktive kulhydrater")
     }
@@ -1460,12 +1506,18 @@ struct PenDoseCalculatorScreen: View {
             } label: {
                 HStack(spacing: 10) {
                     if viewModel.isSaving { ProgressView().tint(.white) }
-                    Text(viewModel.logButtonTitle).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    Text(viewModel.logButtonTitle
+                        .replacingOccurrences(of: " E insulin", with: "\u{00A0}E insulin")
+                        .replacingOccurrences(of: " g kulhydrat", with: "\u{00A0}g kulhydrat"))
+                        .font(.headline).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.roundedRectangle(radius: 16))
+            .accessibilityIdentifier("calculator.logTreatment")
             .disabled(!viewModel.canLog || viewModel.isSaving)
         }
         .padding(.horizontal).padding(.vertical, 12)
@@ -1529,32 +1581,35 @@ struct PenDoseCalculatorScreen: View {
         }
     }
 
-    private var cameraButton: some View {
-        Button {
-            focusedField = nil
-            keepFoodDraft(viewModel)
-            showsFoodCamera = true
-        } label: {
-            Label("Madfoto", systemImage: "camera")
-                .frame(minHeight: 44).contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel("Scan mad")
-        .accessibilityIdentifier("calculator.foodCamera")
+    private func openCamera() {
+        focusedField = nil
+        keepFoodDraft(viewModel)
+        showsFoodCamera = true
     }
 
-    private var favoriteMealsButton: some View {
-        Button {
-            focusedField = nil
-            showsFavoriteMeals = true
-        } label: {
-            Label("Min mad", systemImage: viewModel.selectedFavorite == nil ? "star" : "star.fill")
-                .frame(minHeight: 44).contentShape(Rectangle())
+    private func openLibrary() {
+        focusedField = nil
+        showsFavoriteMeals = true
+    }
+
+    private func foodActions<Actions: View>(@ViewBuilder _ actions: () -> Actions) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { actions() }
+            VStack(spacing: 8) { actions() }
+        }
+    }
+
+    private func foodAction(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel("Min mad, favoritter og kamera")
-        .accessibilityValue(Text(verbatim: viewModel.selectedFavorite?.name ?? ""))
-        .accessibilityIdentifier("calculator.favoriteMeals")
+        .accessibilityIdentifier(id)
     }
 
     private func yesterdayMealButton(_ meal: YesterdayMealShortcut) -> some View {

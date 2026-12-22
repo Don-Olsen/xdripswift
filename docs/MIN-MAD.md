@@ -1,11 +1,23 @@
 # Min mad på iPhone
 
-Vælg **Madfoto** på Hjem for at åbne kameraet eller **Beregner** for at
-indtaste et måltid. Annullering fra kameragenvejen fører tilbage til Hjem.
-Efter godkendelse af madkladden åbner beregneren med aktuelle data.
-**Min mad** på iPhones hjemmeskærm i appen går direkte til biblioteket.
-Når der vises et skøn for hurtige kulhydrater, får det plads i rækken.
-Du kan stadig åbne biblioteket fra beregneren.
+1. Tryk på **Madfoto** på Hjem og tag billedet. Har du spist retten før,
+   kan du gå direkte til **Min mad** i stedet.
+2. Tjek varerne og ret mængderne direkte i listen. Mangler der fx blåbær
+   på din skyr, så tryk på **Tilføj ingrediens**. Skriv mængden af bærrene
+   for sig. Du kan se det samlede kulhydrattal nederst.
+3. Tryk på **Brug i beregneren**. Det åbner en kladde. Tjek mad og eventuelt
+   insulin, og læs hvad der står på **Log** før du registrerer.
+
+Du kan også åbne **Beregner** direkte og skrive kulhydrat, insulin eller begge.
+Felterne beholder deres placering, mens du skriver. Ved åbning fra en
+korrektionsgenvej står insulin øverst. Appen giver aldrig insulin.
+I **Mad og insulin** kan du vælge **Ret portion** eller **Tilføj mad** på
+en ret med ingredienser. **Skift** giver adgang til andre retter og til
+at rydde måltidet. Tryk på rækken med spisetid og optagelse for at ændre dem.
+
+Annullering fra kameragenvejen fører tilbage til Hjem. Når der vises et
+skøn for hurtige kulhydrater, får det plads i genvejsrækken. Du kan altid
+åbne biblioteket fra beregneren.
 
 Tryk på billedet for at se det større. Under **Madfoto → Genkendelse**
 kan du tilvælge [automatisk genkendelse med OpenAI](OPENAI-OG-PROGNOSE.md).
@@ -17,12 +29,10 @@ I den almindelige bolusberegner kan du vælge **Madfoto** eller åbne
 kameraet øverst i **Min mad**.
 Annullering her bevarer den åbne kladde. Pizzapåmindelsens genberegning har
 ingen madindtastning. Ved et kamerafoto kan brugbar LiDAR-dybde og en kendt
-fødevaretæthed give et portionsskøn for én madvare. Under **Jeg spiser** står
-kilden til den valgte vægt. Skriver du selv gram, står der **Indtastet vægt**.
-
-**LiDAR klar** betyder, at kameraet kan levere dybde på det næste billede.
-Det er først ved portionsskønnet, du kan se, om appen faktisk brugte
-dybden. Ved **Kamera uden LiDAR** kan du stadig tage billedet. Hvis
+fødevaretæthed give et portionsskøn for én madvare. Tag billedet lige oppefra.
+Kameraet forsøger automatisk at bruge LiDAR, når det er muligt. Under
+varens navn kan du se kilden til et skøn. Retter du skønnet manuelt, står
+der **Indtastet vægt**. Du kan stadig tage billeder uden LiDAR. Hvis
 kameraet beder dig tage billedet igen, skal du selv trykke på udløseren.
 Når Madfoto lukkes eller appen går i baggrunden, stopper LiDAR-kameraet.
 
@@ -41,7 +51,7 @@ Den fysiske nøjagtighed kræver flere vejede æbler og nye kameraoptagelser.
 [Målt tæthed for æblesorter](https://doi.org/10.1007/s10341-016-0316-4) ·
 [DTU's målinger af fraskåret kernehus m.m., bilag B1 og C1](https://www.food.dtu.dk/-/media/institutter/foedevareinstituttet/publikationer/pub-2023/rapport-naeringsstofindhold-i-frugter.pdf#page=31).
 
-Vælg kamera eller foto. Kontrollér resultatet og tryk **Brug … g i beregneren**.
+Vælg kamera eller foto. Kontrollér resultatet og tryk **Brug i beregneren**.
 Dette erstatter madkladden. Det registrerer ingen behandling. Kontrollér madtype,
 tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
 ændre sig, når gram eller madtype ændres. Der er ingen ny dosisregel.
@@ -52,7 +62,7 @@ tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
 stregkode. En søgning på »blåbær« finder både dine retter med blåbær og
 fødevarer fra Frida. Ryd søgefeltet for at få fanerne tilbage.
 
-- **Ofte** viser fastgjorte favoritter og seneste måltider. Tryk på
+- **Overblik** viser gemte portioner og seneste måltider. Tryk på
   stjernen for at fastgøre eller fjerne en favorit fra listen. Den bliver
   liggende under **Retter** eller **Varer**.
 - **Retter** samler retter med flere ingredienser og favoritter gemt
@@ -70,10 +80,10 @@ en ingrediens. For nogle brødvarer viser menuen også skiver eller styk
 med standardvægt. Vægten kan altid rettes.
 
 **Gem i Min mad** gemmer din ret uden at logge den. Ved én madvare bliver
-den også tilgængelig som ingrediens. Brug **Ny favorit med kulhydrattal**,
+den også tilgængelig som ingrediens. Brug **Gem med kulhydrattal**,
 hvis du kun kender det samlede antal gram kulhydrat.
 
-Tryk på en favorit for at åbne **Din portion**. Du kan ændre mængderne
+Tryk på en gemt ret for at åbne **Ret dagens portion**. Du kan ændre mængderne
 og vælge **Brug i beregneren**. Ændringerne gælder denne kladde og følger
 med i maddagbogen ved Log. Favorittens standardportion bevares. Vælg
 **Gem som ny ret** for at gemme en variant under eget navn. En stregkode
@@ -86,11 +96,15 @@ blyanten og **Gem ændringer**. Tidligere måltider bevares.
   varens navn og den mængde du spiser. Søg derefter efter næste ingrediens,
   og angiv dens mængde. Når en vare indgår i en ret, beholder den sin
   næringsdeklaration. Stregkoden og pakkestørrelsen følger kun enkeltvaren.
-- Giv retten et navn, og tryk **Gem i Min mad** for at gemme ingredienserne
-  uden at registrere et måltid. En gemt ret kan få et nyt navn for at gemme
+- Under **Tidligere valgt sammen** kan der stå op til tre varer fra Frida,
+  som du har gemt sammen med ingredienserne før. Vælg selv varen og
+  indtast dagens mængde.
+- Tryk på **Gem i Min mad** for at navngive og gemme ingredienserne
+  uden at registrere et måltid. På et madfoto finder du knappen under
+  **Flere valg**. En gemt ret kan få et nyt navn for at gemme
   en variant. **Brug i beregneren** overfører summen til kladden.
-  Vælg **Ret ingredienser** under navnet for at tilføje flere eller ændre
-  mængderne. **Luk** bevarer den tidligere kladde i beregneren.
+  Vælg **Ret portion** under navnet for at ændre mængderne.
+  **Luk** bevarer den tidligere kladde i beregneren.
 - Vision læser EAN-8/EAN-13 og tekst lokalt. En entydig stregkode slår kun op i
   egne gemte varer. Tag evt. et nyt foto af næringsdeklarationen og kontrollér
   at den hører til samme kode. Kontrollér altid originaletiketten, også ved genkøb.
@@ -115,7 +129,7 @@ blyanten og **Gem ændringer**. Tidligere måltider bevares.
   vælge standardskiven direkte. Du kan også angive den vejede portion.
 - Ved genkendte frugtstykker eller citrus uden sikkert antal står vægten
   åben. Indtast den spiste vægt, for citrus uden skræl. Hvis der er et
-  fotoskøn, kan du vælge ¼, ½, ¾ eller hele skønnet. En gemt vægt kan
+  fotoskøn, kan du trykke på navnet og vælge ¼, ½, ¾ eller hele skønnet. En gemt vægt kan
   være et særskilt valg. Appen bruger ingen af dem før dit valg. Et foto
   kan stadig forveksle stykker med hel frugt. Kontrollér vægten før brug.
 - Ved ét foto af plausible frugt-, brød- eller pizzavarianter kan uafhængig
@@ -140,8 +154,9 @@ et registreret tidspunkt frem til nu tæller med. Filtrene under
 **Behandlinger** påvirker ikke dagbogen. Hurtige kulhydrater tæller med
 i oversigten, men har ingen genvej til genbrug.
 
-I beregneren kan du åbne **Kategori, fedt og protein**, når du har
-indtastet kulhydrat. Lad kategorien stå på automatisk, eller vælg den selv.
+I beregneren kan du åbne rækken med spisetid og optagelse, når du har
+indtastet kulhydrat. Her kan du vælge kategori og angive fedt og protein.
+Lad kategorien stå på automatisk, eller vælg den selv.
 Auto bruger spisetidspunktet i lokal tid. Morgenmad er fra kl. 05 til før
 11, frokost fra 11 til før 15 og aftensmad fra 17 til før 22. Øvrige
 tidspunkter vises som snack. Fedt og protein er valgfrie gram for hele
@@ -157,7 +172,7 @@ næringsoplysninger for registreringen. En ændring af selve favoritten
 ingredienser.
 
 Med **Brug igen** åbner du en ny kladde i beregneren. Vælg for eksempel
-**Ret ingredienser** for at ændre mængden af blåbær i en ret med skyr.
+**Ret portion** for at ændre mængden af blåbær i en ret med skyr.
 Hvis du tidligere rettede totalen og ingredienserne stadig er uændrede,
 vælger du selv mellem den rettede total og summen af ingredienserne.
 Når mængder eller ingredienser ændres, skal du indtaste eventuelle
@@ -166,15 +181,16 @@ bevares. Tidligere insulin og spisetid kopieres ikke.
 
 ## Genbrug et måltid
 
-I den tomme beregner viser **Brug igen** det nærmeste bekræftede måltid
+I den tomme beregner kan du genbruge det nærmeste bekræftede måltid
 i går inden for en time på hver side af det aktuelle klokkeslæt. Her står
 tidspunktet, det registrerede antal gram kulhydrat og navnet, hvis det kendes.
 Hurtige kulhydrater er fortsat udeladt. Ved tryk kontrolleres måltidet igen.
 Portionen bliver en redigerbar kladde. Det tidligere måltids insulin følger
 aldrig med. Beregnerens almindelige regler for et nyt forslag gælder fortsat.
-**Ryd** fjerner madkladden og en eventuel planlagt spisetid.
+**Skift → Ryd måltid og kulhydrater** fjerner madkladden og en eventuel planlagt spisetid.
 
-Du ser først ét forslag. **Flere måltider** viser de øvrige muligheder.
+Du ser først ét forslag. Et navngivet forslag vises før et måltid fra i går
+uden navn. **Flere måltider** viser de øvrige muligheder.
 Ud over gårsdagens måltid kan der stå op til tre
 navngivne, lokale måltider fra de foregående 90 hele dage. Appen ser højst
 tre timer til hver side af det aktuelle klokkeslæt. Hyppighed, nyere
@@ -184,12 +200,12 @@ faktisk registreret portion. Et billede kræver, at der blev gemt en
 miniature ved det pågældende måltid. Genvejen kontrolleres igen ved tryk.
 Hvis der mangler egnede registreringer, er listen kortere eller skjult.
 
-**Min mad** viser også genvejen. Under **Ofte** står de fastgjorte
-favoritter først. Hvis der er færre end fem, kan nyligt brugte og gemte
-favoritter udfylde resten. Her vises standardportionerne.
-**Senest spist** viser op til tre forskellige navngivne måltider fra
-de seneste syv dage med de registrerede mængder. Ved søgning indgår op
-til seks. Ved tryk kontrollerer appen, at den viste registrering stadig
+**Min mad** viser også genvejen. Under **Overblik** står de fastgjorte
+favoritter først. Her vises op til tre standardportioner ad gangen.
+Vælg **Vis alle gemte** for at folde resten af listen ud.
+**Senest spist** viser først op til tre registreringer med de mængder du
+brugte dengang. Vælg **Vis flere** for at se resten. Ved tryk kontrollerer
+appen, at den viste registrering stadig
 findes og er uændret, før den kopieres til beregneren.
 Det er måltidets gemte favorit-ID, der knytter det til tidligere forløb.
 Ens gram alene er aldrig tilstrækkeligt. Ved et nyt Log følger navnet med
@@ -201,7 +217,7 @@ I Historik kan du vælge **Giv navn** eller stryge en lokal måltidsrække mod
 højre for at ændre navnet. Det ændrer hverken behandlingen, favoritten eller
 en gemt prognose.
 
-På et tallerkenfoto kan du tilvælge **Gem lille foto ved Log nu**.
+På et tallerkenfoto kan du under **Flere valg** vælge **Gem foto i maddagbogen ved Log nu**.
 Tilvalget gælder kun dette billede og er som standard slået fra. En lille
 gengivelse uden originale metadata gemmes i en separat beskyttet fil på
 iPhone ved bekræftet logning af mad nu. Ingen billedkopi ved annullering,
@@ -260,7 +276,7 @@ og gulerødder. Til en hel citrusfrugt tilbød den appelsin og mandarin. På
 offentlige Food-101-billeder kunne den stadig kalde nachos for tacos og foreslå
 en forkert ekstra del til en dessert. Gennemgå derfor delene, også når summen er
 udfyldt. Vægten af en hel citrusfrugt på en køkkenvægt omfatter skrællen.
-Feltet **Jeg spiser uden skræl** gælder den del, man spiser.
+Ved **Uden skræl** skal du angive vægten af den del, man spiser.
 Ingen ændring af måltidsprognoser, aktiv insulin, alarmer eller eksisterende
 registreret insulin. Den normale vej til manuel indtastning er fortsat tilgængelig.
 

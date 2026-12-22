@@ -1,3 +1,17 @@
+## Mad og insulin efter 4404
+
+På iPhone kan man rette gram ud for hver ingrediens, tilføje en vare fra
+beregneren og gemme en ret fra Madfoto under **Flere valg**. **Min mad**
+skelner mellem gemte portioner og tidligere registreringer. Ved genbrug
+følger tidligere insulin aldrig med. Korrektionsgenveje viser insulin først.
+Felterne beholder rækkefølgen under redigering. Beregningsreglerne er uændrede.
+Se [Min mad](MIN-MAD.md).
+
+Lokalt den 22. december 2026 bestod 2.329 XCTest med syntetiske eksempler
+på blandt andet skyr og blåbær. De to test af rækkefølgen efter åbning fra
+appikon og højvarsel fejlede først og bestod efter rettelsen. Test af
+kameraforløbet med et rigtigt måltid og LiDAR på en fysisk iPhone udestår.
+
 <!-- testflight-7.1.1-4404:start -->
 ### TestFlight 7.1.1 (4404)
 

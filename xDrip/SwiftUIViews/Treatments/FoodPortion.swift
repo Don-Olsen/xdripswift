@@ -428,6 +428,37 @@ struct FoodReview {
         return !isPackage || (lines.count == 1 && (packageText.isEmpty || package != nil))
     }
 
+    /// Shortcuts only. A matching meal can suggest a *name*, never a previous
+    /// weight, corrected total, or a new declaration for the food on screen.
+    func companionFoods(in meals: [PenFavoriteMeal]) -> [FoodReference] {
+        guard canAddIngredient, !lines.isEmpty else { return [] }
+        func key(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        var current = [String: FoodBasis]()
+        for line in lines {
+            let name = isPackage && !key(title).isEmpty ? key(title) : key(line.name)
+            guard !name.isEmpty, line.savedBasis, let part = line.part, current[name] == nil else { return [] }
+            current[name] = part.basis
+        }
+        var frequency = [FoodReference: Int]()
+        for meal in meals {
+            guard let food = meal.food, food.parts.count > current.count,
+                  food.correctedGrams == nil, food.calculatedGrams == meal.grams,
+                  current.allSatisfy({ name, basis in
+                      food.parts.contains { key($0.name) == name && $0.basis == basis }
+                  }) else { continue }
+            var seen = Set<Int>()
+            for part in food.parts where current[key(part.name)] == nil {
+                guard let ref = FoodReference.lookup(part.name),
+                      part.basis == FoodBasis(carbs: ref.carbsPer100g, amount: 100, unit: .g),
+                      seen.insert(ref.foodID).inserted else { continue }
+                frequency[ref, default: 0] += 1
+            }
+        }
+        return frequency.sorted {
+            $0.value == $1.value ? $0.key.foodID < $1.key.foodID : $0.value > $1.value
+        }.prefix(3).map(\.key)
+    }
+
     /// Only detach after the user picks an ingredient. A scan of the same barcode
     /// must continue to recall the single product, never its toppings.
     mutating func addIngredient(_ ingredient: FoodLine) {

@@ -115,14 +115,11 @@ import UIKit
                 case .checking:
                     ProgressView()
                 case .ready:
-                    VStack(spacing: 3) {
-                        Text(lidar == nil ? "Kamera uden LiDAR" : "LiDAR klar")
-                        Text(retake ? "Tag billedet igen" : "Stregkode, etiket eller mad · Tag mad lige oppefra")
-                            .font(.footnote)
-                    }
+                    Text(retake ? "Tag billedet igen" : "Tag billedet lige oppefra")
                         .font(.subheadline.weight(.medium))
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 14))
+                        .accessibilityHint(lidar == nil ? "Kamera uden LiDAR" : "LiDAR klar")
                     Button {
                         guard !takingPhoto else { return }
                         if let lidar {

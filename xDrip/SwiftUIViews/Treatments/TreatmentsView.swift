@@ -640,10 +640,12 @@ struct TreatmentsListView: View {
                 }
                 .listRowBackground(Color(.secondarySystemGroupedBackground))
             } header: {
-                HStack {
-                    Text(group.id.title).font(.headline)
-                    Spacer()
-                    Text("\(PenDoseDisplayFormatter.carbs(group.carbs)) g").monospacedDigit()
+                let layout = dynamicTypeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    Text(group.id.title).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                    Text("\(PenDoseDisplayFormatter.carbs(group.carbs)) g kulhydrat")
+                        .font(.subheadline.monospacedDigit()).layoutPriority(1)
                 }
                 .textCase(nil)
                 .accessibilityElement(children: .combine)
@@ -684,6 +686,7 @@ private struct DiaryMealRow: View {
     let onRepeat: () -> Void
     let onName: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var showsDetails = false
 
     private var meal: TreatmentSnapshot { item.treatment }
     private var hasDetails: Bool {
@@ -691,21 +694,17 @@ private struct DiaryMealRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             if hasDetails {
-                DisclosureGroup {
+                DisclosureGroup(isExpanded: $showsDetails) {
                     if let food = item.food {
                         ForEach(food.parts.indices, id: \.self) { index in
                             let part = food.parts[index]
                             LabeledContent {
                                 Text(verbatim: quantity(part))
                             } label: {
-                                Text(verbatim: part.name)
+                                Text(verbatim: MealPlanMetadata.displayName(part.name) ?? "Vare \(index + 1)")
                             }
-                        }
-                        if food.correctedGrams != nil {
-                            Label("Rettet kulhydrattal", systemImage: "pencil")
-                                .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                     if let grams = item.proteinGrams {
@@ -720,39 +719,80 @@ private struct DiaryMealRow: View {
             } else {
                 summary
             }
-            let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
-                : AnyLayout(HStackLayout(spacing: 16))
-            layout {
-                if item.canReuse {
-                    Button(action: onRepeat) {
-                        Label("Brug igen", systemImage: "arrow.uturn.forward").frame(minHeight: 44)
+            if item.canReuse || meal.canNameMeal {
+                let layout = dynamicTypeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    if item.canReuse {
+                        Button(action: onRepeat) {
+                            Label("Brug igen", systemImage: "arrow.uturn.forward")
+                                .padding(.horizontal, 12).frame(minHeight: 44)
+                                .background(Color.accentColor.opacity(0.13), in: Capsule())
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityHint("Åbner måltidet som en ny kladde i beregneren uden tidligere insulin.")
                     }
-                    .accessibilityHint("Åbner måltidet som en ny kladde i beregneren uden tidligere insulin.")
+                    if meal.canNameMeal {
+                        Button(action: onName) {
+                            Text(meal.mealName == nil ? "Giv navn" : "Ret navn")
+                                .padding(.horizontal, 6).frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                    }
                 }
-                if meal.canNameMeal {
-                    Button(meal.mealName == nil ? "Giv navn" : "Ret navn", action: onName)
-                        .frame(minHeight: 44)
-                }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.borderless)
             }
-            .font(.subheadline.weight(.medium))
-            .buttonStyle(.borderless)
         }
         .padding(.vertical, 4)
     }
 
     private var summary: some View {
-        HStack(spacing: 10) {
-            MealThumbnail(data: meal.mealThumbnail)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: meal.mealName ?? (meal.mealKind == .fast ? "Hurtige kulhydrater" : "Måltid uden navn"))
-                    .font(.headline)
-                Text("Kl. \(meal.timeString) · \(PenDoseDisplayFormatter.carbs(meal.rawValue)) g kulhydrat")
-                    .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+        let preview = portionPreview
+        let name = meal.mealName ?? (meal.mealKind == .fast ? "Hurtige kulhydrater" : nil)
+        let layout = dynamicTypeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 6) {
+            layout {
+                Text("Kl. \(meal.timeString)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("\(PenDoseDisplayFormatter.carbs(meal.rawValue)) g kulhydrat")
+                    .font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(Color.accentColor)
+                    .layoutPriority(1)
+            }
+            HStack(alignment: .top, spacing: 10) {
+                MealThumbnail(data: meal.mealThumbnail)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: name ?? preview ?? "Måltid uden navn").font(.headline)
+                    if let preview, name != nil, !showsDetails {
+                        Text(verbatim: preview).font(.subheadline).foregroundStyle(.secondary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    }
+                    if item.food?.correctedGrams != nil {
+                        Label("Rettet kulhydrattal", systemImage: "pencil")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+
+    // Amounts describe the logged food. Even after a correction, the total above
+    // always comes from the treatment, never a sum or today's favorite.
+    private var portionPreview: String? {
+        guard let parts = item.food?.parts, !parts.isEmpty else { return nil }
+        let first = parts.prefix(2).enumerated().map { index, part in
+            let amount = quantity(part)
+            let name = MealPlanMetadata.displayName(part.name)
+            if parts.count == 1, name == nil || name == meal.mealName {
+                return part.basis.unit == .portion ? amount : "Portion · " + amount
+            }
+            return amount + " " + (name ?? "vare \(index + 1)")
+        }
+        let remaining = parts.count - first.count
+        return first.joined(separator: " · ") + (remaining > 0 ? " · +\(remaining)" : "")
     }
 
     private func quantity(_ part: FoodPortion.Part) -> String {

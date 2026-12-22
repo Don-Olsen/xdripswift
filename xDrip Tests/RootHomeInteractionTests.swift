@@ -3555,6 +3555,61 @@ extension RootHomeInteractionTests {
         }
     }
 
+    @MainActor
+    func testSelectedMealKeepsPortionsAndManualFieldsOnNarrowCalculator() async throws {
+        let harness = try HostedHomeCalculatorHarness(attachRootImmediately: false)
+        defer { harness.finish() }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        defer { previous?.makeKey() }
+        let portion = FoodPortion(parts: [
+            .init(name: "Skyr", basis: .init(carbs: 4, amount: 100, unit: .g), quantity: 200),
+            .init(name: "Blåbær", basis: .init(carbs: 10.5, amount: 100, unit: .g), quantity: 21)
+        ])
+        let meal = PenFavoriteMeal(name: "Skyr med blåbær", grams: try XCTUnwrap(portion.calculatedGrams),
+                                   kind: .normal, food: portion)
+        for (width, scheme) in [(CGFloat(430), ColorScheme.dark), (CGFloat(320), ColorScheme.light)] {
+            let model = PenDoseCalculatorViewModel(coreDataManager: harness.core, profileProvider: { .prefilledUnconfirmed })
+            model.insulinToLogText = "1,5"
+            XCTAssertTrue(model.useLibraryPortion(meal, original: nil))
+            let appeared = expectation(description: "Selected meal at \(width) pt")
+            let screen = PenDoseCalculatorScreen(coreDataManager: harness.core, viewModel: model,
+                onSave: { XCTFail("Rendering must not log a treatment") }, onCancel: {})
+                .environment(\.locale, Locale(identifier: "da_DK"))
+                .environment(\.colorScheme, scheme)
+                .environment(\.dynamicTypeSize, .large)
+                .onAppear { appeared.fulfill() }
+            let host = UIHostingController(rootView: screen)
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: width, height: width == 320 ? 680 : 932)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            await fulfillment(of: [appeared], timeout: 2)
+            try await Task.sleep(nanoseconds: 200_000_000)
+            host.view.layoutIfNeeded()
+            let scroll = try XCTUnwrap(calculatorScrollView(in: host.view))
+            XCTAssertLessThanOrEqual(scroll.contentSize.width, scroll.bounds.width + 1)
+            let fields = calculatorTextFields(in: host.view)
+            let values = fields.compactMap(\.text)
+            XCTAssertTrue(values.contains(meal.gramsInput))
+            XCTAssertTrue(values.contains("1,5"))
+            let foodField = try XCTUnwrap(fields.first { $0.placeholder == "0" })
+            let insulinField = try XCTUnwrap(fields.first { $0.placeholder == "0,0" })
+            XCTAssertLessThan(foodField.convert(foodField.bounds, to: host.view).minY,
+                              insulinField.convert(insulinField.bounds, to: host.view).minY)
+            XCTAssertEqual(model.ingredientReview()?.portion?.parts, portion.parts)
+            XCTAssertNil(model.confirmationDraft)
+            addCalculatorLayoutAttachment(host.view, name: "Synthetic selected meal \(Int(width))pt \(scheme)")
+        }
+        XCTAssertTrue(try harness.core.mainManagedObjectContext.fetch(TreatmentEntry.fetchRequest()).isEmpty)
+        XCTAssertFalse(harness.core.mainManagedObjectContext.hasChanges)
+    }
+
     /// Mount the real screen: no treatment or dose is created by this presentation check.
     @MainActor
     func testRenderCalculatorStatusAtSmallWidthAndWithFocusedInput() async throws {

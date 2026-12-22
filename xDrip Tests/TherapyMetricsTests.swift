@@ -2793,6 +2793,27 @@ private actor DelayedPenDoseSnapshotFeed {
         XCTAssertEqual(viewModel.calculationDetails?.newCarbsGrams, 60)
     }
 
+    func testLogLabelDistinguishesMealsInsulinAndBothWithoutLogging() {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let profile = confirmedProfile()
+        let model = PenDoseCalculatorViewModel(coreDataManager: core,
+            profileProvider: { profile }, sourceReadyOverride: { true })
+        model.start()
+        defer { model.stop() }
+        model.insulinToLogText = "0"
+        model.carbohydratesText = "20"
+        XCTAssertEqual(model.logButtonTitle, "Log kun mad · 20 g kulhydrat")
+        model.insulinToLogText = "2"
+        let units = PenDoseDisplayFormatter.insulin(2)
+        XCTAssertEqual(model.logButtonTitle, "Log 20 g kulhydrat og \(units) E insulin")
+        model.carbohydratesText = ""
+        XCTAssertEqual(model.logButtonTitle, "Log \(units) E insulin")
+        model.insulinToLogText = "?"
+        XCTAssertFalse(model.canLog)
+        XCTAssertEqual(model.logButtonTitle, model.logValidationMessage)
+        XCTAssertTrue(TreatmentEntryAccessor(coreDataManager: core).getLatestTreatments(howOld: nil).isEmpty)
+    }
+
     func testPlannedPizzaAutofillCopiesTheAlreadySplitPenSuggestion() async throws {
         let defaults = UserDefaults.standard
         let keys = [PizzaSplitSettings.enabledKey, PizzaSplitSettings.percentageKey,

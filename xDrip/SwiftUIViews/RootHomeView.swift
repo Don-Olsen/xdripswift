@@ -1472,6 +1472,7 @@ struct RootHomeView: View {
             PenDoseCalculatorScreen(coreDataManager: coreDataManager,
                 refreshRequestRevision: penCalculatorQuickActionDeliveryRevision,
                 startsCartridgeChange: opensCalculatorForCartridgeChange,
+                startsWithCorrection: penCalculatorQuickActionRequest != nil,
                 startsInLibrary: startsInLibrary,
                 viewModel: reviewedFoodCalculator,
                 keepFoodDraft: { foodLaunch = .reviewed($0) },

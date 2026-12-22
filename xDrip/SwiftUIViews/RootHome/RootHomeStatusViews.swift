@@ -158,13 +158,13 @@ struct RootHomeEntryActions: View {
                 .accessibilityAction(named: Text(RootHomeText.label("homeFoodPhoto", "Food photo"))) { openFoodCamera() }
                 .accessibilityIdentifier("home.bolusCalculator")
             Button(action: openFoodCamera) {
-                entryLabel("camera", text: RootHomeText.label("homeFoodPhoto", "Food photo"), prominent: false)
+                entryLabel("camera.fill", text: RootHomeText.label("homeFoodPhoto", "Food photo"), prominent: false)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("home.foodCamera")
             if estimate == nil {
                 Button(action: openMeals) {
-                    entryLabel("star", text: RootHomeText.label("homeMeals", "My food"), prominent: false)
+                    entryLabel("books.vertical.fill", text: RootHomeText.label("homeMeals", "My food"), prominent: false)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("home.meals")
