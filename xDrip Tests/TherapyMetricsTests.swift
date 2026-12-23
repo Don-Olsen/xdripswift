@@ -4134,6 +4134,45 @@ final class TreatmentListRefreshTests: XCTestCase {
         var count: Int { TreatmentEntryAccessor(coreDataManager: core).getLatestTreatments(howOld: nil).count }
     }
 
+    func testFoodOnlyDiaryReuseAfterEditingCarbsUsesNewTotalAndNeverTheLinkedDose() throws {
+        let f = try Fixture(); defer { f.cleanup() }
+        let meal = f.meal(22)
+        let bolus = TreatmentEntry(date: meal.date, value: 3, treatmentType: .Insulin,
+            nightscoutEventType: nil, enteredBy: "Synthetic test",
+            nsManagedObjectContext: f.core.mainManagedObjectContext)
+        let id = try XCTUnwrap(meal.localTreatmentUUID)
+        let bolusID = UUID().uuidString
+        bolus.localTreatmentUUID = bolusID
+        try f.core.mainManagedObjectContext.obtainPermanentIDs(for: [meal, bolus])
+        f.save()
+        let store = MealPlanMetadataStore(directory: f.directory)
+        let food = FoodPortion(parts: [
+            .init(name: "Havregryn", basis: .init(carbs: 55, amount: 100, unit: .g), quantity: 40)
+        ])
+        try store.stage(.init(mealUUID: id, bolusUUID: bolusID, loggedAt: meal.date,
+            plannedAt: nil, grams: 22, pizzaSettings: nil, mealKind: .normal,
+            diary: .init(food: food, proteinGrams: 6, fatGrams: 3)))
+        meal.value = 25
+        f.save()
+        XCTAssertNil(MealPlanReminderCoordinator.refresh(coreDataManager: f.core, mealUUID: id, store: store))
+        let vm = PenDoseCalculatorViewModel(coreDataManager: f.core,
+            logJournal: PenDoseLogJournal(directory: f.directory), metadataStore: store,
+            automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true, foodOnly: true,
+            mealShortcutDefaults: f.defaults, mealShortcutTherapyManager: f.manager)
+        defer { vm.stop() }
+        XCTAssertTrue(vm.useDiaryMeal(meal, now: f.now))
+        XCTAssertEqual(vm.carbohydratesText, "25")
+        XCTAssertEqual(vm.currentMealName, "Havregryn")
+        XCTAssertEqual(vm.editableMeal?.food?.parts, food.parts)
+        XCTAssertEqual(vm.ingredientReview()?.previousGrams, 25)
+        XCTAssertTrue(vm.proteinText.isEmpty && vm.fatText.isEmpty)
+        XCTAssertTrue(vm.foodOnly)
+        XCTAssertFalse(vm.usesAutomaticMealDose)
+        XCTAssertTrue(vm.insulinToLogText.isEmpty)
+        XCTAssertNil(vm.confirmationDraft)
+        XCTAssertEqual(f.count, 2)
+    }
+
     func testDiaryKeepsWeighedIngredientsAndAllowsIndependentReuseWithoutInsulin() throws {
         let f = try Fixture(); defer { f.cleanup() }
         let meal = f.meal(10.1)

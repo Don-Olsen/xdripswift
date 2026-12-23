@@ -21,8 +21,12 @@ spørgsmål og statistikken virker uafhængigt af serveren.
   Registrerede ansigter, dokumenter og etiketter udelukker automatisk deling.
   Kontrollen kan overse noget. Undgå altid private oplysninger i billedet.
   OpenAI foreslår navne og markerer tvivl og delvise portioner. Telefonen
-  slår maden op og beregner mængder og kulhydrater lokalt. Ved forbindelsesfejl
-  bruges iPhones forslag. Ved et tomt svar kan du selv tilføje maden.
+  slår maden op og beregner mængder og kulhydrater lokalt. De to dele kører
+  samtidig efter billedkontrollen. Kommer navnene først, kan du selv angive
+  mængder med det samme eller vente på portionsskønnet. Efter seks sekunder
+  kan entydige lokale forslag vises, hvis serveren stadig arbejder. Et sent
+  svar overskriver ikke kladden. Ved forbindelsesfejl bruges iPhones forslag.
+  Hvis OpenAI svarer, at billedet ikke viser mad, kan du selv tilføje maden.
   Kladden registreres aldrig automatisk. Uden tilvalg kan du sende ét foto
   med **Få forslag fra OpenAI** og selv vælge at erstatte kladden.
 - **Spørg om prognosen** har lokale knapper og et tekstfelt til korte

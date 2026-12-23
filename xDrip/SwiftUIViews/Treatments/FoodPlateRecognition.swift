@@ -222,9 +222,10 @@ enum FoodPlateRecognition {
             "rugbrød med kerner" if baked seeds are visible.
             Keep toppings on pizza or smørrebrød with the dish. Use one specific
             Danish dish name when clear. List loose foods lying beside it separately.
-            When distinct loose berries rest on yogurt, label the plain dairy base
-            and the berries separately, once each. Never also list a combined dish.
-            Do not infer the type of yogurt, its flavor or sweetness from its color.
+            Separate clearly visible loose additions even when served on a base,
+            such as fruit on dairy or seeds on a salad. Count each food once.
+            Never list both a combined dish and its components. Do not infer a
+            specific variety, flavor or sweetness from color alone.
             Only use a vocabulary name verbatim if clearly the same visible food.
             Describe visible preparation when clear, e.g. kogte kartofler or rå gulerødder.
             Count separate bread slices as slices, never as loaves. Omit the count
@@ -531,7 +532,7 @@ private struct PlateLabels {
 @available(iOS 27.0, *)
 @Generable
 private struct PlateLabel {
-    @Guide(description: "One short Danish name using letters and spaces. Keep baked-in seeds and pizza toppings with the dish. List loose berries on dairy separately.")
+    @Guide(description: "One short Danish name using letters and spaces. Keep baked-in seeds and pizza toppings with the dish. Separate distinct side dishes and loose additions.")
     var name: String
     @Guide(description: "Number of clearly separate whole items only. Omit if uncertain, mixed or not countable.")
     var count: Int?

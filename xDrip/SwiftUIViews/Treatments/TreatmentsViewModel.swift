@@ -586,6 +586,7 @@ struct MealDiaryDay {
         let food: FoodPortion?
         let proteinGrams: Double?
         let fatGrams: Double?
+        let isOriginalPortion: Bool
         var id: NSManagedObjectID { treatment.objectID }
         var canReuse: Bool {
             treatment.mealKind != .fast && treatment.rawValue <= 500 &&
@@ -612,9 +613,10 @@ struct MealDiaryDay {
             let plan = row.localTreatmentUUID.flatMap { plans[$0] }
             let category = plan?.category ?? .suggested(at: row.date, calendar: calendar)
             let matches = plan?.lastStoredMealGrams == row.rawValue
+            let details = matches ? plan?.diary : nil
             let item = Item(treatment: row, food: plan?.validFood(for: row.rawValue),
-                            proteinGrams: matches ? plan?.proteinGrams : nil,
-                            fatGrams: matches ? plan?.fatGrams : nil)
+                            proteinGrams: details?.proteinGrams, fatGrams: details?.fatGrams,
+                            isOriginalPortion: matches && plan?.diaryReferenceGrams != nil)
             byCategory[category, default: []].append(item)
         }
         groups = MealDiaryCategory.allCases.compactMap { category in

@@ -49,6 +49,17 @@ test("Danish spelling matches local food names and preserves preparation and unc
   await send({ image }, 502);
 });
 
+test("meal prompt separates sides without counting the same food twice", async () => {
+  const dinner = { foods: ["Kylling", "Kogte kartofler", "Gulerødder"].map(name =>
+    ({ name, partial: false, uncertain: false })), isolated: false };
+  response = completed(dinner);
+  assert.deepEqual(await send({ image }), dinner);
+  const { instructions } = JSON.parse(calls[0].options.body);
+  assert.match(instructions, /side dishes/);
+  assert.match(instructions, /Never list both a dish and its components/);
+  assert.match(instructions, /No amounts, nutrition, brand guesses or hidden ingredients/);
+});
+
 test("only fixed endpoint and validated JPEG are forwarded, no user headers", async () => {
   response = completed(plate);
   assert.deepEqual(await send({ image }, 200, {}, { headers: { ...headers, "x-extra": "discard" } }), plate);

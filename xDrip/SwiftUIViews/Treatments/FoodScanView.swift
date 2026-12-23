@@ -16,10 +16,55 @@ struct AutomaticMealPhoto {
         return true
     }
 
-    // A valid empty answer means no food. Only a failed request falls back to local guesses.
-    static func result(local: [FoodPlateItem], remote: Data?) -> (items: [FoodPlateItem], source: Source) {
-        guard let remote, let items = try? MealAssistantRelay.items(remote) else { return (local, .fallback) }
-        return (FoodPlateRecognition.combiningAutomaticItems(items, local: local), .openAI)
+    enum Event: Sendable { case local([FoodPlateItem]), remote(Data?), allowLocalFallback }
+
+    /// Keep a head start for OpenAI, but never hold a usable local answer for
+    /// the entire network timeout. An explicit no-food response is authoritative.
+    struct Answers {
+        private var local: [FoodPlateItem]?
+        private var receivedReply = false
+        private var canFallBack = false
+        private(set) var earlyNames: [FoodPlateItem] = []
+        private var finished = false
+
+        mutating func receive(_ event: Event) -> (items: [FoodPlateItem], source: Source)? {
+            guard !finished else { return nil }
+            switch event {
+            case .allowLocalFallback:
+                canFallBack = true
+            case .local(let items):
+                local = items
+            case .remote(let response):
+                receivedReply = true
+                if let response, let items = try? MealAssistantRelay.items(response) {
+                    if items.isEmpty {
+                        finished = true
+                        return ([], .openAI)
+                    }
+                    earlyNames = items
+                }
+            }
+            guard let local else { return nil }
+            if !receivedReply {
+                // Placeholders and ambiguous names benefit most from waiting
+                // for the server. They are not a faster usable draft.
+                guard canFallBack, !local.isEmpty, local.allSatisfy({
+                    !$0.needsIdentityChoice && FoodReference.lookup($0.name) != nil
+                }) else { return nil }
+            }
+            finished = true
+            guard !earlyNames.isEmpty else { return (local, .fallback) }
+            return (FoodPlateRecognition.combiningAutomaticItems(earlyNames, local: local), .openAI)
+        }
+    }
+
+    /// The user chose to type portions before the device finished. Do not
+    /// prefill grams from defaults, prior portions or unchecked depth.
+    static func manualPortions(for names: [FoodPlateItem]) -> FoodReview {
+        let items = FoodPlateRecognition.combiningAutomaticItems(names, local: [])
+        var draft = FoodReview(label: .init(), meals: [], items: items)
+        for i in draft.lines.indices { draft.lines[i].quantity = "" }
+        return draft
     }
 }
 
@@ -28,6 +73,8 @@ struct FoodScanView: View {
     // “Min mad” already has the library. Direct camera entry needs it only after capture.
     @State var meals: [PenFavoriteMeal]? = nil
     var preparation: FoodCameraPreparation? = nil
+    var logFoodOnly: ((PenFavoriteMeal, PenFavoriteMeal?) -> Bool)? = nil
+    var addingFromCamera = false
     let cancel: () -> Void
     let select: (PenFavoriteMeal, PenFavoriteMeal?) -> Void
     @State private var readFailed = false
@@ -41,7 +88,7 @@ struct FoodScanView: View {
     @State private var photoServer: MealAssistantRelay?
     @State private var automatic = AutomaticMealPhoto()
     @State private var photoSource: AutomaticMealPhoto.Source?
-    @State private var waitingForServer = false
+    @State private var earlyNames: [FoodPlateItem] = []
 
     private var dishes: [PenFavoriteMeal] { meals?.filter { $0.food?.barcode == nil } ?? [] }
 
@@ -61,13 +108,13 @@ struct FoodScanView: View {
                         return AnyView(MealPhotoAssistant(draft: binding, preview: preview, depth: depth, meals: meals ?? []))
                     }
                     return AnyView(EmptyView())
-                }, cancel: cancel, retake: { code in
+                }, logFoodOnly: logFoodOnly, addingFromCamera: addingFromCamera, cancel: cancel, retake: { code in
                     pendingCode = code
                     // Pick up any dish saved in the previous review.
                     meals = nil
                     useCloudForPhoto = false
                     photoSource = nil
-                    waitingForServer = false
+                    earlyNames = []
                     preview = nil
                     photo = nil
                     depth = nil
@@ -86,13 +133,23 @@ struct FoodScanView: View {
             } else if let photo, let meals {
                 let id = request
                 VStack(spacing: 24) {
-                    ProgressView(waitingForServer ? "Genkender mad med OpenAI…" : "Ser på billedet…")
-                    Button("Indtast selv") {
+                    if !earlyNames.isEmpty {
+                        Text(earlyNames.map(\.name).joined(separator: ", "))
+                            .font(.headline).multilineTextAlignment(.center).lineLimit(4)
+                    }
+                    ProgressView(earlyNames.isEmpty ? "Finder maden…" : "Vurderer portionen…")
+                    Button(earlyNames.isEmpty ? "Indtast selv" : "Angiv mængder selv") {
+                        guard id == request, review == nil else { return }
                         request = UUID()
-                        if photoSource == .openAI || photoSource == .fallback { photoSource = .interrupted }
-                        waitingForServer = false
-                        if pendingCode != nil { self.photo = nil; depth = nil }
-                        review = FoodReview(label: .init(barcode: pendingCode), meals: meals)
+                        if pendingCode != nil || preview != nil { self.photo = nil }
+                        depth = nil
+                        if earlyNames.isEmpty {
+                            review = FoodReview(label: .init(barcode: pendingCode), meals: meals)
+                        } else {
+                            photoSource = .openAI
+                            review = AutomaticMealPhoto.manualPortions(for: earlyNames)
+                            earlyNames = []
+                        }
                     }
                     Button("Annuller") {
                         request = UUID()
@@ -100,59 +157,8 @@ struct FoodScanView: View {
                         cancel()
                     }
                 }
-                .task(id: id) {
-                    let scan = try? await FoodLabelReader.read(photo)
-                    var label = scan ?? FoodLabelRead()
-                    guard !Task.isCancelled, id == request else { return }
-                    let attachCode = pendingCode != nil && label.barcode == nil && label.basis != nil && !label.ambiguous
-                    if attachCode { label.barcode = pendingCode }
-                    var items = [FoodPlateItem]()
-                    if label.barcode == nil && label.evidence == nil && !label.ambiguous &&
-                        label.basis == nil && pendingCode == nil {
-                        let names = dishes.map(\.name)
-                        let appleCloud = useCloudForPhoto
-                        async let local = try? FoodPlateRecognition.recognize(photo, names: names, useCloud: appleCloud)
-                        if !appleCloud, let server = photoServer, server.recognizesAutomatically {
-                            if photoSource == nil { photoSource = .localOnly }
-                            if automatic.begin(id: id, server: server, label: scan, pendingCode: pendingCode, appleCloud: appleCloud),
-                               let pixels = await Self.reviewPreview(photo),
-                               await FoodPlateRecognition.isShareablePlate(pixels),
-                               !Task.isCancelled, id == request,
-                               let jpeg = MealPhotoAssistant.jpeg(UIImage(cgImage: pixels)) {
-                                // Cancellation can stop a reply, but cannot undo an upload.
-                                photoSource = .interrupted
-                                waitingForServer = true
-                                let response = try? await server.send(.photo(jpeg), automaticPhoto: true)
-                                guard !Task.isCancelled, request == id else { return }
-                                waitingForServer = false
-                                let result = AutomaticMealPhoto.result(local: await local ?? [], remote: response)
-                                guard !Task.isCancelled, request == id else { return }
-                                photoSource = result.source
-                                items = result.items
-                            } else {
-                                items = await local ?? []
-                            }
-                        } else {
-                            items = await local ?? []
-                        }
-                    }
-                    guard !Task.isCancelled, id == request else { return }
-                    var draft = FoodReview(label: label, meals: meals, items: items,
-                                           volumeML: depth?.moundML, wholeFruitML: depth?.wholeFruitML)
-                    if !draft.isPackage {
-                        let pixels = await Self.reviewPreview(photo)
-                        guard !Task.isCancelled, id == request else { return }
-                        preview = pixels.map { UIImage(cgImage: $0) }
-                    }
-                    if let pendingCode, let new = label.barcode, new != pendingCode {
-                        draft.replacedCode = pendingCode
-                    }
-                    draft.needsConfirmationOfCode = attachCode || draft.replacedCode != nil
-                    self.photo = nil
-                    // Retain only the geometric result for a second, explicitly selected review.
-                    if draft.isPackage { depth = nil }
-                    self.review = draft
-                }
+                .padding()
+                .task(id: id) { await scan(photo, meals: meals, id: id) }
             } else {
                 FoodCaptureView(preparation: preparation, onCapture: { data, measurement in
                     if meals == nil {
@@ -164,6 +170,81 @@ struct FoodScanView: View {
                 }, onCancel: cancel, useCloudForPhoto: $useCloudForPhoto, photoServer: $photoServer)
             }
         }
+    }
+
+    @MainActor private func scan(_ data: Data, meals: [PenFavoriteMeal], id: UUID) async {
+        let appleCloud = useCloudForPhoto
+        let server = !appleCloud && pendingCode == nil && photoServer?.recognizesAutomatically == true
+            ? photoServer : nil
+        // Both checks run locally. Neither path can upload anything by itself.
+        async let prepared = Self.preparePreview(data, checkSharing: server != nil)
+        let scan = try? await FoodLabelReader.read(data)
+        guard !Task.isCancelled, id == request else { return }
+        var label = scan ?? FoodLabelRead()
+        let attachCode = pendingCode != nil && label.barcode == nil && label.basis != nil && !label.ambiguous
+        if attachCode { label.barcode = pendingCode }
+        if label.barcode != nil || label.evidence != nil || label.ambiguous || label.basis != nil || pendingCode != nil {
+            var draft = FoodReview(label: label, meals: meals)
+            if let pendingCode, let new = label.barcode, new != pendingCode { draft.replacedCode = pendingCode }
+            draft.needsConfirmationOfCode = attachCode || draft.replacedCode != nil
+            if !draft.isPackage {
+                let pixels = await prepared
+                guard !Task.isCancelled, id == request else { return }
+                preview = pixels.image.map { UIImage(cgImage: $0) }
+            }
+            depth = nil
+            photo = nil
+            review = draft
+            return
+        }
+
+        let names = dishes.map(\.name)
+        let pixels = await prepared
+        guard !Task.isCancelled, id == request else { return }
+        preview = pixels.image.map { UIImage(cgImage: $0) }
+        if server != nil, photoSource == nil { photoSource = .localOnly }
+        if let server, pixels.shareable, let preview,
+           automatic.begin(id: id, server: server, label: scan, pendingCode: pendingCode, appleCloud: appleCloud),
+           let jpeg = MealPhotoAssistant.jpeg(preview) {
+            // Cancellation can stop a reply, but cannot undo an upload.
+            photoSource = .interrupted
+            await withTaskGroup(of: AutomaticMealPhoto.Event.self) { group in
+                group.addTask { .remote(try? await server.send(.photo(jpeg), automaticPhoto: true)) }
+                group.addTask { .local((try? await FoodPlateRecognition.recognize(data, names: names)) ?? []) }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    return .allowLocalFallback
+                }
+                defer { group.cancelAll() }
+                var answers = AutomaticMealPhoto.Answers()
+                for await event in group {
+                    guard !Task.isCancelled, id == request else { return }
+                    if let result = answers.receive(event) {
+                        // Publish before waiting for cancelled model/network work to unwind.
+                        photoSource = result.source
+                        earlyNames = []
+                        photo = nil
+                        review = FoodReview(label: label, meals: meals, items: result.items,
+                                            volumeML: depth?.moundML, wholeFruitML: depth?.wholeFruitML)
+                        return
+                    }
+                    earlyNames = answers.earlyNames
+                }
+            }
+        } else {
+            let items = try? await FoodPlateRecognition.recognize(data, names: names, useCloud: appleCloud)
+            guard !Task.isCancelled, id == request else { return }
+            photo = nil
+            review = FoodReview(label: label, meals: meals, items: items ?? [],
+                                volumeML: depth?.moundML, wholeFruitML: depth?.wholeFruitML)
+        }
+    }
+
+    nonisolated private static func preparePreview(_ data: Data, checkSharing: Bool) async
+        -> (image: CGImage?, shareable: Bool) {
+        guard let pixels = await reviewPreview(data) else { return (nil, false) }
+        guard checkSharing else { return (pixels, false) }
+        return (pixels, await FoodPlateRecognition.isShareablePlate(pixels))
     }
 
     @ViewBuilder private func sourceLabel(_ source: AutomaticMealPhoto.Source) -> some View {
@@ -203,6 +284,8 @@ struct FoodReviewView: View {
     var library = false
     @State var editingFavorite: PenFavoriteMeal? = nil
     var store = PenFavoriteMealStore(defaults: .standard)
+    var logFoodOnly: ((PenFavoriteMeal, PenFavoriteMeal?) -> Bool)? = nil
+    var addingFromCamera = false
     let cancel: () -> Void
     let retake: ((String?) -> Void)?
     let select: (PenFavoriteMeal, PenFavoriteMeal?) -> Void
@@ -212,6 +295,12 @@ struct FoodReviewView: View {
     @State private var requestedPortion: UUID?
     @State private var addedIngredientID: UUID?
     @State private var saveFailed = false
+    @State private var logFailed = false
+    @State private var logging = false
+    @State private var ingredientCamera = false
+    @State private var capturedIngredient: PenFavoriteMeal?
+    @State private var photoAddIssue: FoodReview.PhotoAddIssue?
+    @State private var confirmRetake = false
     @State private var namingCopy = false
     @State private var copyName = ""
     @State private var confirmDelete = false
@@ -244,6 +333,26 @@ struct FoodReviewView: View {
 
     var body: some View {
         NavigationStack { reviewForm }
+            .disabled(logging)
+            .alert("Kunne ikke bekræfte registreringen", isPresented: $logFailed) {
+                Button("OK") {}
+            } message: { Text("Tjek Historik, før du prøver igen.") }
+            .alert(item: $photoAddIssue) { issue in
+                Alert(title: Text("Fotoet blev ikke tilføjet"), message: Text(issue.rawValue))
+            }
+            .sheet(isPresented: $ingredientCamera, onDismiss: {
+                // Report conflicts only after the nested camera is out of the way.
+                guard let capturedIngredient else { return }
+                self.capturedIngredient = nil
+                photoAddIssue = review.appendPhoto(capturedIngredient)
+            }) {
+                // Keep the nested camera out of the parent review's view type.
+                AnyView(FoodScanView(addingFromCamera: true, cancel: { ingredientCamera = false }) { meal, _ in
+                    guard ingredientCamera else { return }
+                    capturedIngredient = meal
+                    ingredientCamera = false
+                })
+            }
             .sheet(isPresented: $showFullPhoto) {
                 if let preview {
                     NavigationStack {
@@ -273,8 +382,11 @@ struct FoodReviewView: View {
     }
 
     private var mealNameField: some View {
-        TextField(review.reviewedMeal()?.name ?? "Navn på måltidet (valgfrit)", text: $review.title, axis: .vertical)
-            .font(.headline).lineLimit(1...3).frame(minHeight: 44)
+        let proposed = review.reviewedMeal()?.name
+        return TextField("Navn på måltidet", text: $review.title,
+                         prompt: Text(proposed ?? "Navn på måltidet (valgfrit)")
+                            .foregroundColor(proposed == nil ? .secondary : .primary), axis: .vertical)
+            .font(.title3.bold()).lineLimit(1...3).frame(minHeight: 44)
             .accessibilityLabel("Navn på måltidet")
             .accessibilityIdentifier("food.mealName")
     }
@@ -319,6 +431,7 @@ struct FoodReviewView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                if !addingFromCamera { favoriteButton }
             }
         }
         .listRowBackground(Color.clear)
@@ -363,6 +476,10 @@ struct FoodReviewView: View {
                         }
                     }
                     ingredientRows
+                    if logFoodOnly != nil, editingFavorite == nil, !addingFromCamera,
+                       let meal = review.reviewedMeal(forCalculator: true) {
+                        insulinAction(meal)
+                    }
                     ingredientActions
                 }
                 if inlineSummary {
@@ -449,8 +566,16 @@ struct FoodReviewView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Luk", action: cancel) }
                 if let retake {
                     ToolbarItem(placement: .primaryAction) {
-                        Button { retake(nil) } label: { Image(systemName: "camera") }
-                            .accessibilityLabel("Nyt foto")
+                        Button {
+                            if review.lines.contains(where: { $0.part != nil }) { confirmRetake = true }
+                            else { retake(nil) }
+                        } label: { Image(systemName: "camera.rotate") }
+                        .accessibilityLabel("Erstat med nyt foto")
+                        .confirmationDialog("Erstat måltidet med et nyt foto?", isPresented: $confirmRetake,
+                                            titleVisibility: .visible) {
+                            Button("Erstat med nyt foto", role: .destructive) { retake(nil) }
+                            Button("Annuller", role: .cancel) {}
+                        }
                     }
                 } else if library, editingFavorite == nil, let meal = review.original, meal.food != nil {
                     ToolbarItem(placement: .primaryAction) {
@@ -468,6 +593,49 @@ struct FoodReviewView: View {
                 }
             }
         }
+    }
+
+    private func draft(_ meal: PenFavoriteMeal) -> PenFavoriteMeal {
+        var result = meal
+        if keepThumbnail, !review.isPackage, let preview {
+            result.draftThumbnail = Self.thumbnail(preview)
+        }
+        return result
+    }
+
+    private func insulinAction(_ meal: PenFavoriteMeal) -> some View {
+        Section {
+            Button {
+                editing = false
+                select(draft(meal), review.original)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "syringe")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Tilføj insulin").font(.body.weight(.medium))
+                        Text("Beregner, tidspunkt og detaljer").font(.subheadline)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Color.secondary)
+                }
+                .frame(minHeight: 44)
+            }
+            .accessibilityHint("Åbner beregneren uden at registrere noget")
+            .accessibilityIdentifier("food.openCalculator")
+        }
+    }
+
+    private var actionTitle: String {
+        if editingFavorite != nil { return "Gem ændringer" }
+        if addingFromCamera { return "Tilføj til måltid" }
+        return logFoodOnly == nil ? "Gennemse måltid" : "Log kun mad"
+    }
+
+    private var actionHint: String {
+        if editingFavorite != nil { return "Opdaterer den gemte standardportion" }
+        if addingFromCamera { return "Føjer ingredienserne til dit åbne måltid" }
+        return logFoodOnly == nil ? "Åbner en kladde uden at registrere måltidet" : "Registrerer mad nu uden insulin"
     }
 
     @ViewBuilder private func reviewSummary(_ reader: ScrollViewProxy) -> some View {
@@ -496,18 +664,24 @@ struct FoodReviewView: View {
                         } catch { saveFailed = true }
                         return
                     }
-                    var draft = meal
-                    if keepThumbnail, !review.isPackage, let preview {
-                        draft.draftThumbnail = Self.thumbnail(preview)
+                    if let logFoodOnly, !addingFromCamera {
+                        guard !logging else { return }
+                        logging = true
+                        if !logFoodOnly(draft(meal), review.original) {
+                            logging = false
+                            logFailed = true
+                        }
+                    } else {
+                        select(draft(meal), review.original)
                     }
-                    select(draft, review.original)
                 } label: {
-                    Text(editingFavorite == nil ? "Gennemse måltid" : "Gem ændringer").font(.headline)
+                    Text(actionTitle).font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 34)
                 }
                 .disabled(editingFavorite != nil && MealPlanMetadata.displayName(editedName) == nil)
-                .accessibilityLabel(editingFavorite == nil ? "Gennemse måltid, " + total.lowercased() + " kulhydrat" : "Gem ændringer")
-                .accessibilityHint(editingFavorite == nil ? "Åbner en kladde uden at registrere måltidet" : "Opdaterer den gemte standardportion")
+                .accessibilityLabel(actionTitle + ", " + total.lowercased() + " kulhydrat")
+                .accessibilityHint(actionHint)
+                .accessibilityIdentifier("food.reviewAction")
                 .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 16))
             }
         } else if let missing = review.pendingPhotoInput {
@@ -538,17 +712,32 @@ struct FoodReviewView: View {
 
     @ViewBuilder private var addIngredientButton: some View {
         if review.canAddIngredient {
-            Button { openFood(FoodLine()) } label: {
-                Label("Tilføj ingrediens", systemImage: "plus.circle.fill")
-                    .font(.body.weight(.medium))
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            HStack(spacing: 12) {
+                Button { openFood(FoodLine()) } label: {
+                    Label("Tilføj ingrediens", systemImage: "plus.circle.fill")
+                        .font(.body.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .accessibilityIdentifier("food.addIngredient")
+                if !addingFromCamera, editingFavorite == nil {
+                    Button {
+                        editing = false
+                        ingredientCamera = true
+                    } label: {
+                        Image(systemName: "camera").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Tilføj fra kamera")
+                    .accessibilityIdentifier("food.addPhoto")
+                }
             }
-            .accessibilityIdentifier("food.addIngredient")
+            .buttonStyle(.borderless)
         }
     }
 
     private var screenTitle: String {
         if editingFavorite != nil { return "Rediger favorit" }
+        if addingFromCamera { return "Tilføj fra kamera" }
+        if logFoodOnly != nil { return "Måltid" }
         if library { return review.original == nil ? "Nyt måltid" : "Ret dagens portion" }
         return retake == nil ? "Ingredienser" : (review.isPackage ? "Varen" : "Madfoto")
     }
@@ -630,35 +819,44 @@ struct FoodReviewView: View {
         } catch { saveFailed = true }
     }
 
-    @ViewBuilder private var saveRecipeButton: some View {
-        if let savedMessage {
-            Label(savedMessage, systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
-        } else if review.label.barcode == nil || review.original == nil {
-            let single = review.lines.count == 1
-            let title = review.original == nil ? (single ? "Gem vare" : "Gem ret") : "Gem som kopi"
-            Button {
-                editing = false
-                guard let meal = review.reviewedMeal() else { return }
-                if review.original == nil, !meal.name.hasPrefix("Vare · "),
-                   !(dishes + savedProducts).contains(where: { $0.name.localizedCaseInsensitiveCompare(meal.name) == .orderedSame }) {
-                    saveMeal(named: meal.name)
-                    return
-                }
-                copyName = meal.name.hasPrefix("Vare · ") ? "" : String(meal.name.prefix(83)) + " (kopi)"
-                namingCopy = true
-            } label: {
-                Label(title + " i Min mad", systemImage: "bookmark")
-                    .frame(minHeight: 44)
+    private var favoriteButton: some View {
+        let existing = review.favoriteToPin
+        let pinned = existing?.pinned == true
+        let label = pinned ? "Fjern fra favoritter" : (review.original != nil && existing == nil
+            ? "Gem som ny favorit" : "Gem som favorit")
+        return Button {
+            editing = false
+            guard let meal = review.reviewedMeal() else { return }
+            if existing != nil {
+                do {
+                    try review.toggleFavorite(in: store)
+                    savedMessage = pinned ? "Fjernet fra favoritter. Findes stadig i Min mad." : "Gemt i favoritter"
+                } catch { saveFailed = true }
+                return
             }
-            .accessibilityHint("Gemmer i dit bibliotek uden at logge")
-            .accessibilityIdentifier("food.saveToLibrary")
-            .disabled(review.reviewedMeal() == nil)
-            .alert("Gem i Min mad", isPresented: $namingCopy) {
-                TextField("Navn", text: $copyName)
-                Button("Annuller", role: .cancel) {}
-                Button("Gem") { saveMeal(named: copyName) }
-                    .disabled(MealPlanMetadata.displayName(copyName) == nil)
+            if review.original == nil, !meal.name.hasPrefix("Vare · "),
+               !(dishes + savedProducts).contains(where: { $0.name.localizedCaseInsensitiveCompare(meal.name) == .orderedSame }) {
+                saveMeal(named: meal.name)
+                return
             }
+            copyName = meal.name.hasPrefix("Vare · ") ? "" : String(meal.name.prefix(83)) + " (kopi)"
+            namingCopy = true
+        } label: {
+            Image(systemName: pinned ? "star.fill" : "star")
+                .font(.title3).foregroundStyle(pinned ? Color.orange : Color.accentColor)
+                .frame(width: 44, height: 44)
+                .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(label)
+        .accessibilityHint("Ændrer kun Min mad. Dagens måltid logges ikke.")
+        .accessibilityIdentifier("food.saveToLibrary")
+        .disabled(review.reviewedMeal() == nil)
+        .alert("Gem i Min mad", isPresented: $namingCopy) {
+            TextField("Navn", text: $copyName)
+            Button("Annuller", role: .cancel) {}
+            Button("Gem") { saveMeal(named: copyName) }
+                .disabled(MealPlanMetadata.displayName(copyName) == nil)
         }
     }
 
@@ -704,9 +902,11 @@ struct FoodReviewView: View {
                         }
                     }
             } else {
-                saveRecipeButton
-                ingredientSaveMenu
-                if preview != nil && !review.isPackage {
+                if let savedMessage {
+                    Label(savedMessage, systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                }
+                if !addingFromCamera { ingredientSaveMenu }
+                if preview != nil && !review.isPackage && !addingFromCamera {
                     DisclosureGroup("Flere valg") {
                         Toggle("Gem foto i maddagbogen ved Log nu", isOn: $keepThumbnail)
                             .accessibilityHint("Kun på denne iPhone, når du logger mad nu.")
@@ -717,10 +917,7 @@ struct FoodReviewView: View {
                 }
             }
         } footer: {
-            if editingFavorite == nil && (review.original == nil || savedMessage != nil) {
-                Text("Du kan gemme i Min mad uden at logge måltidet.")
-            }
-            if preview == nil && review.lines.contains(where: { $0.usesReference }) {
+            if (preview == nil || addingFromCamera) && review.lines.contains(where: { $0.usesReference }) {
                 FoodReferenceCredit()
             }
         }
@@ -755,9 +952,17 @@ struct FoodReviewView: View {
             if let retake, review.label.barcode != nil && review.label.basis == nil {
                 Button("Fotografér næringsdeklarationen") { retake(review.label.barcode) }
             }
-            if !library && !review.needsConfirmationOfCode && !review.unresolved {
-                TextField("Navn på varen", text: $review.title)
-                    .font(.headline).frame(minHeight: 44)
+            if !review.needsConfirmationOfCode && !review.unresolved {
+                HStack {
+                    if !library {
+                        TextField("Navn på varen", text: $review.title)
+                            .font(.headline).frame(minHeight: 44)
+                    }
+                    if !addingFromCamera, editingFavorite == nil {
+                        if library { Text("Favorit"); Spacer() }
+                        favoriteButton
+                    }
+                }
             }
         }
     }

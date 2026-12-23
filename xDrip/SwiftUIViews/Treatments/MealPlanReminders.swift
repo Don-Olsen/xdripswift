@@ -64,15 +64,20 @@ struct MealPlanMetadata: Codable, Equatable {
     // A display-only snapshot survives renaming or deleting the favorite. Never exported.
     var mealName: String?
     var diary: MealDiaryDetails?
+    // When History changes only the carb total, keep the original serving as
+    // a reference. Do not silently carry its nutrients into a different portion.
+    var diaryReferenceGrams: Double?
     var food: FoodPortion? { diary?.food }
-    var proteinGrams: Double? { diary?.proteinGrams }
-    var fatGrams: Double? { diary?.fatGrams }
+    var proteinGrams: Double? { diaryReferenceGrams == nil ? diary?.proteinGrams : nil }
+    var fatGrams: Double? { diaryReferenceGrams == nil ? diary?.fatGrams : nil }
     var category: MealDiaryCategory? { diary?.category }
 
     func validFood(for grams: Double) -> FoodPortion? {
         guard let food, lastStoredMealGrams == grams, let calculated = food.calculatedGrams,
-              abs((food.correctedGrams ?? calculated) - grams) <= 0.000001 else { return nil }
-        return food
+              abs((food.correctedGrams ?? calculated) - (diaryReferenceGrams ?? grams)) <= 0.000001 else { return nil }
+        // Reuse the current confirmed total with the existing corrected-portion
+        // controls. The source weights and the first logged total stay immutable.
+        return diaryReferenceGrams == nil ? food : diary?.snapshot(for: grams)?.food
     }
     // Older, manually logged meals have no calculator choices to restore.
     var nameOnly: Bool?
@@ -573,9 +578,10 @@ struct MealPlanMetadata: Codable, Equatable {
                 metadata.lastStoredMealDate != meal.date
             let savedMealAmountChanged = metadata.lastStoredMealGrams != nil &&
                 metadata.lastStoredMealGrams != meal.value
-            if savedMealAmountChanged {
-                // A later edit to a treatment supplies only carbs, never new weights.
-                metadata.diary = metadata.category.map { MealDiaryDetails(category: $0) }
+            if savedMealAmountChanged, let diary = metadata.diary,
+               diary.food != nil || diary.proteinGrams != nil || diary.fatGrams != nil {
+                let original = metadata.diaryReferenceGrams ?? metadata.lastStoredMealGrams
+                metadata.diaryReferenceGrams = original == meal.value ? nil : original
             }
             let linkedBolus = try metadata.bolusUUID.flatMap { bolusUUID -> StoredTreatment? in
                 try readTreatments([bolusUUID])

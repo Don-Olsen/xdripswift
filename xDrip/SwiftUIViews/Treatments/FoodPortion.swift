@@ -401,7 +401,12 @@ extension PenFavoriteMealStore {
             food.photoCorrections = combined.isEmpty ? nil : combined
         }
         var saved = original ?? reviewed
-        if original == nil { saved.grams = loggedGrams; saved.kind = loggedKind }
+        if original == nil {
+            saved.grams = loggedGrams
+            saved.kind = loggedKind
+            // Recording a scan teaches portion recall. Only the star pins it.
+            saved.pinned = false
+        }
         if saved.kind == .slow, let splitPreference { saved.splitPreference = splitPreference }
         if let standard = original?.food {
             saved.lastScan = standard == food ? nil : food
@@ -429,7 +434,7 @@ struct FoodReview {
     var useCorrection: Bool?
     // Keep a label only while composing this dish. The dish itself must
     // never acquire a component's barcode or package size.
-    private var ingredientLabel: (id: UUID, name: String, basis: FoodBasis, code: String?, size: Double?)?
+    private var ingredientLabels = [UUID: (name: String, basis: FoodBasis, code: String?, size: Double?)]()
 
     var canAddIngredient: Bool {
         guard !unresolved, !needsConfirmationOfCode, lines.count < 24 else { return false }
@@ -469,7 +474,7 @@ struct FoodReview {
 
     /// Only detach after the user picks an ingredient. A scan of the same barcode
     /// must continue to recall the single product, never its toppings.
-    mutating func addIngredient(_ ingredient: FoodLine) {
+    mutating func addIngredient(_ ingredient: FoodLine, fromScan: Bool = false) {
         guard canAddIngredient, !lines.contains(where: { $0.id == ingredient.id }) else { return }
         if isPackage {
             var product = lines[0]
@@ -480,7 +485,7 @@ struct FoodReview {
             let size = package
             self = FoodReview(label: .init(), meals: [])
             if let basis = product.declaration {
-                ingredientLabel = (product.id, product.name, basis, code, size)
+                ingredientLabels[product.id] = (product.name, basis, code, size)
             }
             lines = [product]
         } else if lines.count == 1, lines[0].name.isEmpty, lines[0].quantity.isEmpty,
@@ -490,11 +495,51 @@ struct FoodReview {
             title = ""
         }
         var added = ingredient
-        added.addedByHand = true
+        if !fromScan { added.addedByHand = true }
         lines.append(added)
         useCorrection = nil
         suggestions.removeAll()
         checkIdentity()
+    }
+
+    enum PhotoAddIssue: String, Identifiable {
+        case duplicate = "Varen findes allerede i måltidet. Ret mængden i stedet, eller tag kun et foto af det nye."
+        case correction = "Måltidet har en rettet total. Vælg den beregnede sum, før du tilføjer et foto."
+        case invalid = "Tjek navn og mængde på hver vare. Der er plads til højst 24 ingredienser."
+        var id: String { rawValue }
+    }
+
+    /// Append the reviewed portion as a single transaction. Never count the same
+    /// food twice when the camera also picked up items already on the plate.
+    mutating func appendPhoto(_ meal: PenFavoriteMeal) -> PhotoAddIssue? {
+        guard canAddIngredient, meal.isValid, let food = meal.food, let total = food.calculatedGrams,
+              food.barcode == nil || food.parts.count == 1 else { return .invalid }
+        guard meal.grams == total, previousGrams == nil || useCorrection == false else { return .correction }
+        if let code = food.barcode, code == label.barcode || ingredientLabels.values.contains(where: { $0.code == code }) {
+            return .duplicate
+        }
+        let incoming = meal.draftIngredients ?? food.parts.map(FoodLine.init)
+        guard incoming.count == food.parts.count, incoming.compactMap(\.part) == food.parts else { return .invalid }
+        func key(_ name: String) -> String {
+            let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (FoodReference.lookup(name)?.name ?? name).lowercased()
+        }
+        var names = Set(lines.map { key($0.name) })
+        if isPackage { names.insert(key(title)) }
+        var draft = self
+        for var line in incoming {
+            if food.parts.count == 1 && (line.name.isEmpty || food.barcode != nil) { line.name = meal.name }
+            let name = key(line.name)
+            guard draft.canAddIngredient, !name.isEmpty, name != "vælg madvare" else { return .invalid }
+            guard names.insert(name).inserted, !draft.lines.contains(where: { $0.id == line.id }) else { return .duplicate }
+            draft.addIngredient(line, fromScan: true)
+            if let code = food.barcode, let part = line.part {
+                draft.ingredientLabels[line.id] = (line.name, part.basis, code, food.packageAmount)
+            }
+        }
+        guard !draft.lines.allSatisfy({ $0.part != nil }) || draft.portion != nil else { return .invalid }
+        self = draft
+        return nil
     }
 
     /// Only a complete, named ingredient may become a separate product.
@@ -506,7 +551,7 @@ struct FoodReview {
               let name = MealPlanMetadata.displayName(part.name), name != "Vælg madvare",
               name != "Vare fra etiket", !line.needsFoodChoice else { return nil }
         var food = FoodPortion(parts: [part])
-        if let source = ingredientLabel, source.id == id {
+        if let source = ingredientLabels[id] {
             guard source.name == line.name, source.basis == part.basis else { return nil }
             if let code = source.code {
                 guard FoodLabelReader.normalizedBarcode(code) == code,
@@ -533,6 +578,7 @@ struct FoodReview {
         guard !isPackage, !unresolved, !needsConfirmationOfCode,
               let index = lines.firstIndex(where: { $0.id == lineID }),
               let replacement = FoodLine(product: product) else { return nil }
+        ingredientLabels.removeValue(forKey: lineID)
         lines[index] = replacement
         detachRecipe()
         return replacement.id
@@ -540,6 +586,7 @@ struct FoodReview {
 
     mutating func removeIngredient(_ id: UUID) {
         guard !isPackage, lines.count > 1, let index = lines.firstIndex(where: { $0.id == id }) else { return }
+        ingredientLabels.removeValue(forKey: id)
         lines.remove(at: index)
         detachRecipe()
     }
@@ -585,6 +632,25 @@ struct FoodReview {
             editedParts = portion.parts
             lastCorrection = calculatorGrams
         }
+    }
+
+    // A changed serving may be saved as a copy. A barcode, however, has a
+    // single library entry. Pinning it must leave the standard serving intact.
+    var favoriteToPin: PenFavoriteMeal? {
+        guard let original, let current = reviewedMeal() else { return nil }
+        if let code = label.barcode, original.food?.barcode == code { return original }
+        guard current.name == original.name, current.grams == original.grams,
+              current.food?.parts == original.food?.parts else { return nil }
+        return original
+    }
+
+    @MainActor mutating func toggleFavorite(in store: PenFavoriteMealStore) throws {
+        guard var favorite = favoriteToPin, try store.meals().contains(favorite) else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        favorite.pinned = favorite.pinned != true
+        try store.save(favorite)
+        original = favorite
     }
 
     /// Saving a recipe is an explicit library-only action. Photo corrections
@@ -793,7 +859,7 @@ struct FoodReview {
     }
 
     mutating func restore(_ meal: PenFavoriteMeal) {
-        ingredientLabel = nil
+        ingredientLabels.removeAll()
         editedParts = nil
         originalPhotoLines = nil
         singlePhotoItem = nil

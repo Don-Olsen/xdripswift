@@ -181,6 +181,84 @@ import SwiftUI
         XCTAssertFalse(context.hasChanges)
     }
 
+    func testOneTapFoodReviewCommitsOnceWithoutInsulinOrChangingFavorite() throws {
+        for photo in [false, true] {
+            let suite = "FoodOnly." + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer {
+                defaults.removePersistentDomain(forName: suite)
+                try? FileManager.default.removeItem(at: directory)
+            }
+            let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+            let store = MealPlanMetadataStore(directory: directory)
+            let favorites = PenFavoriteMealStore(defaults: defaults)
+            let vm = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: .init(directory: directory),
+                metadataStore: store, profileProvider: { .prefilledUnconfirmed }, sourceReadyOverride: { true },
+                automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true, foodOnly: true,
+                mealShortcutDefaults: defaults)
+            defer { vm.stop() }
+            let part = FoodPortion.Part(name: "Vare", basis: .init(carbs: 20, amount: 100, unit: .g), quantity: 75)
+            let standard = PenFavoriteMeal(name: "Frokost", grams: 15, kind: .normal,
+                                           food: FoodPortion(parts: [part]), pinned: true)
+            try favorites.save(standard)
+            var portion = try XCTUnwrap(FoodReview(libraryMeal: standard))
+            portion.lines[0].quantity = "125"
+            let meal = try XCTUnwrap(portion.reviewedMeal(forCalculator: true))
+            XCTAssertTrue(vm.canLogFromReview)
+            XCTAssertTrue(vm.logFoodFromReview(meal, original: standard, photo: photo))
+            XCTAssertFalse(vm.logFoodFromReview(meal, original: standard, photo: photo))
+            XCTAssertFalse(vm.canLogFromReview)
+            let records = try store.allMetadata()
+            XCTAssertEqual(records.count, 1)
+            let record = try XCTUnwrap(records.first)
+            XCTAssertNil(record.bolusUUID)
+            XCTAssertEqual(record.lastStoredMealGrams, 25)
+            XCTAssertEqual(record.food?.parts.first?.quantity, 125)
+            XCTAssertEqual(try favorites.meals().first?.food?.parts.first?.quantity, 75)
+            XCTAssertEqual(try favorites.meals().first?.lastScan?.parts.first?.quantity, photo ? 125 : nil)
+        }
+    }
+
+    func testFoodOnlyNeverReplacesInputOrAutomaticallyChoosesInsulin() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let food = FoodPortion(parts: [
+            .init(name: "Vare", basis: .init(carbs: 12, amount: 100, unit: .g), quantity: 100)
+        ])
+        let meal = PenFavoriteMeal(name: "Frokost", grams: 12, kind: .normal, food: food)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = MealPlanMetadataStore(directory: directory)
+        func model() -> PenDoseCalculatorViewModel {
+            PenDoseCalculatorViewModel(coreDataManager: core, logJournal: .init(directory: directory),
+                metadataStore: store, profileProvider: { .prefilledUnconfirmed }, sourceReadyOverride: { true },
+                automaticallyFillMealDose: true, foodOnly: true)
+        }
+        let plan = model()
+        plan.isPlannedMeal = true
+        XCTAssertFalse(plan.logFoodFromReview(meal, original: nil, photo: true))
+        let typed = model()
+        typed.insulinToLogText = "1,5"
+        XCTAssertFalse(typed.logFoodFromReview(meal, original: nil, photo: false))
+        XCTAssertEqual(typed.insulinToLogText, "1,5")
+        XCTAssertFalse(typed.canLog)
+        typed.includeInsulin()
+        XCTAssertEqual(typed.insulinToLogText, "1,5")
+        XCTAssertFalse(typed.foodOnly)
+        let vm = model()
+        XCTAssertTrue(vm.useScannedFood(meal, original: nil))
+        XCTAssertFalse(vm.logFoodFromReview(meal, original: nil, photo: true))
+        XCTAssertEqual(vm.carbohydratesText, "12")
+        XCTAssertFalse(vm.usesAutomaticMealDose)
+        XCTAssertTrue(vm.canLog)
+        XCTAssertEqual(vm.logButtonTitle, "Log kun mad · 12 g kulhydrat")
+        vm.includeInsulin()
+        XCTAssertTrue(vm.usesAutomaticMealDose)
+        XCTAssertFalse(vm.canLogFromReview)
+        XCTAssertNil(vm.confirmationDraft)
+        XCTAssertTrue(try store.allMetadata().isEmpty)
+    }
+
     func testDirectIngredientSearchProtectsCurrentDraftAndLogsReusablePortionWithoutFavorite() async throws {
         let suite = "IngredientDraft." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

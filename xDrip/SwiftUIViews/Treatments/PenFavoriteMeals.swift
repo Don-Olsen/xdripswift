@@ -280,6 +280,8 @@ struct PenFavoriteMealPicker: View {
     let useYesterday: () -> Bool
     let recentMeals: () -> [YesterdayMealShortcut]
     let useRecent: (YesterdayMealShortcut) -> Bool
+    var logPortion: ((PenFavoriteMeal, PenFavoriteMeal?) -> Bool)? = nil
+    var logPhoto: ((PenFavoriteMeal, PenFavoriteMeal?) -> Bool)? = nil
     var store = PenFavoriteMealStore(defaults: .standard)
 
     @Environment(\.dismiss) private var dismiss
@@ -374,7 +376,9 @@ struct PenFavoriteMealPicker: View {
             }
         }
         .sheet(item: $draft, onDismiss: finishReview) { item in
-            LibraryPortionSheet(draft: item, meals: meals, store: store, cancel: { draft = nil }) { meal, original in
+            LibraryPortionSheet(draft: item, meals: meals, store: store,
+                                logFoodOnly: item.editing || logPortion == nil ? nil : logLibraryPortion,
+                                cancel: { draft = nil }) { meal, original in
                 if selectPortion(meal, original) {
                     closeAfterSelection = true
                     draft = nil
@@ -382,7 +386,7 @@ struct PenFavoriteMealPicker: View {
             }
         }
         .fullScreenCover(isPresented: $scanning, onDismiss: finishReview) {
-            FoodScanView(meals: meals, cancel: { scanning = false }) { meal, original in
+            FoodScanView(meals: meals, logFoodOnly: logPhoto == nil ? nil : logLibraryPhoto, cancel: { scanning = false }) { meal, original in
                 if selectFood(meal, original) {
                     closeAfterSelection = true
                     scanning = false
@@ -419,9 +423,9 @@ struct PenFavoriteMealPicker: View {
                     }
                 }
             } header: {
-                Text(!query.isEmpty || tab == .frequent ? "Gemte portioner" : tab == .products ? "Mine varer" : "Mine retter")
+                Text(!query.isEmpty ? "Min mad" : tab == .frequent ? "Favoritter" : tab == .products ? "Mine varer" : "Mine retter")
             } footer: {
-                Text("Tryk på maden for at tilpasse dagens portion. Blyanten ændrer det gemte.")
+                Text("Vælg en portion til i dag. Blyanten retter det gemte.")
             }
         }
         if yesterday != nil || !recents.isEmpty {
@@ -524,7 +528,9 @@ struct PenFavoriteMealPicker: View {
         .accessibilityLabel((meal.pinned == true ? "Fjern fastgørelse af " : "Fastgør under Overblik, ") + meal.name)
         .buttonStyle(.borderless)
         let portion = Button {
-            guard let draft = FoodLibraryDraft.readyPortion(meal, currentGrams: draftGrams) else {
+            // From Mad, show the same editable meal as a photo. When adding to
+            // an open calculator, keep the direct selection and all typed fields.
+            guard logPortion == nil, let draft = FoodLibraryDraft.readyPortion(meal, currentGrams: draftGrams) else {
                 open(meal)
                 return
             }
@@ -565,6 +571,20 @@ struct PenFavoriteMealPicker: View {
         } else if let review = FoodReview(libraryMeal: meal) {
             draft = FoodLibraryDraft(review: review, editing: editing)
         } else { showsError = true }
+    }
+
+    private func logLibraryPortion(_ meal: PenFavoriteMeal, _ original: PenFavoriteMeal?) -> Bool {
+        guard logPortion?(meal, original) == true else { return false }
+        closeAfterSelection = true
+        draft = nil
+        return true
+    }
+
+    private func logLibraryPhoto(_ meal: PenFavoriteMeal, _ original: PenFavoriteMeal?) -> Bool {
+        guard logPhoto?(meal, original) == true else { return false }
+        closeAfterSelection = true
+        scanning = false
+        return true
     }
 
     private func finishReview() {
@@ -646,6 +666,7 @@ private struct LibraryPortionSheet: View {
     @State var draft: FoodLibraryDraft
     let meals: [PenFavoriteMeal]
     let store: PenFavoriteMealStore
+    let logFoodOnly: ((PenFavoriteMeal, PenFavoriteMeal?) -> Bool)?
     let cancel: () -> Void
     let select: (PenFavoriteMeal, PenFavoriteMeal?) -> Void
 
@@ -653,7 +674,7 @@ private struct LibraryPortionSheet: View {
         if let review = draft.review {
             FoodReviewView(review: review, dishes: meals, library: true,
                            editingFavorite: draft.editing ? review.original : nil,
-                           store: store, cancel: cancel, retake: nil, select: select)
+                           store: store, logFoodOnly: logFoodOnly, cancel: cancel, retake: nil, select: select)
         } else {
             FoodSearchSheet(line: FoodLine(), suggestions: FoodLibrary.starters, products: meals,
                             addProduct: { product in

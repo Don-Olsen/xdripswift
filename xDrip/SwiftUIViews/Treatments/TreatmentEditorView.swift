@@ -591,7 +591,7 @@ struct PenDoseCalculatorScreen: View {
         self.onCancel = onCancel
         _viewModel = StateObject(wrappedValue: viewModel ?? PenDoseCalculatorViewModel(
             coreDataManager: coreDataManager, reminderMealUUID: reminderMealUUID,
-            automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true))
+            automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true, foodOnly: startsInLibrary))
     }
 
     var body: some View {
@@ -603,20 +603,74 @@ struct PenDoseCalculatorScreen: View {
                 .allowsHitTesting(!showsFoodCamera)
                 .accessibilityHidden(showsFoodCamera)
             if showsFoodCamera {
-                FoodScanView(cancel: { showsFoodCamera = false }) { meal, original in
-                    if viewModel.useScannedFood(meal, original: original) {
-                        showsFoodCamera = false
-                    }
+                FoodScanView(logFoodOnly: viewModel.canLogFromReview ? logCameraMeal : nil,
+                             cancel: { showsFoodCamera = false }) { meal, original in
+                    if selectPhoto(meal, original) { showsFoodCamera = false }
                 }
             }
         }
+    }
+
+    private func logCameraMeal(_ meal: PenFavoriteMeal, _ original: PenFavoriteMeal?) -> Bool {
+        guard showsFoodCamera, logPhoto(meal, original) else { return false }
+        showsFoodCamera = false
+        finishFoodReview()
+        return true
+    }
+
+    private func logPortion(_ meal: PenFavoriteMeal, _ original: PenFavoriteMeal?) -> Bool {
+        viewModel.logFoodFromReview(meal, original: original, photo: false)
+    }
+
+    private func logPhoto(_ meal: PenFavoriteMeal, _ original: PenFavoriteMeal?) -> Bool {
+        viewModel.logFoodFromReview(meal, original: original, photo: true)
+    }
+
+    private func logIngredientMeal(_ meal: PenFavoriteMeal, _ original: PenFavoriteMeal?) -> Bool {
+        guard ingredientDraft?.newMeal == true, logPortion(meal, original) else { return false }
+        ingredientDraft = nil
+        return true
+    }
+
+    // Only close the calculator after the child sheet has finished dismissing.
+    private func finishFoodReview() {
+        guard viewModel.didLogFromReview else { return }
+        if viewModel.postSaveReminderWarning != nil { showsReminderWarning = true }
+        else { onSave() }
+    }
+
+    private func selectPhoto(_ meal: PenFavoriteMeal, _ original: PenFavoriteMeal?) -> Bool {
+        let include = viewModel.canLogFromReview
+        guard viewModel.useScannedFood(meal, original: original) else { return false }
+        if include { viewModel.includeInsulin() }
+        return true
+    }
+
+    private func selectPortion(_ meal: PenFavoriteMeal, _ original: PenFavoriteMeal?) -> Bool {
+        let include = viewModel.canLogFromReview
+        guard viewModel.useLibraryPortion(meal, original: original) else { return false }
+        if include { viewModel.includeInsulin() }
+        return true
+    }
+
+    @inline(never)
+    private var librarySheet: AnyView {
+        let direct = viewModel.canLogFromReview
+        return AnyView(PenFavoriteMealPicker(draftGrams: viewModel.carbohydratesText, draftKind: viewModel.mealKind,
+            draftSplit: viewModel.splitRequested, selectPortion: selectPortion, selectFood: selectPhoto,
+            favoritesDidChange: viewModel.favoritesDidChange, yesterdayMeal: viewModel.yesterdayMeal,
+            useYesterday: { [shown = viewModel.yesterdayMeal] in
+                shown == viewModel.yesterdayMeal && viewModel.useYesterdayMeal()
+            }, recentMeals: { viewModel.recentLibraryMeals() },
+            useRecent: { viewModel.useRecentLibraryMeal($0) },
+            logPortion: direct ? logPortion : nil, logPhoto: direct ? logPhoto : nil))
     }
 
     private var calculator: some View {
         NavigationStack {
             calculatorForm
                 .navigationTitle(viewModel.reminderMealUUID != nil || startsCartridgeChange
-                                 ? "Bolusberegner" : insulinFirst ? "Beregner" : "Mad og insulin")
+                                 ? "Bolusberegner" : insulinFirst ? "Beregner" : viewModel.foodOnly ? "Måltid" : "Mad og insulin")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
@@ -636,28 +690,23 @@ struct PenDoseCalculatorScreen: View {
                         Button("Færdig") { focusedField = nil }
                     }
                 }
-                .sheet(item: $ingredientDraft) { draft in
+                .sheet(item: $ingredientDraft, onDismiss: finishFoodReview) { draft in
                     FoodReviewView(review: draft.review, dishes: (try? PenFavoriteMealStore(defaults: .standard).meals()) ?? [],
                                    calculatorInput: viewModel.carbohydratesText,
                                    startsAddingIngredient: draft.adding,
+                                   logFoodOnly: draft.newMeal && viewModel.canLogFromReview ? logIngredientMeal : nil,
                                    cancel: { ingredientDraft = nil }, retake: nil) { meal, original in
+                        let include = draft.newMeal && viewModel.canLogFromReview
                         let accepted = draft.newMeal
                             ? viewModel.startIngredientMeal(meal, original: original)
                             : viewModel.updateIngredients(meal, original: original)
-                        if accepted { ingredientDraft = nil }
+                        if accepted {
+                            if include { viewModel.includeInsulin() }
+                            ingredientDraft = nil
+                        }
                     }
                 }
-                .sheet(isPresented: $showsFavoriteMeals) {
-                    PenFavoriteMealPicker(draftGrams: viewModel.carbohydratesText, draftKind: viewModel.mealKind,
-                                          draftSplit: viewModel.splitRequested, selectPortion: viewModel.useLibraryPortion,
-                                          selectFood: viewModel.useScannedFood,
-                                          favoritesDidChange: viewModel.favoritesDidChange,
-                                          yesterdayMeal: viewModel.yesterdayMeal,
-                                          useYesterday: { [shown = viewModel.yesterdayMeal] in
-                                              shown == viewModel.yesterdayMeal && viewModel.useYesterdayMeal()
-                                          }, recentMeals: { viewModel.recentLibraryMeals() },
-                                          useRecent: { viewModel.useRecentLibraryMeal($0) })
-                }
+                .sheet(isPresented: $showsFavoriteMeals, onDismiss: finishFoodReview) { librarySheet }
                 .sheet(item: $information) { snapshot in
                     PenDoseInformationView(snapshot: snapshot)
                 }
@@ -922,8 +971,20 @@ struct PenDoseCalculatorScreen: View {
     // Keep both fields in a fixed order even when the keyboard closes.
     // Reuse is optional and must never push the insulin field below a list of meals.
     @ViewBuilder private var calculatorInputs: some View {
-        let order: [InputCard] = insulinFirst ? [.insulin, .meal] : [.meal, .insulin]
+        let order: [InputCard] = viewModel.foodOnly ? [.meal] : insulinFirst ? [.insulin, .meal] : [.meal, .insulin]
         ForEach(order, id: \.self) { inputCard($0) }
+        if viewModel.foodOnly {
+            Button {
+                focusedField = nil
+                viewModel.includeInsulin()
+            } label: {
+                Label("Tilføj insulin", systemImage: "syringe")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("calculator.includeInsulin")
+        }
         if viewModel.selectedFavorite == nil, viewModel.repeatedMeal == nil,
            viewModel.carbohydratesText.isEmpty, viewModel.manualMealName.isEmpty,
            !viewModel.isPlannedMeal, focusedField == nil, !startsCartridgeChange,
@@ -1496,6 +1557,7 @@ struct PenDoseCalculatorScreen: View {
             if viewModel.canLog {
                 Text(viewModel.isPlannedMeal
                      ? "Planlæg maden. Log kun insulin, du har taget. Appen giver aldrig insulin."
+                     : viewModel.foodOnly ? "Kun måltidet bliver registreret."
                      : "Log kun det, du har spist og taget. Appen giver aldrig insulin.")
                     .font(.footnote).foregroundStyle(.secondary)
             }

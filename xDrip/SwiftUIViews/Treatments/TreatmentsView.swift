@@ -161,7 +161,7 @@ struct TreatmentsView: View {
               openingMealReminder == nil, mealNotice == nil, basalNotice == nil,
               let entry = viewModel.diaryEntryForReuse(item) else { return false }
         let draft = PenDoseCalculatorViewModel(coreDataManager: viewModel.coreDataManager,
-            automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true)
+            automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true, foodOnly: true)
         guard draft.useDiaryMeal(entry) else { return false }
         foodDraft = draft
         calculatorReminderMealUUID = nil
@@ -786,7 +786,11 @@ private struct DiaryMealRow: View {
                         Text(verbatim: preview).font(.subheadline).foregroundStyle(.secondary)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     }
-                    if item.food?.correctedGrams != nil {
+                    if item.isOriginalPortion {
+                        Label("Kulhydrat rettet. Detaljer viser den oprindelige portion.", systemImage: "pencil")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if item.food?.correctedGrams != nil {
                         Label("Rettet kulhydrattal", systemImage: "pencil")
                             .font(.footnote).foregroundStyle(.secondary)
                     }

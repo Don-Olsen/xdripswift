@@ -365,6 +365,13 @@ final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked
             try device.lockForConfiguration()
             device.activeFormat = video
             device.activeDepthDataFormat = depth
+            // Mode support can change with the selected LiDAR video format.
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
             device.unlockForConfiguration()
             guard session.canAddOutput(camera.output) else { return nil }
             session.addOutput(camera.output)

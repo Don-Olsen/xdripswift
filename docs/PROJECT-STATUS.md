@@ -1,3 +1,9 @@
+### 23. december 2026 · Madfoto, favoritter og logning
+
+- Kameraet bruger løbende fokus og eksponering, hvor det understøttes. Efter lokal privatlivskontrol kan OpenAI vise navne, mens iPhone vurderer portionen. Manuelle mængder kan indtastes med det samme.
+- Fra Mad og Kamera kan en kontrolleret portion logges direkte uden insulin. Tilføj insulin åbner den eksisterende beregner. Ekstra fotos kan føje varer til en portion med kontrol af kendte gengangere. Stjernen gemmer favoritter. Historik kan bevare den oprindelige portion som reference efter rettelse af totalen.
+- Foreløbig kontrol med begrænset stak bestod 797/797 tests. Serverens 15 tests bestod med simulerede svar. Fysisk fokus, LiDAR, netværkstid og genkendelse på virkelige måltider med OpenAI mangler afprøvning på telefon. Tjek fortsat mængder og ingredienser.
+
 <!-- testflight-7.1.1-4407:start -->
 ### TestFlight 7.1.1 (4407)
 

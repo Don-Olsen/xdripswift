@@ -25,21 +25,97 @@ import XCTest
         XCTAssertTrue(attempt.begin(id: UUID(), server: enabled, label: clear, pendingCode: nil, appleCloud: false))
     }
 
-    func testFailedOrMalformedResponsesKeepLocalDraftButValidEmptyIsRespected() {
+    func testFailedOrMalformedResponsesKeepLocalDraftButValidEmptyIsRespected() throws {
         let local = [FoodPlateItem(name: "Mandel", count: 1)]
         for response in [nil, Data("invalid".utf8)] {
-            let result = AutomaticMealPhoto.result(local: local, remote: response)
+            let result = try resolved(local: local, remote: response)
             XCTAssertEqual(result.items, local)
             XCTAssertEqual(result.source, .fallback)
         }
-        let empty = AutomaticMealPhoto.result(local: local, remote: Data(#"{"foods":[],"isolated":false}"#.utf8))
+        let empty = try resolved(local: local, remote: Data(#"{"foods":[],"isolated":false}"#.utf8))
         XCTAssertTrue(empty.items.isEmpty)
         XCTAssertEqual(empty.source, .openAI)
         let citrus = Data(#"{"foods":[{"name":"Mandarin","partial":true,"uncertain":false}],"isolated":false}"#.utf8)
-        let result = AutomaticMealPhoto.result(local: local, remote: citrus)
+        let result = try resolved(local: local, remote: citrus)
         XCTAssertEqual(result.items.map(\.name), ["Mandarin"])
         XCTAssertNil(result.items.first?.count)
         XCTAssertTrue(result.items.first?.isPartialFruit == true)
+    }
+
+    private func resolved(local: [FoodPlateItem], remote: Data?) throws -> (items: [FoodPlateItem], source: AutomaticMealPhoto.Source) {
+        var answers = AutomaticMealPhoto.Answers()
+        XCTAssertNil(answers.receive(.local(local)))
+        return try XCTUnwrap(answers.receive(.remote(remote)))
+    }
+
+    private let bread = Data(#"{"foods":[{"name":"Mørkt rugbrød","partial":false,"uncertain":false}],"isolated":true}"#.utf8)
+
+    func testEarlyFoodNamesAreEditableWithoutBorrowingPortionsOrDepth() throws {
+        var answers = AutomaticMealPhoto.Answers()
+        XCTAssertNil(answers.receive(.remote(bread)))
+        XCTAssertEqual(answers.earlyNames.map(\.name), ["Mørkt rugbrød"])
+        let draft = AutomaticMealPhoto.manualPortions(for: answers.earlyNames)
+        XCTAssertEqual(draft.lines.first?.quantity, "")
+        XCTAssertNil(draft.reviewedMeal())
+        let local = FoodPlateItem(name: "Mørkt rugbrød", count: 2, isolatedOnFlatSurface: true, estimatedGrams: 80)
+        let finished = try XCTUnwrap(answers.receive(.local([local])))
+        XCTAssertEqual(finished.source, .openAI)
+        XCTAssertEqual(finished.items.first?.estimatedGrams, 80)
+        XCTAssertEqual(finished.items.first?.isolatedOnFlatSurface, true)
+        XCTAssertEqual(draft.lines.first?.quantity, "")
+    }
+
+    func testReadyLocalResponseAfterGracePeriodCannotBeOverwrittenByLateRemote() throws {
+        let local = [FoodPlateItem(name: "Banan")]
+        for events in [[AutomaticMealPhoto.Event.local(local), .allowLocalFallback],
+                       [.allowLocalFallback, .local(local)]] {
+            var answers = AutomaticMealPhoto.Answers()
+            XCTAssertNil(answers.receive(events[0]))
+            let result = try XCTUnwrap(answers.receive(events[1]))
+            XCTAssertEqual(result.items, local)
+            XCTAssertEqual(result.source, .fallback)
+            XCTAssertNil(answers.receive(.remote(bread)))
+        }
+    }
+
+    func testNoLocalGuessKeepsWaitingAndEmptyRemoteFinishesImmediately() throws {
+        var emptyLocal = AutomaticMealPhoto.Answers()
+        XCTAssertNil(emptyLocal.receive(.local([])))
+        XCTAssertNil(emptyLocal.receive(.allowLocalFallback))
+        let items = try XCTUnwrap(emptyLocal.receive(.remote(bread))).items
+        XCTAssertEqual(items.first?.name, "Mørkt rugbrød")
+        XCTAssertFalse(try XCTUnwrap(items.first).isolatedOnFlatSurface)
+
+        var emptyRemote = AutomaticMealPhoto.Answers()
+        let empty = Data(#"{"foods":[],"isolated":false}"#.utf8)
+        let result = try XCTUnwrap(emptyRemote.receive(.remote(empty)))
+        XCTAssertEqual(result.source, .openAI)
+        XCTAssertTrue(result.items.isEmpty)
+        XCTAssertNil(emptyRemote.receive(.local([FoodPlateItem(name: "Banan")])))
+    }
+
+    func testAmbiguousLocalResultDoesNotShortenTheRemoteDeadline() throws {
+        for item in [FoodPlateItem(name: "Vælg madvare"), FoodPlateItem(name: "Banan", needsIdentityChoice: true)] {
+            var answers = AutomaticMealPhoto.Answers()
+            XCTAssertNil(answers.receive(.local([item])))
+            XCTAssertNil(answers.receive(.allowLocalFallback))
+            let result = try XCTUnwrap(answers.receive(.remote(bread)))
+            XCTAssertEqual(result.items.first?.name, "Mørkt rugbrød")
+            XCTAssertEqual(result.source, .openAI)
+        }
+    }
+
+    func testEarlyPartialFruitStillRequiresReviewAndLocalVetoSurvivesOrder() throws {
+        let remote = Data(#"{"foods":[{"name":"Æble","partial":false,"uncertain":false}],"isolated":true}"#.utf8)
+        var answers = AutomaticMealPhoto.Answers()
+        XCTAssertNil(answers.receive(.remote(remote)))
+        XCTAssertNil(answers.receive(.allowLocalFallback))
+        let local = [FoodPlateItem(name: "Æble", estimatedGrams: 60, isPartialFruit: true)]
+        let result = try XCTUnwrap(answers.receive(.local(local)))
+        XCTAssertTrue(try XCTUnwrap(result.items.first).isPartialFruit)
+        XCTAssertNil(result.items.first?.estimatedGrams)
+        let draft = FoodReview(label: .init(), meals: [], items: result.items, volumeML: 100)
+        XCTAssertNil(draft.reviewedMeal())
     }
 
     func testPastedSetupCodeRequiresOneBareHostAndOneServerSecret() throws {
@@ -136,7 +212,7 @@ import XCTest
 
     func testUncertainDairyOffersSkyrAndYoghurtWithoutDroppingBerries() throws {
         let data = Data(#"{"foods":[{"name":"Syrnet mælk","uncertain":true,"partial":false},{"name":"Blåbær","uncertain":false,"partial":false}],"isolated":false}"#.utf8)
-        let items = AutomaticMealPhoto.result(local: [], remote: data).items
+        let items = try resolved(local: [], remote: data).items
         let draft = FoodReview(label: .init(), meals: [], items: items)
         let dairy = try XCTUnwrap(draft.lines.first)
         let choices = FoodReference.ingredientChoices(dairy.name)

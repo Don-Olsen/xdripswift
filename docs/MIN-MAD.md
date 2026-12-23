@@ -9,9 +9,15 @@ behandlingsdata er klar.
 - **Insulin** åbner beregneren med insulin øverst. Du kan også angive kulhydrat
   eller søge efter en vare fra en tom madkladde.
 
-**Gennemse måltid** åbner kladden. Kontrollér maden, tidspunktet og eventuelt
-insulin. Læs, hvad der står på **Log**, inden du registrerer. Gemmer du i
-Min mad, registrerer du ingen behandling. Appen giver aldrig insulin.
+Fra **Mad** eller **Kamera** kan du kontrollere mængderne og vælge **Log kun mad**
+for at registrere måltidet nu uden insulin. **Tilføj insulin** åbner i stedet
+måltidet i beregneren. Kontrollér tidspunkt og indhold før du logger.
+Appen giver aldrig insulin. At gemme en favorit registrerer ingen behandling.
+
+Kameraet fokuserer og justerer lyset løbende, hvis det understøttes.
+Kameraikonet ved **Tilføj ingrediens** føjer flere varer til den åbne portion.
+Fotografér kun det nye. Genkendte overlap afvises, men kontrollér altid
+listen for gengangere. Et nyt foto, der erstatter en kladde, kræver bekræftelse.
 
 **Ret portion** og **Tilføj ingrediens** ændrer din aktuelle portion.
 **Skift** giver adgang til andre retter og til at rydde måltidet.
@@ -53,7 +59,7 @@ Den fysiske nøjagtighed kræver flere vejede æbler og nye kameraoptagelser.
 [Målt tæthed for æblesorter](https://doi.org/10.1007/s10341-016-0316-4) ·
 [DTU's målinger af fraskåret kernehus m.m., bilag B1 og C1](https://www.food.dtu.dk/-/media/institutter/foedevareinstituttet/publikationer/pub-2023/rapport-naeringsstofindhold-i-frugter.pdf#page=31).
 
-Vælg kamera eller foto. Kontrollér resultatet og tryk **Gennemse måltid**.
+Fra en åben beregner kan du vælge kamera eller foto. Kontrollér resultatet og tryk **Gennemse måltid**.
 Dette erstatter madkladden. Det registrerer ingen behandling. Kontrollér madtype,
 tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
 ændre sig, når gram eller madtype ændres. Der er ingen ny dosisregel.
@@ -78,18 +84,16 @@ søg i Frida eller vælg **Indtast selv**. Skriv mængden og tryk på
 mængde. Kontrollér enheden. Tryk på navnet for at udskifte en vare,
 rette næringsindhold eller fjerne en ingrediens.
 
-**Gem vare i Min mad** eller **Gem ret i Min mad** bruger det viste navn,
+Stjernen ved måltidet gemmer en favorit under det viste navn,
 når det er entydigt. Ellers kan du blive bedt om et navn. Vælg
 **Gem navn og kulhydrat**, hvis du kun kender det samlede antal gram kulhydrat.
 Et bekræftet, navngivet måltid kan også findes under **Senest spist** uden
 at være en favorit. Forskellige portioner kan vises hver for sig.
 
-Tryk på en gemt ret for at bruge standardportionen direkte i en tom kladde.
-Tryk på **Ret portion** for at tilpasse den. Hvis du har indtastet kulhydrat,
-eller hvis en rettet total kræver dit valg, åbner **Ret dagens portion**
-først. Kontrollér mængderne og vælg **Gennemse måltid**. Ændringerne gælder denne kladde og følger
-med i maddagbogen ved Log. Favorittens standardportion bevares. Vælg
-**Gem som kopi i Min mad** for at gemme en variant under eget navn. En stregkode
+Tryk på en gemt ret for at se portionen. Ret mængderne til dagens måltid.
+Når du logger, følger de med i maddagbogen. Din gemte standardportion bevares.
+Brug stjernen for at gemme en ændret portion som en ny favorit.
+Et madfoto kan huskes uden at blive fastgjort som favorit. En stregkode
 kan kun tilhøre én vare. Vil du opdatere selve favoritten, skal du vælge
 blyanten og **Gem ændringer**. Tidligere måltider bevares.
 
@@ -166,8 +170,9 @@ Når du logger en ret med ingredienser i beregneren, gemmes en lokal kopi af
 ingredienser og mængder ved måltidet. Tryk på måltidet i dagbogen for at
 se dem. Hvis du har rettet kulhydrattallet i beregneren, viser dagbogen
 den rettede total og de oprindelige mængder. Ændrer du senere kun
-kulhydratmængden i Historik, bortfalder ingredienslisten og de to
-næringsoplysninger for registreringen. En ændring af selve favoritten
+kulhydratmængden i Historik, vises den tidligere portion som reference.
+Fedt og protein fra den tidligere portion overføres ikke til den rettede total.
+Genbrug tager kun maden med. Tidligere slettede detaljer kan ikke genskabes. En ændring af selve favoritten
 ændrer ikke tidligere registreringer. Gamle måltider får ingen gættede
 ingredienser.
 

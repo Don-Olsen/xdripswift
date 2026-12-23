@@ -1185,6 +1185,40 @@ struct PenDoseScenarioForecast {
     private var debounceTask: Task<Void, Never>?
     private var isOpen = false
     private let automaticallyFillMealDose: Bool
+    @Published private(set) var foodOnly: Bool
+    private(set) var didLogFromReview = false
+
+    func includeInsulin() {
+        guard foodOnly, !isSaving, confirmationDraft == nil, !didLogFromReview else { return }
+        foodOnly = false
+        scheduleCalculation(debounce: false)
+    }
+
+    var canLogFromReview: Bool {
+        foodOnly && !didLogFromReview && canStartIngredientMeal &&
+            insulinToLogText.isEmpty && !hasManualInsulinEntry && cartridgeAllocation == nil &&
+            manualGlucoseText.isEmpty && glucoseChoice == .currentCGM && logOperation == nil
+    }
+
+    /// The explicit food button is one transaction on the main actor. Never replace
+    /// a pending dose, a plan or another draft. A retry cannot commit the same review twice.
+    func logFoodFromReview(_ meal: PenFavoriteMeal, original: PenFavoriteMeal?, photo: Bool) -> Bool {
+        guard canLogFromReview, storageGateState == .ready, localLoggingIsActive,
+              profile.settings.isValid,
+              logJournal.recoveryState(coreDataManager: coreDataManager) == .ready else { return false }
+        let accepted = photo ? useScannedFood(meal, original: original) : startIngredientMeal(meal, original: original)
+        guard accepted else { return false }
+        guard !requestLog(), let draft = confirmationDraft, draft.insulinUnits == 0,
+              draft.plannedDate == nil, draft.carbohydrateGrams == meal.grams else {
+            cancelLogConfirmation()
+            clearMealSelection()
+            return false
+        }
+        let saved = commitFrozenDraft(at: .now)
+        if saved { didLogFromReview = true }
+        else if confirmationDraft == nil { clearMealSelection() }
+        return saved
+    }
     private let enablesCarbohydrateAdvice: Bool
     private let carbohydrateAdviceJournal: CarbohydrateAdviceJournal
     private let forecastDefaults: UserDefaults
@@ -1227,6 +1261,7 @@ struct PenDoseScenarioForecast {
          snapshotProvider: ((Date, Bool) async -> Result<PenDoseInputSnapshot, PenDoseUnavailableReason>)? = nil,
          automaticallyFillMealDose: Bool = false,
          enablesCarbohydrateAdvice: Bool = false,
+         foodOnly: Bool = false,
          penObservationLog: GlucoseForecastLog = .shared,
          carbohydrateAdviceJournal: CarbohydrateAdviceJournal = .shared,
          forecastDefaults: UserDefaults = .standard,
@@ -1244,6 +1279,7 @@ struct PenDoseScenarioForecast {
         self.sourceReadyOverride = sourceReadyOverride
         self.snapshotProvider = snapshotProvider
         self.automaticallyFillMealDose = automaticallyFillMealDose
+        self.foodOnly = foodOnly && reminderMealUUID == nil
         self.enablesCarbohydrateAdvice = enablesCarbohydrateAdvice
         self.penObservationLog = penObservationLog
         self.carbohydrateAdviceJournal = carbohydrateAdviceJournal
@@ -1267,7 +1303,7 @@ struct PenDoseScenarioForecast {
         return calculationDetails?.suggestedNowUnits
     }
     private var allowsMealAutofill: Bool {
-        guard automaticallyFillMealDose, !requiresExplicitPizzaDose, reminderMealUUID == nil,
+        guard !foodOnly, automaticallyFillMealDose, !requiresExplicitPizzaDose, reminderMealUUID == nil,
               (parsedCarbs ?? 0) > 0 else { return false }
         // Opting out of a split must not silently place the larger full proposal in the insulin field.
         return !showsSplitChoice || splitRequested
@@ -1390,7 +1426,7 @@ struct PenDoseScenarioForecast {
         let settings = profile.settings
         guard settings.isValid else { return "Kontrollér pen-trin og maksimum" }
         guard let units = parsedUnits else { return "Ugyldig insulinmængde" }
-        guard units >= 0 else { return "Ugyldig insulinmængde" }
+        guard units >= 0, !foodOnly || units == 0 else { return "Kontrollér insulinmængden" }
         if let allocation = cartridgeAllocation, units < allocation.oldUnits {
             return "Ret ampulfordelingen til den faktiske dosis"
         }
@@ -2150,7 +2186,7 @@ struct PenDoseScenarioForecast {
 
     /// A user edit owns the field until an explicit selection of the current suggestion.
     func copySuggestion() {
-        guard !isSaving, confirmationDraft == nil, let units = suggestedUnits else { return }
+        guard !foodOnly, !isSaving, confirmationDraft == nil, let units = suggestedUnits else { return }
         if allowsMealAutofill, cartridgeAllocation == nil {
             hasManualInsulinEntry = false
             setAutomaticInsulin(PenDoseDisplayFormatter.insulinInput(units))
@@ -2257,6 +2293,10 @@ struct PenDoseScenarioForecast {
 
     /// Uses only the frozen registration; no glucose, IOB, COB or suggestion read occurs here.
     func confirmLog(at now: Date = Date()) async -> Bool {
+        commitFrozenDraft(at: now)
+    }
+
+    private func commitFrozenDraft(at now: Date) -> Bool {
         guard !isSaving, let draft = confirmationDraft else { return false }
         // A confirmation left open for a long time cannot establish when insulin was taken.
         // Keep the user's fields, but require a new explicit Log action with a new timestamp.
@@ -2347,7 +2387,7 @@ struct PenDoseScenarioForecast {
             splitRequested = false
             favoriteSplitWasEdited = false
             carbohydratesText = ""
-            postSaveReminderWarning = [receipt.reminderWarning, cartridgeSaveWarning].compactMap { $0 }.joined(separator: "\n")
+            postSaveReminderWarning = [receipt.reminderWarning, cartridgeSaveWarning, foodWarning].compactMap { $0 }.joined(separator: "\n")
             if postSaveReminderWarning?.isEmpty == true { postSaveReminderWarning = nil }
             statusMessage = postSaveReminderWarning == nil
                 ? "Behandlingen er registreret." : "Registreret – kontrollér den viste besked"

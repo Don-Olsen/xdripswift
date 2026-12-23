@@ -270,10 +270,11 @@ struct RootHomeView: View {
     // accepted draft and the one-shot camera intent at the presentation owner.
     private enum FoodLaunch {
         case library
-        case scan(FoodCameraPreparation)
+        case scan(FoodCameraPreparation, PenDoseCalculatorViewModel)
         case reviewed(PenDoseCalculatorViewModel)
     }
     @State private var foodLaunch: FoodLaunch?
+    @State private var foodSaveNotice: String?
     @State private var penCalculatorSheetVisible = false
     @State private var calculatorApplicationIsActive = UIApplication.shared.applicationState == .active
     @State private var healthTherapySelectionSignature = ""
@@ -664,6 +665,12 @@ struct RootHomeView: View {
         .fullScreenCover(isPresented: $showsExpandedIPadChart, onDismiss: MealPlanReminderCoordinator.presentationFinished) {
             expandedIPadChart
         }
+        .alert("Måltidet er gemt", isPresented: Binding(
+            get: { foodSaveNotice != nil && !penCalculatorSheetVisible },
+            set: { if !$0 { foodSaveNotice = nil } }
+        )) {
+            Button("OK") { foodSaveNotice = nil }
+        } message: { Text(foodSaveNotice ?? "") }
         .sheet(isPresented: $showsPenCalculator, onDismiss: {
             opensCalculatorForCartridgeChange = false
             foodLaunch = nil
@@ -1484,12 +1491,18 @@ struct RootHomeView: View {
     }
 
     @ViewBuilder private var calculatorSheet: some View {
-        if case .scan(let preparation) = foodLaunch {
-            FoodScanView(preparation: preparation, cancel: { showsPenCalculator = false }) { meal, original in
-                guard showsPenCalculator, case .scan = foodLaunch else { return }
-                let model = PenDoseCalculatorViewModel(coreDataManager: coreDataManager,
-                    automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true)
+        if case .scan(let preparation, let model) = foodLaunch {
+            FoodScanView(preparation: preparation, logFoodOnly: { meal, original in
+                guard showsPenCalculator, case .scan(_, let active) = foodLaunch, active === model,
+                      model.logFoodFromReview(meal, original: original, photo: true) else { return false }
+                foodSaveNotice = model.postSaveReminderWarning
+                showsPenCalculator = false
+                actions.refreshPumpAndLoopStatus()
+                return true
+            }, cancel: { showsPenCalculator = false }) { meal, original in
+                guard showsPenCalculator, case .scan(_, let active) = foodLaunch, active === model else { return }
                 if model.useScannedFood(meal, original: original) {
+                    model.includeInsulin()
                     foodLaunch = .reviewed(model)
                 }
             }
@@ -1530,7 +1543,8 @@ struct RootHomeView: View {
     private func openFoodCamera() {
         guard !showsPenCalculator, !state.isScreenLocked, !state.usesScreenLockNightLayout,
               penCalculatorQuickActionRequest == nil else { return }
-        foodLaunch = .scan(FoodCameraPreparation())
+        foodLaunch = .scan(FoodCameraPreparation(), PenDoseCalculatorViewModel(coreDataManager: coreDataManager,
+            automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true, foodOnly: true))
         showsPenCalculator = true
     }
 

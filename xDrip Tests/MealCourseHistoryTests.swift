@@ -139,6 +139,75 @@ import XCTest
         XCTAssertNil(diary.groups[1].items.first?.food)
     }
 
+    func testHistoryCarbEditsKeepTheFirstServingAsReferenceWithoutReplacingTheRecordedTotal() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let meal = f.row(.Carbs, 28, at: f.mealDate, id: f.mealID)
+        f.row(.Insulin, 4, at: f.mealDate, id: f.bolusID)
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let food = FoodPortion(parts: [
+            .init(name: "Brød", basis: .init(carbs: 40, amount: 100, unit: .g), quantity: 75)
+        ])
+        let original = MealPlanMetadata(mealUUID: f.mealID, bolusUUID: f.bolusID, loggedAt: meal.date,
+            plannedAt: nil, grams: 28, pizzaSettings: nil, mealKind: .normal, mealName: "Madpakke",
+            diary: .init(food: food, proteinGrams: 11, fatGrams: 3, category: .lunch))
+        try f.store.stage(original)
+        for total in [36.0, 35, 28] {
+            meal.value = total
+            XCTAssertTrue(f.core.saveChangesSynchronously())
+            XCTAssertNil(MealPlanReminderCoordinator.refresh(coreDataManager: f.core, mealUUID: f.mealID,
+                                                             store: f.store))
+            let saved = try XCTUnwrap(f.store.metadata(for: f.mealID))
+            XCTAssertEqual(saved.diary, original.diary)
+            XCTAssertEqual(saved.diaryReferenceGrams, total == 28 ? nil : 28)
+            XCTAssertEqual(saved.mealName, "Madpakke")
+            XCTAssertEqual(saved.bolusUUID, f.bolusID)
+            XCTAssertNil(saved.validFood(for: 99))
+            let day = MealDiaryDay(rows: [TreatmentSnapshot(treatmentEntry: meal)],
+                                   plans: [f.mealID: saved], calendar: .current)
+            let item = try XCTUnwrap(day.groups.first?.items.first)
+            XCTAssertEqual(day.carbs, total)
+            XCTAssertEqual(day.groups.first?.id, .lunch)
+            XCTAssertEqual(item.isOriginalPortion, total != 28)
+            XCTAssertEqual(item.food?.parts, food.parts)
+            XCTAssertEqual(item.food?.calculatedGrams, 30)
+            XCTAssertEqual(item.food?.correctedGrams, total)
+            XCTAssertEqual(item.fatGrams, 3)
+            XCTAssertEqual(item.proteinGrams, 11)
+            var repeatMeal = YesterdayMealShortcut(objectID: meal.objectID, originalMealUUID: f.mealID,
+                date: meal.date, grams: total, kind: .normal, originalDurationMinutes: 180)
+            repeatMeal.applyDetails(saved)
+            XCTAssertEqual(repeatMeal.food, item.food)
+            XCTAssertEqual(repeatMeal.proteinGrams, total == 28 ? 11 : nil)
+            XCTAssertEqual(repeatMeal.fatGrams, total == 28 ? 3 : nil)
+        }
+    }
+
+    func testHistoryCorrectionKeepsNutrientsWithoutInventingIngredientsOrShowingAStalePortion() throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let meal = f.row(.Carbs, 25, at: f.mealDate, id: f.mealID)
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        try f.store.stage(.init(mealUUID: f.mealID, bolusUUID: nil, loggedAt: meal.date,
+            plannedAt: nil, grams: 22, pizzaSettings: nil, mealKind: .normal, diary: .init(fatGrams: 0)))
+        XCTAssertNil(MealPlanReminderCoordinator.refresh(coreDataManager: f.core, mealUUID: f.mealID, store: f.store))
+        let plan = try XCTUnwrap(f.store.metadata(for: f.mealID))
+        func displayedItem() throws -> MealDiaryDay.Item {
+            let day = MealDiaryDay(rows: [TreatmentSnapshot(treatmentEntry: meal)],
+                                   plans: [f.mealID: plan], calendar: .current)
+            return try XCTUnwrap(day.groups.first?.items.first)
+        }
+        let current = try displayedItem()
+        XCTAssertTrue(current.isOriginalPortion)
+        XCTAssertEqual(current.fatGrams, 0)
+        XCTAssertNil(current.food)
+        XCTAssertNil(current.proteinGrams)
+        meal.value = 36
+        let stale = try displayedItem()
+        XCTAssertFalse(stale.isOriginalPortion)
+        XCTAssertNil(stale.fatGrams)
+    }
+
     func testDiaryUsesOnlyConfirmedDayRowsAndRejectsStaleDraftWithoutChangingFilters() throws {
         let f = Fixture()
         defer { f.cleanup() }
