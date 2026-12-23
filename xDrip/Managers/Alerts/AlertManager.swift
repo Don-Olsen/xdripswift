@@ -1705,9 +1705,11 @@ public class AlertManager: NSObject {
         // One writer registers reminder and alarm actions together during startup.
         var mutableExistingCategories = Set(existingCategories.filter {
             $0.identifier != BasalReminderScheduler.categoryIdentifier && $0.identifier != PenCartridgeMonitor.categoryID
+                && $0.identifier != WalkNotification.categoryID
         })
         mutableExistingCategories.insert(BasalReminderScheduler.notificationCategory)
         mutableExistingCategories.insert(PenCartridgeMonitor.category)
+        mutableExistingCategories.insert(WalkNotification.category)
         
         // create the snooze action
         let action = UNNotificationAction(identifier: Self.snoozeActionIdentifier, title: Texts_Alerts.snooze, options: [])

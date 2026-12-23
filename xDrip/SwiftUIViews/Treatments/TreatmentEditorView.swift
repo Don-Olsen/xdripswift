@@ -289,8 +289,11 @@ struct TreatmentEditorView: View {
                 }
 
                 if viewModel.selectedType == .Carbs {
+                    if viewModel.selectedMealKind == .fast && !viewModel.isPlanningNewMeal {
+                        QuickCarbPurpose(viewModel: viewModel)
+                    }
                     if viewModel.isCarbohydrateAdviceEntry {
-                        Text("🍭 Hurtige kulhydrater · spist")
+                        Text("Hurtige kulhydrater mod lavt blodsukker")
                     } else {
                         Picker("Madtype", selection: $viewModel.selectedMealKind) {
                             Text("🍭 Hurtig · 30 min").tag(TreatmentMealKind.fast)
@@ -786,6 +789,9 @@ struct PenDoseCalculatorScreen: View {
                             .id(uuid)
                     } else {
                         calculatorInputs
+                    }
+                    if viewModel.reminderMealUUID == nil && !startsCartridgeChange {
+                        WalkPlanRow()
                     }
                     if dynamicTypeSize.isAccessibilitySize { logBar }
                     if let forecast, let anchor = forecast.baseline.referenceDate {
@@ -1292,6 +1298,11 @@ struct PenDoseCalculatorScreen: View {
                   accessibilityTitle: "Insulin til logning, enheder")
             Divider()
             recommendation
+            if viewModel.hasOpenWalk {
+                Label(PenDoseCalculatorViewModel.walkNotice, systemImage: "figure.walk")
+                    .font(.footnote).foregroundStyle(ConstantsAppColors.caution)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if viewModel.showsCombinedInsulinSuggestion, viewModel.isReviewCurrent,
                viewModel.suggestedUnits != nil, let details = viewModel.calculationDetails {
                 let newCarbs = Text("Nye kulhydrater: \(PenDoseDisplayFormatter.carbs(details.newCarbsGrams)) g")
@@ -1357,6 +1368,9 @@ struct PenDoseCalculatorScreen: View {
                 } else if suggestionIsBlocked, let safety = viewModel.calculation?.safety {
                     Label(safetyMessage(safety), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                } else if viewModel.rescueHold {
+                    Label(PenDoseCalculatorViewModel.rescueNotice, systemImage: "pause.circle")
+                        .foregroundStyle(ConstantsAppColors.caution).fixedSize(horizontal: false, vertical: true)
                 } else if let suggestion = viewModel.suggestedUnits {
                     let heading = viewModel.showsCombinedInsulinSuggestion
                         ? "Samlet insulinforslag inkl. tidligere mad" : "Forslag nu"
@@ -1709,6 +1723,84 @@ struct PenDoseCalculatorScreen: View {
     }
 }
 
+private struct QuickCarbPurpose: View {
+    @ObservedObject var viewModel: TreatmentEditorViewModel
+    @State private var showsJuice = false
+
+    var body: some View {
+        if !viewModel.isCarbohydrateAdviceEntry {
+            Toggle("Mod lavt blodsukker", isOn: $viewModel.forLowGlucose)
+                .accessibilityIdentifier("carbs.forLow")
+        }
+        if viewModel.isRescueEntry {
+            Text("Tæller med i prognosen. Insulinforslag sættes på pause, mens disse kulhydrater er aktive.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        Button {
+            showsJuice = true
+        } label: {
+            Label("Omregn juice fra ml", systemImage: "waterbottle")
+        }
+        .accessibilityIdentifier("carbs.juice")
+        .sheet(isPresented: $showsJuice) { JuiceEntry(grams: $viewModel.enteredValue) }
+    }
+}
+
+private struct JuiceEntry: View {
+    @Binding var grams: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var declaration = UserDefaults.standard.string(forKey: "juice.lastDeclaration") ?? ""
+    @State private var millilitres = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    input("Kulhydrat pr. 100 ml", text: $declaration, unit: "g")
+                } header: {
+                    Text("På flasken")
+                } footer: {
+                    Text("Tjek den samlede mængde kulhydrat på din juice. Den senest brugte værdi huskes.")
+                }
+                Section("Jeg har drukket") {
+                    input("Juice", text: $millilitres, unit: "ml")
+                    if let amount = JuiceLabel(declaration)?.grams(forMillilitres: millilitres) {
+                        Button("Brug \(PenDoseDisplayFormatter.carbs(amount)) g kulhydrat") {
+                            UserDefaults.standard.set(declaration, forKey: "juice.lastDeclaration")
+                            grams = PenDoseDisplayFormatter.carbs(amount)
+                            dismiss()
+                        }
+                        .accessibilityIdentifier("carbs.applyJuice")
+                    } else if !millilitres.isEmpty {
+                        Text("Tjek kulhydrat og mængde. Indtast højst 1.000 ml.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if let volume = JuiceLabel(declaration)?.millilitres(forGrams: grams) {
+                    Section("Din indtastning i gram") {
+                        Text("\(grams) g kulhydrat svarer til ca. \(Int(volume.rounded())) ml af denne juice.")
+                        Text("Registrér kun det, du har drukket. Tryk Gem på den forrige skærm.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Juice")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } } }
+        }
+    }
+
+    private func input(_ title: String, text: Binding<String>, unit: String) -> some View {
+        LabeledContent(title) {
+            TextField("0", text: text)
+                .multilineTextAlignment(.trailing).keyboardType(.decimalPad)
+                .frame(minWidth: 60, maxWidth: 98)
+                .accessibilityLabel(title)
+            Text(unit).foregroundStyle(.secondary)
+        }
+    }
+}
+
 private struct CalculatorUpdates: ViewModifier {
     let viewModel: PenDoseCalculatorViewModel
     let coreDataManager: CoreDataManager
@@ -1721,6 +1813,9 @@ private struct CalculatorUpdates: ViewModifier {
             }
             .onReceive(NotificationCenter.default.publisher(for: .penDoseSettingsChanged)) { _ in
                 viewModel.scheduleCalculation()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name("xDripWalkPlanDidChange"))) { _ in
+                viewModel.scheduleCalculation(debounce: false)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 viewModel.refreshYesterdayMeal(force: true)
@@ -1819,6 +1914,8 @@ private struct PenDoseScenarioChart: View {
                    endpoint: forecast.baseline.points.last)
             if let points = forecast.scenarioPoints {
                 legend("Med din indtastning", color: scenarioColor, stroke: scenarioStroke, endpoint: points.last)
+                Text("Den nye kurve er en simulering. Prognosetjekket gælder kun det allerede registrerede.")
+                    .font(.footnote).foregroundStyle(.secondary)
             } else if forecast.scenarioUnavailable {
                 Text("Scenariet kan ikke beregnes for din indtastning.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -1935,7 +2032,14 @@ private struct PenDoseInformationView: View {
                     detail("Pennens trin", "\(PenDoseDisplayFormatter.profileInput(snapshot.details.penStepUnits)) E")
                     detail("Maksimalt forslag", "\(PenDoseDisplayFormatter.profileInput(snapshot.details.maximumUnits)) E")
                 }
-                if let lines = snapshot.details.calculation.lines {
+                let differences = snapshot.details.profileDifferences(mgdl: snapshot.glucoseUnitIsMgdl)
+                if differences.ratio != nil || differences.correction != nil {
+                    Section("Pen og prognose bruger forskellige værdier") {
+                        if let ratio = differences.ratio { detail("Kulhydratfaktor", ratio) }
+                        if let correction = differences.correction { detail("Korrektionsfaktor", correction) }
+                    }
+                }
+                if !snapshot.details.walking, let lines = snapshot.details.calculation.lines {
                     Section("Regnestykke") {
                         detail("Kulhydratregning",
                                "(\(PenDoseDisplayFormatter.carbs(snapshot.details.cobGrams)) + \(PenDoseDisplayFormatter.carbs(snapshot.details.newCarbsGrams))) g ÷ \(PenDoseDisplayFormatter.number(snapshot.details.carbohydrateRatio, maxDecimals: 3)) g/E")
@@ -1981,7 +2085,7 @@ private struct PenDoseInformationView: View {
                         detail("Laveste prognoseværdi", PenDoseDisplayFormatter.glucose(
                             minimum, mgdl: snapshot.glucoseUnitIsMgdl))
                     }
-                    Text("Viste mellemregninger er afrundede. Dosis afrundes ned til dit pen-trin. Prognosetjekket bygger på allerede registrerede behandlinger og simulerer ikke den nye dosis. Appen giver aldrig insulin.")
+                    Text("Insulinforslaget bruger din penprofil. Prognosen har egne indstillinger og tjekker allerede registrerede behandlinger. Kladdekurven er en separat simulering. Mellemregninger er afrundede, og dosis afrundes ned til dit pen-trin. Appen giver aldrig insulin.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

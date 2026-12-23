@@ -326,7 +326,7 @@ enum BasalReminderPendingSnoozes {
         guard !pending.isEmpty, let coreDataManager else { return }
         let defaults = UserDefaults.standard
         guard let injections = try? Self.storedInjections(coreDataManager: coreDataManager) else {
-            issueMessage = "Registrerede basaldoser kunne ikke læses. Udsættelsen afventer."
+            issueMessage = "Registrerede basaldoser kunne ikke læses. Påmindelsen afventer."
             return
         }
         let snoozed = Set(defaults.stringArray(forKey: Self.snoozedDaysKey) ?? [])
@@ -356,7 +356,7 @@ enum BasalReminderPendingSnoozes {
                         defaults.set(Array(completed).sorted(), forKey: Self.snoozedDaysKey)
                         BasalReminderPendingSnoozes.remove(dayKey: dayKey)
                     } else {
-                        self.issueMessage = "Udsættelsen kunne ikke planlægges. Prøv igen."
+                        self.issueMessage = "Den nye påmindelse kunne ikke planlægges. Prøv igen."
                     }
                 }
             }
@@ -364,7 +364,7 @@ enum BasalReminderPendingSnoozes {
     }
 
     nonisolated static var notificationCategory: UNNotificationCategory {
-        let action = UNNotificationAction(identifier: snoozeActionIdentifier, title: "Udsæt 30 min", options: [])
+        let action = UNNotificationAction(identifier: snoozeActionIdentifier, title: "Mind mig om 30 min", options: [])
         return UNNotificationCategory(identifier: categoryIdentifier, actions: [action], intentIdentifiers: [], options: [])
     }
 

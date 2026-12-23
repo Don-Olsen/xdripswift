@@ -34,6 +34,20 @@ public struct TreatmentNSResponse {
     public let enteredBy: String?
 
     public let notes: String?
+
+    // Older versions stored Exercise under the carbohydrate suffix. Only treat a
+    // matching row as an alias when it actually contains exercise.
+    static func canonicalID(_ id: String, type: TreatmentType) -> String {
+        let suffix = TreatmentType.Carbs.idExtension()
+        guard type == .Exercise, id.hasSuffix(suffix) else { return id }
+        return String(id.dropLast(suffix.count)) + TreatmentType.Exercise.idExtension()
+    }
+
+    var legacyExerciseID: String? {
+        let suffix = TreatmentType.Exercise.idExtension()
+        guard eventType == .Exercise, id.hasSuffix(suffix) else { return nil }
+        return String(id.dropLast(suffix.count)) + TreatmentType.Carbs.idExtension()
+    }
     
 	/// Takes a NSDictionary from nightscout response and returns an array TreatmentNSResponse. Can be more than one, eg Nightscout treatment of type 'Snack Bolus' could contain an insulin value and a carbs value
     ///
@@ -86,9 +100,10 @@ public struct TreatmentNSResponse {
                 
             }
             
-            if nightscoutEventType == "Exercise", let duration = dictionary["duration"] as? Double {
+            if nightscoutEventType?.caseInsensitiveCompare("Exercise") == .orderedSame,
+               let duration = dictionary["duration"] as? Double, duration.isFinite, duration >= 0 {
                     
-                treatmentNSResponses.append(TreatmentNSResponse(id: id + TreatmentType.Carbs.idExtension(), createdAt: date, eventType: .Exercise, nightscoutEventType: nightscoutEventType, value: duration, valueSecondary: nil, enteredBy: enteredBy, notes: nil))
+                treatmentNSResponses.append(TreatmentNSResponse(id: id + TreatmentType.Exercise.idExtension(), createdAt: date, eventType: .Exercise, nightscoutEventType: nightscoutEventType, value: duration, valueSecondary: nil, enteredBy: enteredBy, notes: nil))
                 
             }
             

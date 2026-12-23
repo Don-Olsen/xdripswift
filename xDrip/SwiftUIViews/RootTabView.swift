@@ -357,6 +357,7 @@ struct RootTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var stateModel: RootTabStateModel
     @State private var selectedTab = Tab.home
+    @State private var showsWalkReminder = false
     @State private var bluetoothDetailNavigationRequest = 0
 
     private let applicationCoordinator: RootApplicationCoordinator
@@ -485,6 +486,12 @@ struct RootTabView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: BasalReminderScheduler.openRequested)) { _ in
             selectTabForPendingReminder()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: WalkPlanStore.openRequested)) { _ in
+            selectTabForPendingReminder()
+        }
+        .sheet(isPresented: $showsWalkReminder, onDismiss: MealPlanReminderCoordinator.presentationFinished) {
+            WalkEditor()
         }
         .alert(
             item: Binding(
@@ -666,7 +673,8 @@ struct RootTabView: View {
     private func selectTabForPendingReminder(phase: ScenePhase? = nil) {
         let opensTreatments = PlannedMealReminder.pendingOpenUUID != nil || PizzaSplitReminder.pendingOpenUUID != nil ||
             BasalReminderScheduler.hasPendingOpen
-        guard opensTreatments || PenCartridgeMonitor.shared.pendingOpenID != nil else { return }
+        let cartridge = PenCartridgeMonitor.shared.pendingOpenID != nil
+        guard opensTreatments || cartridge || WalkPlanStore.shared.hasPendingOpen else { return }
         // Observe the actual blocking presentation even while a SwiftUI alert binding is set.
         let hasPresentedController = MealPlanReminderCoordinator.hasPresentedController
         guard (phase ?? scenePhase) == .active, stateModel.dependencies != nil,
@@ -677,6 +685,9 @@ struct RootTabView: View {
         guard !hasPresentedController else { return }
         if opensTreatments {
             selectedTab = .treatments
+        } else if !cartridge && WalkPlanStore.shared.hasPendingOpen {
+            WalkPlanStore.shared.consumeOpen()
+            showsWalkReminder = true
         } else {
             selectedTab = .home
             stateModel.dependencies?.cancelScreenLock()

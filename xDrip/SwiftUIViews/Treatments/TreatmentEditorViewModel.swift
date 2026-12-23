@@ -36,6 +36,7 @@ import UserNotifications
     /// Only show the copied-values footer when both fields were prefilled for a new injection.
     let didPrefillBasalInjection: Bool
     let carbohydrateAdviceEvidence: CarbohydrateAdviceEvidence?
+    @Published var forLowGlucose: Bool
     private let carbohydrateAdviceJournal: CarbohydrateAdviceJournal
 
     // MARK: - private properties
@@ -66,6 +67,8 @@ import UserNotifications
          considerMealQuiet: ((String, String, Date, Date, Bool) -> Void)? = nil,
          cartridgeMonitor: PenCartridgeMonitor = .shared) {
         self.carbohydrateAdviceEvidence = carbohydrateAdviceEvidence
+        self.forLowGlucose = treatmentToEdit.map(TherapyMetricsManager.isRescueCarbohydrate) ??
+            (carbohydrateAdviceEvidence != nil || quickCarbohydrateGrams != nil)
         self.carbohydrateAdviceJournal = carbohydrateAdviceJournal
         let localSaveJournal = localSaveJournal ?? .shared
         self.didPrefillBasalInjection = treatmentToEdit == nil && initialType == .BasalInjection
@@ -261,6 +264,20 @@ import UserNotifications
 
     var isCarbohydrateAdviceEntry: Bool { carbohydrateAdviceEvidence != nil }
 
+    var isRescueEntry: Bool {
+        selectedType == .Carbs && selectedMealKind == .fast && !isPlanningNewMeal &&
+            (isCarbohydrateAdviceEntry || forLowGlucose)
+    }
+
+    private var treatmentNotes: String? {
+        switch selectedType {
+        case .BasalInjection: return normalizedInsulinDescription()
+        case .Note: return normalizedNotesValue()
+        case .Carbs where isRescueEntry: return TherapyTreatment.rescueMarker
+        default: return nil
+        }
+    }
+
     private var carbohydrateAdviceEntryIsValid: Bool {
         guard isCarbohydrateAdviceEntry else { return true }
         let defaults = UserDefaults.standard
@@ -287,7 +304,7 @@ import UserNotifications
         guard selectedType != .BasalInjection || normalizedInsulinDescription() != nil else { return false }
 
         let normalizedNotesValue = normalizedNotesValue()
-        let storedNotesValue = selectedType == .BasalInjection ? normalizedInsulinDescription() : (selectedType == .Note ? normalizedNotesValue : nil)
+        let storedNotesValue = treatmentNotes
         let storedNightscoutEventType = selectedType == .Note || selectedType == .BasalInjection ? ConstantsNightscout.noteEventType : nil
         let storedValue: Double
 
@@ -771,7 +788,7 @@ import UserNotifications
     }
 
     private func currentStoredState() -> TreatmentEditorInitialState? {
-        let storedNotesValue = selectedType == .BasalInjection ? normalizedInsulinDescription() : (selectedType == .Note ? normalizedNotesValue() : nil)
+        let storedNotesValue = treatmentNotes
         let storedValue: Double
 
         if selectedType == .Note {
@@ -952,6 +969,25 @@ struct PenDoseCalculationDetails {
     let pizzaPercentageNow: Int?
     let pizzaReminderMinutes: Int?
     let suggestedNowUnits: Double?
+    let walking: Bool
+    let forecastSensitivityMgdl: Double?
+    let forecastCarbRatio: Double?
+
+    /// Compare only a completed baseline with the pen values captured at the
+    /// same instant. Compare in display units to avoid spurious rounding alerts.
+    func profileDifferences(mgdl: Bool) -> (ratio: String?, correction: String?) {
+        guard let forecastSensitivityMgdl, let forecastCarbRatio else { return (nil, nil) }
+        func comparison(_ pen: Double, _ forecast: Double, unit: String) -> String? {
+            let a = PenDoseDisplayFormatter.number(pen, maxDecimals: 3)
+            let b = PenDoseDisplayFormatter.number(forecast, maxDecimals: 3)
+            return a == b ? nil : "Pen \(a) · Prognose \(b) \(unit)"
+        }
+        let factor = PenBolusCalculator.mgdlPerMmol
+        return (comparison(carbohydrateRatio, forecastCarbRatio, unit: "g/E"),
+                comparison(mgdl ? correctionMmolPerUnit * factor : correctionMmolPerUnit,
+                           mgdl ? forecastSensitivityMgdl : forecastSensitivityMgdl / factor,
+                           unit: mgdl ? "mg/dL pr. E" : "mmol/L pr. E"))
+    }
 }
 
 private extension MealPlanMetadata {
@@ -1185,6 +1221,11 @@ struct PenDoseScenarioForecast {
     private var debounceTask: Task<Void, Never>?
     private var isOpen = false
     private let automaticallyFillMealDose: Bool
+    private let walkStatus: @MainActor () -> Bool
+    var hasOpenWalk: Bool { walkStatus() }
+    var rescueHold: Bool { calculation?.heldForRescueCarbs == true }
+    static let walkNotice = "Prognosen medregner ikke gåturen. Insulinforslag er sat på pause."
+    static let rescueNotice = "Kulhydrater mod lavt blodsukker er stadig aktive. Insulinforslaget er sat på pause."
     @Published private(set) var foodOnly: Bool
     private(set) var didLogFromReview = false
 
@@ -1268,8 +1309,10 @@ struct PenDoseScenarioForecast {
          mealShortcutDefaults: UserDefaults = .standard,
          mealShortcutTherapyManager: TherapyMetricsManager = .shared,
          mealShortcutCalendar: @escaping () -> Calendar = { .current },
-         cartridgeMonitor: PenCartridgeMonitor = .shared) {
+         cartridgeMonitor: PenCartridgeMonitor = .shared,
+         walkStatus: @escaping @MainActor () -> Bool = { WalkPlanStore.hasOpenWalk }) {
         let logJournal = logJournal ?? .shared
+        self.walkStatus = walkStatus
         self.coreDataManager = coreDataManager
         self.reminderMealUUID = reminderMealUUID
         self.glucoseStore = glucoseStore
@@ -1299,7 +1342,7 @@ struct PenDoseScenarioForecast {
             calculatedDraftSignature == draftSignature
     }
     var suggestedUnits: Double? {
-        guard isReviewCurrent else { return nil }
+        guard isReviewCurrent, !hasOpenWalk else { return nil }
         return calculationDetails?.suggestedNowUnits
     }
     private var allowsMealAutofill: Bool {
@@ -1309,6 +1352,10 @@ struct PenDoseScenarioForecast {
         return !showsSplitChoice || splitRequested
     }
     var usesAutomaticMealDose: Bool { allowsMealAutofill && !hasManualInsulinEntry }
+    private var canPrefillInsulin: Bool {
+        guard case .checked? = calculation?.safety, !hasOpenWalk, !rescueHold, isReviewCurrent else { return false }
+        return true
+    }
     var latestGlucoseAgeMinutes: Int? {
         latestGlucoseDate.map { max(0, Int(currentTime.timeIntervalSince($0) / 60)) }
     }
@@ -1986,7 +2033,8 @@ struct PenDoseScenarioForecast {
         guard generation == calculationGeneration, signature == draftSignature else { return }
         let pizza = effectivePizzaSettings
         let pizzaApplies = pizza.isEnabled && (parsedCarbs ?? 0) > 0
-        let suggestionNow = result.suggestedUnits.map { suggestion in
+        let walking = hasOpenWalk
+        let suggestionNow = walking ? nil : result.suggestedUnits.map { suggestion in
             pizzaApplies ? floor((suggestion * Double(pizza.percentageNow) / 100) /
                 chosenProfile.settings.penStepUnits + 1e-10) * chosenProfile.settings.penStepUnits
                 : suggestion
@@ -2012,7 +2060,9 @@ struct PenDoseScenarioForecast {
                 maximumUnits: chosenProfile.settings.maximumSuggestionUnits,
                 pizzaPercentageNow: pizzaApplies ? pizza.percentageNow : nil,
                 pizzaReminderMinutes: pizzaApplies ? pizza.reminderMinutes : nil,
-                suggestedNowUnits: suggestionNow)
+                suggestedNowUnits: suggestionNow, walking: walking,
+                forecastSensitivityMgdl: result.forecastMinimumMgdl != nil ? forecastSensitivity : nil,
+                forecastCarbRatio: result.forecastMinimumMgdl != nil ? forecastRatio : nil)
         } else {
             calculationDetails = nil
         }
@@ -2177,9 +2227,9 @@ struct PenDoseScenarioForecast {
             scheduleCalculation(debounce: false)
             return nil
         }
-        // Food saved in the child becomes ordinary COB. Preserve the current draft
-        // instead of allowing that commit to autofill additional insulin. The user
-        // can explicitly copy a fresh suggestion later to resume automatic filling.
+        // Keep a manually entered dose, never freeze an automatically populated
+        // proposal as a taken dose when opening the rescue editor.
+        invalidateAutomaticInsulin()
         hasManualInsulinEntry = true
         return CarbohydrateAdviceEditorRequest(grams: Double(grams), evidence: evidence)
     }
@@ -2187,7 +2237,7 @@ struct PenDoseScenarioForecast {
     /// A user edit owns the field until an explicit selection of the current suggestion.
     func copySuggestion() {
         guard !foodOnly, !isSaving, confirmationDraft == nil, let units = suggestedUnits else { return }
-        if allowsMealAutofill, cartridgeAllocation == nil {
+        if allowsMealAutofill, canPrefillInsulin, cartridgeAllocation == nil {
             hasManualInsulinEntry = false
             setAutomaticInsulin(PenDoseDisplayFormatter.insulinInput(units))
             updateScenarioDraft(at: .now)
@@ -2213,7 +2263,7 @@ struct PenDoseScenarioForecast {
               !isSaving, confirmationDraft == nil else { return }
         // A meal can commit while the asynchronous dose calculation is in flight.
         refreshPendingPizza(now: .now)
-        guard usesAutomaticMealDose, let units = suggestedUnits,
+        guard usesAutomaticMealDose, canPrefillInsulin, let units = suggestedUnits,
               units.isFinite, units >= 0 else {
             setAutomaticInsulin("")
             return
@@ -2274,7 +2324,7 @@ struct PenDoseScenarioForecast {
         pendingPenObservation = penObservation(for: draft, reviewCurrent: reviewCurrent)
         confirmationDraft = draft
         let safe: Bool
-        if reviewCurrent, case .checked = calculation?.safety { safe = true }
+        if reviewCurrent, canPrefillInsulin { safe = true }
         else { safe = false }
         requiresLogConfirmation = units > 0 && !safe
         return requiresLogConfirmation
@@ -2508,7 +2558,7 @@ struct PenDoseScenarioForecast {
          String(TherapyMetricsManager.shared.treatmentChangeRevision),
          String(TherapyMetricsManager.shared.forecastInputChangeRevision),
          String(TherapyMetricsManager.shared.hasUncommittedForecastInputChanges),
-         forecastInputSignature].joined(separator: "|")
+         String(hasOpenWalk), forecastInputSignature].joined(separator: "|")
     }
     private func glucoseInput(snapshot: PenDoseInputSnapshot, now: Date) async -> PenDoseGlucoseInput? {
         switch glucoseChoice {
@@ -2571,6 +2621,7 @@ struct PenDoseScenarioForecast {
         return zip(old.treatments, fresh.treatments).allSatisfy { left, right in
             left.date == right.date && left.amount == right.amount &&
                 left.isIOB == right.isIOB &&
+                left.isRescueCarbohydrate == right.isRescueCarbohydrate &&
                 left.carbohydrateDurationMinutes == right.carbohydrateDurationMinutes &&
                 left.knownAt == right.knownAt &&
                 left.createdAt == right.createdAt &&
@@ -2614,8 +2665,11 @@ struct PenDoseScenarioForecast {
     func watchResponse(requestID: UUID, profileSignature: String,
                        dataSignature: String) -> WatchPenCalculationResponse {
         let details = calculationDetails
-        let safety = calculation?.safety
-        let available = calculation?.isAvailable == true && details != nil
+        let available = calculation?.isAvailable == true && details != nil && !hasOpenWalk
+        var safety = calculation?.safety
+        // Watch renders "checked" in green. Never imply clearance for a held
+        // proposal, but retain low-glucose warnings from the baseline.
+        if !available, case .checked? = safety { safety = nil }
         let safetyRaw: String?
         switch safety {
         case .checked: safetyRaw = "checked"
@@ -2641,7 +2695,8 @@ struct PenDoseScenarioForecast {
             safetyRaw: safetyRaw,
             safetyReason: safety.map(Self.safetyMessage),
             unavailableReason: available ? nil :
-                (statusMessage ?? calculation?.unavailableReason.map(Self.unavailableText) ??
+                (statusMessage ?? (rescueHold ? Self.rescueNotice : hasOpenWalk ? Self.walkNotice : nil) ??
+                    calculation?.unavailableReason.map(Self.unavailableText) ??
                     "Kan ikke beregne med de aktuelle oplysninger."),
             pizzaNowUnits: available && details?.pizzaPercentageNow != nil
                 ? details?.suggestedNowUnits : nil,
@@ -2716,7 +2771,7 @@ fileprivate extension PenDoseCalculatorViewModel {
     }
 
     func liveReview(matching signature: String, at now: Date) -> LivePenReview? {
-        guard isReviewCurrent, let calculation, case .checked? = calculation.safety,
+        guard isReviewCurrent, !hasOpenWalk, let calculation, case .checked? = calculation.safety,
               !calculation.trendWasIntentionallyZero,
               let units = suggestedUnits, units.isFinite, units > 0, units == calculation.suggestedUnits,
               unitsAreOnPenStep(units), units <= profile.settings.maximumSuggestionUnits,

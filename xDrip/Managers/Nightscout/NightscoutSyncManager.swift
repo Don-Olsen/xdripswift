@@ -2507,6 +2507,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         var numberOfNewTreatments = 0
         
         for treatmentNSResponse in treatmentNSResponses {
+            if let legacyID = treatmentNSResponse.legacyExerciseID,
+               treatmentEntryAccessor.getTreatmentById(legacyID)?.treatmentType == .Exercise { continue }
             if !treatmentEntryAccessor.existsTreatmentWithId(treatmentNSResponse.id) {
                 if treatmentNSResponse.asNewTreatmentEntry(nsManagedObjectContext: coreDataManager.mainManagedObjectContext) != nil {
                     numberOfNewTreatments = numberOfNewTreatments + 1

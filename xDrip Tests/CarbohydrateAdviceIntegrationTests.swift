@@ -599,7 +599,7 @@ import SwiftUI
         XCTAssertTrue(fixture.treatments.isEmpty)
     }
 
-    func testOpeningCarbohydrateHelpFreezesAutomaticInsulinWhenLaterCOBChanges() async throws {
+    func testOpeningCarbohydrateHelpClearsAutomaticInsulinWhenLaterCOBChanges() async throws {
         let fixture = try Fixture(); defer { fixture.cleanup() }
         var afterFood = false
         let calculator = fixture.calculator(provider: { date, _ in
@@ -609,20 +609,70 @@ import SwiftUI
         calculator.carbohydratesText = "45"
         await calculator.calculate()
         XCTAssertTrue(calculator.usesAutomaticMealDose)
-        let before = calculator.insulinToLogText
         let beforeCOB = try XCTUnwrap(calculator.calculationDetails?.curveCOBGrams)
         XCTAssertNotNil(calculator.carbohydrateAdviceEditorRequest())
-        XCTAssertEqual(calculator.insulinToLogText, before)
+        XCTAssertEqual(calculator.insulinToLogText, "")
         XCTAssertFalse(calculator.usesAutomaticMealDose,
             "Opening rescue-carbohydrate registration takes this draft out of automatic meal-dose filling")
         afterFood = true
         await calculator.calculate()
         XCTAssertGreaterThan(try XCTUnwrap(calculator.calculationDetails?.curveCOBGrams), beforeCOB)
         XCTAssertNotNil(calculator.suggestedUnits)
-        XCTAssertEqual(calculator.insulinToLogText, before,
+        XCTAssertEqual(calculator.insulinToLogText, "",
             "Newly registered rescue COB must not silently become automatically entered insulin")
         XCTAssertEqual(calculator.carbohydratesText, "45")
         XCTAssertTrue(fixture.treatments.isEmpty)
+    }
+
+    func testRescueHoldsSuggestionsAcrossReopenWhileRegularFastFoodRemainsAvailable() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let editor = TreatmentEditorViewModel(coreDataManager: fixture.core, treatmentToEdit: nil,
+            quickCarbohydrateGrams: 12, localSaveJournal: fixture.saveJournal,
+            mealMetadataStore: fixture.metadata)
+        XCTAssertTrue(editor.isRescueEntry)
+        editor.selectedDate = Date().addingTimeInterval(-120)
+        XCTAssertTrue(editor.saveTreatment())
+        let entry = try XCTUnwrap(fixture.treatments.first)
+        XCTAssertTrue(TherapyMetricsManager.isRescueCarbohydrate(entry))
+        let reopened = TreatmentEditorViewModel(coreDataManager: fixture.core,
+            treatmentToEdit: entry, localSaveJournal: fixture.saveJournal, mealMetadataStore: fixture.metadata)
+        XCTAssertTrue(reopened.isRescueEntry)
+        XCTAssertFalse(reopened.canSaveTreatment)
+        let isProtected = TherapyMetricsManager.isRescueCarbohydrate(entry)
+        for (rescue, age) in [(isProtected, 120.0), (false, 120.0), (isProtected, 3600.0)] {
+            let model = fixture.calculator { now, _ in
+                let samples = stride(from: -30, through: 0, by: 5).map {
+                    GlucoseForecastSample(date: now.addingTimeInterval(Double($0) * 60),
+                        glucoseMgdl: 145, sensorID: "synthetic")
+                }
+                let meal = TherapyTreatment(date: now.addingTimeInterval(-age), amount: 12,
+                    isIOB: false, carbohydrateDurationMinutes: 30, isAppLocal: true,
+                    isRescueCarbohydrate: rescue)
+                return PenDoseInputSnapshot.make(capturedAt: now, glucose: samples,
+                    treatments: [meal], therapySettings: TherapyModelSettings(),
+                    treatmentRevision: 1, sourceSignature: "synthetic-local-source")
+            }
+            model.carbohydratesText = "25"
+            await model.calculate()
+            let held = rescue && age == 120
+            XCTAssertEqual(model.rescueHold, held)
+            XCTAssertEqual(model.suggestedUnits == nil, held)
+            XCTAssertEqual(model.watchResponse(requestID: UUID(), profileSignature: "test",
+                dataSignature: "test").suggestedUnits == nil, held)
+            if held {
+                XCTAssertGreaterThan(try XCTUnwrap(model.calculationDetails?.curveCOBGrams), 0)
+                model.copySuggestion()
+                XCTAssertTrue(model.insulinToLogText.isEmpty)
+                model.insulinToLogText = "1"
+                XCTAssertTrue(model.requestLog(), "Actual insulin requires explicit confirmation")
+                model.cancelLogConfirmation()
+            }
+        }
+        reopened.forLowGlucose = false
+        XCTAssertTrue(reopened.saveTreatment())
+        XCTAssertEqual(entry.mealKind, .fast)
+        XCTAssertFalse(TherapyMetricsManager.isRescueCarbohydrate(entry))
+        XCTAssertEqual(fixture.treatments.count, 1)
     }
 
     func testDefaultDisabledWatchCalculatorKeepsExistingCalculationAndWritesNoAdvice() async throws {
@@ -846,6 +896,7 @@ import SwiftUI
         XCTAssertEqual(entry.mealKind, .fast)
         XCTAssertTrue(entry.isConfirmedMeal)
         XCTAssertEqual(entry.value, 11.5)
+        XCTAssertTrue(TherapyMetricsManager.isRescueCarbohydrate(entry))
         XCTAssertEqual(entry.date, actualTime)
         let records = try await fixture.records()
         let registered = try XCTUnwrap(records.first { $0.event == .registered })

@@ -3806,6 +3806,8 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
             completionHandler([.banner, .list, .sound])
         } else if notification.request.identifier.hasPrefix(PenCartridgeMonitor.identifierPrefix) {
             PenCartridgeMonitor.shared.willPresent(notification.request, completion: completionHandler)
+        } else if notification.request.identifier.hasPrefix(WalkNotification.prefix) {
+            completionHandler(WalkPlanStore.shared.matches(notification.request.identifier) ? [.banner, .list, .sound] : [])
         } else if notification.request.identifier.hasPrefix(BasalReminderScheduler.identifierPrefix) {
             completionHandler([.banner, .list, .sound])
             // this will verify if it concerns an alert notification, if not pickerviewData will be nil
@@ -3891,6 +3893,13 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
         if handleHighNotificationSnooze(notificationIdentifier: response.notification.request.identifier,
             actionIdentifier: response.actionIdentifier, deliveredAt: response.notification.date,
             completion: completionHandler) { return }
+        if response.notification.request.identifier.hasPrefix(WalkNotification.prefix) {
+            Task { @MainActor in
+                await WalkPlanStore.shared.respond(to: response.notification.request.identifier, action: response.actionIdentifier)
+                completionHandler()
+            }
+            return
+        }
         // call completionHandler when exiting function
         defer {
             // call completionhandler

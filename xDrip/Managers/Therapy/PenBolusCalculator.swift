@@ -465,6 +465,7 @@ struct PenDoseCalculation: Sendable {
     let trendWasIntentionallyZero: Bool
     let forecastMinimumMgdl: Double?
     let cobEvidence: PenCOBEvidence?
+    var heldForRescueCarbs = false
     var isAvailable: Bool { suggestedUnits != nil && unavailableReason == nil }
 }
 
@@ -657,15 +658,25 @@ enum PenBolusCalculator {
         case .blockedCurrentLow, .blockedForecastLow: blocks = true
         default: blocks = false
         }
+        // Rescue carbohydrate stays in COB and all forecast/alert paths. Avoid
+        // presenting it as food to cover on a subsequent phone or Watch review.
+        // Ordinary fast foods have no rescue marker and keep their usual behavior.
+        let heldForRescue = snapshot.treatments.contains { treatment in
+            treatment.isRescueCarbohydrate && !treatment.isDeletedCurrentRevision &&
+                treatment.date <= snapshot.capturedAt &&
+                TherapyCalculations.carbsRemaining(grams: treatment.amount,
+                    minutes: snapshot.capturedAt.timeIntervalSince(treatment.date) / 60,
+                    duration: treatment.carbohydrateDuration(or: snapshot.therapySettings.carbDuration)) > 0
+        }
         let bounded = min(profile.settings.maximumSuggestionUnits, max(0, raw))
         let roundedDown = floor((bounded / profile.settings.penStepUnits) + 1e-10) *
             profile.settings.penStepUnits
-        return PenDoseCalculation(suggestedUnits: blocks ? nil : roundedDown,
-            lines: lines, safety: safety, unavailableReason: nil,
+        return PenDoseCalculation(suggestedUnits: blocks || heldForRescue ? nil : roundedDown,
+            lines: heldForRescue ? nil : lines, safety: safety, unavailableReason: nil,
             glucoseMgdl: glucoseValue, glucoseMeasuredAt: glucoseDate,
             glucoseSensorID: glucoseSensorID,
             trendWasIntentionallyZero: zeroTrend, forecastMinimumMgdl: forecastMinimum,
-            cobEvidence: cobEvidence)
+            cobEvidence: cobEvidence, heldForRescueCarbs: heldForRescue)
     }
 
     /// Use a real 15–20-minute span from one sensor; never extrapolate a shorter movement.

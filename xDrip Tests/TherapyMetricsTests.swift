@@ -2759,8 +2759,9 @@ private actor DelayedPenDoseSnapshotFeed {
     }
 
     func testMealDoseAutofillUsesCurrentSuggestionAndFollowsCarbohydrateChanges() async throws {
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
         let now = Date()
-        let feed = PenDoseSnapshotFeed(samples: [21.0, 16, 11, 6, 1].map {
+        let feed = PenDoseSnapshotFeed(samples: [31.0, 26, 21, 16, 11, 6, 1].map {
             sample($0, value: 140, at: now)
         })
         let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
@@ -2768,7 +2769,7 @@ private actor DelayedPenDoseSnapshotFeed {
         let viewModel = PenDoseCalculatorViewModel(coreDataManager: core,
             profileProvider: { profile }, sourceReadyOverride: { true },
             snapshotProvider: { date, _ in await feed.snapshot(at: date) },
-            automaticallyFillMealDose: true)
+            automaticallyFillMealDose: true, forecastDefaults: fixture.defaults)
         defer { viewModel.stop() }
         viewModel.carbohydratesText = "20"
         viewModel.start()
@@ -2791,6 +2792,60 @@ private actor DelayedPenDoseSnapshotFeed {
         XCTAssertEqual(viewModel.insulinToLogText,
             PenDoseDisplayFormatter.insulinInput(newSuggestion))
         XCTAssertEqual(viewModel.calculationDetails?.newCarbsGrams, 60)
+    }
+
+    func testProfileDifferencesUseCapturedForecastAndPenValues() async throws {
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
+        let model = fixture.model(profile: confirmedProfile())
+        await model.calculate()
+        let details = try XCTUnwrap(model.calculationDetails)
+        let displayed = details.profileDifferences(mgdl: true)
+        XCTAssertTrue(displayed.ratio?.contains("Prognose 10 g/E") == true)
+        XCTAssertTrue(displayed.correction?.contains("Prognose 40 mg/dL pr. E") == true)
+        XCTAssertTrue(details.profileDifferences(mgdl: false).correction?.contains("mmol/L pr. E") == true)
+        fixture.defaults.glucoseForecastManualSensitivityMgdlPerUnit =
+            details.correctionMmolPerUnit * PenBolusCalculator.mgdlPerMmol
+        fixture.defaults.glucoseForecastManualCarbRatioGramsPerUnit = details.carbohydrateRatio
+        await model.calculate()
+        let fresh = try XCTUnwrap(model.calculationDetails)
+        XCTAssertNil(fresh.profileDifferences(mgdl: true).ratio)
+        XCTAssertNil(fresh.profileDifferences(mgdl: false).correction)
+        XCTAssertEqual(details.profileDifferences(mgdl: true).correction, displayed.correction)
+    }
+
+    func testWalkInvalidatesAutomaticMealDoseAndManualLoggingStillWorks() async throws {
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
+        var walking = false
+        let feed = PenDoseSnapshotFeed(samples: fixture.samples)
+        let profile = confirmedProfile()
+        let model = PenDoseCalculatorViewModel(coreDataManager: fixture.core,
+            profileProvider: { profile }, sourceReadyOverride: { true },
+            snapshotProvider: { date, _ in await feed.snapshot(at: date) },
+            automaticallyFillMealDose: true, forecastDefaults: fixture.defaults,
+            walkStatus: { walking })
+        model.carbohydratesText = "25"
+        await model.calculate()
+        XCTAssertFalse(model.insulinToLogText.isEmpty)
+        walking = true
+        XCTAssertFalse(model.isReviewCurrent)
+        XCTAssertFalse(model.canLog)
+        await model.calculate()
+        XCTAssertTrue(model.insulinToLogText.isEmpty)
+        XCTAssertTrue(model.hasOpenWalk)
+        XCTAssertNil(model.suggestedUnits)
+        XCTAssertNil(model.calculationDetails?.suggestedNowUnits)
+        model.copySuggestion()
+        XCTAssertTrue(model.insulinToLogText.isEmpty)
+        let response = model.watchResponse(requestID: UUID(), profileSignature: "test", dataSignature: "test")
+        XCTAssertNil(response.suggestedUnits)
+        XCTAssertNil(response.safetyRaw)
+        XCTAssertEqual(response.unavailableReason, PenDoseCalculatorViewModel.walkNotice)
+        model.insulinToLogText = "1"
+        XCTAssertTrue(model.requestLog())
+        model.cancelLogConfirmation()
+        walking = false
+        await model.calculate()
+        XCTAssertEqual(model.insulinToLogText, "1")
     }
 
     func testLogLabelDistinguishesMealsInsulinAndBothWithoutLogging() {
@@ -2827,9 +2882,10 @@ private actor DelayedPenDoseSnapshotFeed {
         }
         XCTAssertTrue(PizzaSplitSettings(isEnabled: true, percentageNow: 70,
             reminderMinutes: 90).persist())
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
         let now = Date()
         let planned = now.addingTimeInterval(15 * 60)
-        let feed = PenDoseSnapshotFeed(samples: [21.0, 16, 11, 6, 1].map {
+        let feed = PenDoseSnapshotFeed(samples: [31.0, 26, 21, 16, 11, 6, 1].map {
             sample($0, value: 140, at: now)
         })
         let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
@@ -2837,7 +2893,7 @@ private actor DelayedPenDoseSnapshotFeed {
         let viewModel = PenDoseCalculatorViewModel(coreDataManager: core,
             profileProvider: { profile }, sourceReadyOverride: { true },
             snapshotProvider: { date, _ in await feed.snapshot(at: date) },
-            automaticallyFillMealDose: true)
+            automaticallyFillMealDose: true, forecastDefaults: fixture.defaults)
         viewModel.carbohydratesText = "45"
         viewModel.mealKind = .slow
         await viewModel.calculate()
@@ -2866,8 +2922,9 @@ private actor DelayedPenDoseSnapshotFeed {
     }
 
     func testManualDoseIncludingZeroAndClearingAlwaysWinsOverAutofill() async throws {
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
         let now = Date()
-        let feed = PenDoseSnapshotFeed(samples: [21.0, 16, 11, 6, 1].map {
+        let feed = PenDoseSnapshotFeed(samples: [31.0, 26, 21, 16, 11, 6, 1].map {
             sample($0, value: 140, at: now)
         })
         let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
@@ -2878,7 +2935,7 @@ private actor DelayedPenDoseSnapshotFeed {
             let viewModel = PenDoseCalculatorViewModel(coreDataManager: core,
                 profileProvider: { profile }, sourceReadyOverride: { true },
                 snapshotProvider: { date, _ in await feed.snapshot(at: date) },
-                automaticallyFillMealDose: true)
+                automaticallyFillMealDose: true, forecastDefaults: fixture.defaults)
             viewModel.carbohydratesText = "45"
             viewModel.start()
             await viewModel.calculate()
@@ -2895,8 +2952,9 @@ private actor DelayedPenDoseSnapshotFeed {
     }
 
     func testPendingAutofillCannotLogCarbohydratesAndLateResultCannotRestoreOldDose() async throws {
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
         let now = Date()
-        let feed = DelayedPenDoseSnapshotFeed(samples: [21.0, 16, 11, 6, 1].map {
+        let feed = DelayedPenDoseSnapshotFeed(samples: [31.0, 26, 21, 16, 11, 6, 1].map {
             sample($0, value: 140, at: now)
         })
         let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
@@ -2904,7 +2962,7 @@ private actor DelayedPenDoseSnapshotFeed {
         let viewModel = PenDoseCalculatorViewModel(coreDataManager: core,
             profileProvider: { profile }, sourceReadyOverride: { true },
             snapshotProvider: { date, _ in await feed.snapshot(at: date) },
-            automaticallyFillMealDose: true)
+            automaticallyFillMealDose: true, forecastDefaults: fixture.defaults)
         defer { viewModel.stop(); Task { await feed.releaseFirstRequest() } }
         viewModel.carbohydratesText = "10"
         let old = Task { await viewModel.calculate() }
@@ -2967,7 +3025,7 @@ private actor DelayedPenDoseSnapshotFeed {
         viewModel.cancelLogConfirmation()
     }
 
-    func testOrangeAutofillConfirmationFreezesDoseAndFoodUntilVerifiedSave() async throws {
+    func testUncheckedForecastRequiresExplicitCopyAndFreezesDoseAndFoodUntilSave() async throws {
         let now = Date()
         let feed = PenDoseSnapshotFeed(samples: [21.0, 16, 11, 6, 1].map {
             sample($0, value: 140, at: now)
@@ -2988,7 +3046,10 @@ private actor DelayedPenDoseSnapshotFeed {
             return XCTFail("The short synthetic history must preserve the forecast warning")
         }
         let units = try XCTUnwrap(viewModel.suggestedUnits)
+        XCTAssertTrue(viewModel.insulinToLogText.isEmpty, "An unchecked proposal is never filled automatically")
+        viewModel.copySuggestion()
         let doseText = viewModel.insulinToLogText
+        XCTAssertFalse(viewModel.usesAutomaticMealDose)
         XCTAssertGreaterThan(units, 0)
         XCTAssertTrue(viewModel.requestLog(), "Orange warning must still require the existing confirmation")
         let draft = try XCTUnwrap(viewModel.confirmationDraft)
@@ -3015,8 +3076,9 @@ private actor DelayedPenDoseSnapshotFeed {
     }
 
     func testZeroOrInvalidCarbohydratesClearOnlyAutomaticDose() async throws {
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
         let now = Date()
-        let feed = PenDoseSnapshotFeed(samples: [21.0, 16, 11, 6, 1].map {
+        let feed = PenDoseSnapshotFeed(samples: [31.0, 26, 21, 16, 11, 6, 1].map {
             sample($0, value: 140, at: now)
         })
         let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
@@ -3024,7 +3086,7 @@ private actor DelayedPenDoseSnapshotFeed {
         let viewModel = PenDoseCalculatorViewModel(coreDataManager: core,
             profileProvider: { profile }, sourceReadyOverride: { true },
             snapshotProvider: { date, _ in await feed.snapshot(at: date) },
-            automaticallyFillMealDose: true)
+            automaticallyFillMealDose: true, forecastDefaults: fixture.defaults)
         viewModel.start()
         defer { viewModel.stop() }
         viewModel.carbohydratesText = "45"
@@ -3049,8 +3111,9 @@ private actor DelayedPenDoseSnapshotFeed {
     }
 
     func testExplicitCopyCanResumeAutofillAfterManualOverride() async throws {
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
         let now = Date()
-        let feed = PenDoseSnapshotFeed(samples: [21.0, 16, 11, 6, 1].map {
+        let feed = PenDoseSnapshotFeed(samples: [31.0, 26, 21, 16, 11, 6, 1].map {
             sample($0, value: 140, at: now)
         })
         let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
@@ -3058,7 +3121,7 @@ private actor DelayedPenDoseSnapshotFeed {
         let viewModel = PenDoseCalculatorViewModel(coreDataManager: core,
             profileProvider: { profile }, sourceReadyOverride: { true },
             snapshotProvider: { date, _ in await feed.snapshot(at: date) },
-            automaticallyFillMealDose: true)
+            automaticallyFillMealDose: true, forecastDefaults: fixture.defaults)
         viewModel.carbohydratesText = "20"
         await viewModel.calculate()
         viewModel.insulinToLogText = "2,0"
@@ -4080,6 +4143,8 @@ final class TreatmentListRefreshTests: XCTestCase {
 
         init(now: String = "2026-10-21T12:00:00+02:00", zone: String = "Europe/Copenhagen") throws {
             defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defaults.glucoseForecastManualSensitivityMgdlPerUnit = 40
+            defaults.glucoseForecastManualCarbRatioGramsPerUnit = 10
             calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = try XCTUnwrap(TimeZone(identifier: zone))
             self.now = try XCTUnwrap(ISO8601DateFormatter().date(from: now))
@@ -4127,7 +4192,7 @@ final class TreatmentListRefreshTests: XCTestCase {
                     return PenDoseInputSnapshot.make(capturedAt: now, glucose: samples, treatments: [],
                         therapySettings: TherapyModelSettings(), treatmentRevision: 1,
                         sourceSignature: "synthetic-local-source")
-                }, automaticallyFillMealDose: true, mealShortcutDefaults: defaults,
+                }, automaticallyFillMealDose: true, forecastDefaults: defaults, mealShortcutDefaults: defaults,
                 mealShortcutTherapyManager: manager, mealShortcutCalendar: { self.calendar })
         }
 

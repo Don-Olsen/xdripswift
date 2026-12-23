@@ -623,6 +623,7 @@ struct FoodReviewView: View {
             }
             .accessibilityHint("Åbner beregneren uden at registrere noget")
             .accessibilityIdentifier("food.openCalculator")
+            WalkPlanRow()
         }
     }
 

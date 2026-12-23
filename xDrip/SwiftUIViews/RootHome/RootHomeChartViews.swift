@@ -248,24 +248,7 @@ private struct HomeForecastAccuracyPanel: View {
                     fallback: "Last 7 days · Mean absolute error against later readings from the same sensor."))
                     .font(.footnote).foregroundStyle(.secondary)
                 if let summary {
-                    ForEach(summary.rows) { row in
-                        let count = String(format: GlucoseForecastTexts.text("forecast.comparisons",
-                            fallback: "%d comparisons"), row.count)
-                        LabeledContent {
-                            if let error = row.maeMgdl {
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    Text(RootHomeNumberFormatting.glucose(error, isMgDl: unit == Texts_Common.mgdl) + " " + unit)
-                                        .font(.body.weight(.semibold))
-                                    Text(count).font(.caption).foregroundStyle(.secondary)
-                                }
-                            } else {
-                                Text(GlucoseForecastTexts.text("forecast.noMatch", fallback: "No matched readings"))
-                                    .font(.footnote).foregroundStyle(.secondary)
-                            }
-                        } label: { Text("+\(row.minutes) min") }
-                        .monospacedDigit()
-                        .accessibilityElement(children: .combine)
-                    }
+                    HomeForecastReview(summary: summary, unit: unit)
                     Text(GlucoseForecastTexts.text("forecast.accuracyLimit",
                         fallback: "Only logged presentations are evaluated. Several can overlap."))
                         .font(.footnote).foregroundStyle(.secondary)
@@ -287,6 +270,8 @@ private struct HomeForecastAccuracyPanel: View {
             guard expanded, summary == nil else { return }
             failed = false
             do {
+                await WalkHealthHistory.refreshWalksIfEnabled()
+                try Task.checkCancellation()
                 let result = try await GlucoseForecastLog.shared.homeAccuracy(
                     parent: manager.privateManagedObjectContext, now: Date())
                 guard !Task.isCancelled else { return }
@@ -296,6 +281,142 @@ private struct HomeForecastAccuracyPanel: View {
                 failed = true
             }
         }
+    }
+}
+
+/// Retrospective only. Changing the filter never changes the chart, alarms or therapy.
+private struct HomeForecastReview: View {
+    let summary: HomeForecastAccuracy
+    let unit: String
+    private enum Period { case all, walking, other }
+    @State private var period = Period.all
+    private var review: HomeForecastAccuracy.Review {
+        switch period {
+        case .all: return summary.all
+        case .walking: return summary.walking
+        case .other: return summary.other
+        }
+    }
+
+    private func glucose(_ value: Double) -> String {
+        RootHomeNumberFormatting.glucose(value, isMgDl: unit == Texts_Common.mgdl) + " " + unit
+    }
+
+    private func copy(_ key: String, _ fallback: String) -> String {
+        GlucoseForecastTexts.text("forecast.review." + key, fallback: fallback)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if summary.completedWalkCount > 0 {
+                Picker(copy("filter", "Forecast periods"), selection: $period) {
+                    Text(copy("all", "All")).tag(Period.all)
+                    Text(copy("walks", "With walking")).tag(Period.walking)
+                    Text(copy("other", "Other")).tag(Period.other)
+                }
+                .pickerStyle(.segmented)
+                if period == .walking {
+                    Text(copy("walkDetail", "Only periods overlapping a completed walk. Walks are used here for comparison after the event."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if period == .other {
+                    Text(copy("otherDetail", "No recorded walk during these periods. You may still have been active."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            ForEach(review.rows) { row in
+                LabeledContent {
+                    if let error = row.maeMgdl {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(glucose(error)).font(.body.weight(.semibold))
+                            Text(String(format: GlucoseForecastTexts.text("forecast.comparisons",
+                                fallback: "%d comparisons"), row.count))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(GlucoseForecastTexts.text("forecast.noMatch", fallback: "No matched readings"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                } label: { Text("+\(row.minutes) min") }
+                .monospacedDigit()
+                .accessibilityElement(children: .combine)
+            }
+            if review.hasPairs {
+                DisclosureGroup(copy("models", "Compare models")) {
+                    modelComparison
+                }
+            } else if review.rows.contains(where: { $0.count > 0 }) {
+                Text(copy("noPairs", "No paired personal and standard estimates for these readings."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if review.lows.eligible > 0 {
+                DisclosureGroup(copy("falls", "Did the curve show lows?")) {
+                    lowReview
+                }
+            }
+        }
+        .font(.subheadline)
+    }
+
+    private var modelComparison: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(copy("paired", "Average errors for the same readings. Smaller is closer. A few days or overlapping forecasts cannot establish which model works better."))
+                .foregroundStyle(.secondary)
+            ForEach(review.rows) { row in
+                if let personal = row.personalMAE, let standard = row.standardMAE, let unchanged = row.unchangedMAE {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("+\(row.minutes) min · " + String(format: copy("pairs", "%d pairs · Days %d"), row.pairCount, row.pairDays))
+                            .fontWeight(.semibold)
+                        LabeledContent(copy("personal", "Personal"), value: glucose(personal))
+                        LabeledContent(copy("standard", "Standard"), value: glucose(standard))
+                        LabeledContent(copy("unchanged", "Unchanged starting value"), value: glucose(unchanged))
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .padding(.top, 6)
+        .font(.footnote)
+        .monospacedDigit()
+    }
+
+    private var lowReview: some View {
+        let lows = review.lows
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(String(format: copy("coverage", "Sensor coverage in %d of %d periods up to +30 min."), lows.covered, lows.eligible))
+            if lows.covered > 0 {
+                Text(String(format: copy("limit", "First drop below %@ in each period. A repeated drop at the same time is counted once."),
+                            glucose(LowSoonAlertPolicy.currentMinimumMgdl)))
+                    .foregroundStyle(.secondary)
+                if lows.pairedCount > 0 {
+                    Text(String(format: copy("lowPairs", "Comparing %d periods with both models."), lows.pairedCount))
+                    lowScore(lows.personal, title: copy("personal", "Personal"))
+                    lowScore(lows.standard, title: copy("standard", "Standard"))
+                } else {
+                    lowScore(lows.displayed, title: copy("shown", "Displayed curve"))
+                }
+                Text(copy("caution", "Only forecasts are assessed here. Food or insulin after the forecast can change the outcome."))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.top, 6)
+        .font(.footnote)
+        .monospacedDigit()
+    }
+
+    private func lowScore(_ score: HomeForecastAccuracy.LowScore, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).fontWeight(.semibold)
+            if score.falls > 0 {
+                Text(String(format: copy("missed", "%d of %d drops missed"), score.missed, score.falls))
+                if let minutes = score.medianLeadMinutes {
+                    Text(String(format: copy("lead", "Median time from first forecast of a low to the drop %d min"), minutes))
+                }
+            } else {
+                Text(copy("noFalls", "No measured drops to assess."))
+            }
+            Text(String(format: copy("unconfirmed", "%d forecasts of a low without a measured drop"), score.unconfirmed))
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

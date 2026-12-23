@@ -2,6 +2,21 @@ import XCTest
 @testable import xdrip
 
 final class CarbohydrateAdviceTests: XCTestCase {
+    func testJuiceRequiresDeclaredCarbsPer100mlAndAnActualQuantity() throws {
+        for invalid in ["", "0", "-1", "101", "1e2", "NaN", "10,,1", "9 g"] {
+            XCTAssertNil(JuiceLabel(invalid))
+        }
+        let label = try XCTUnwrap(JuiceLabel(" 9,6 "))
+        XCTAssertEqual(label, JuiceLabel("9.6"))
+        XCTAssertEqual(label.millilitres(forGrams: "12"), 125)
+        XCTAssertEqual(label.grams(forMillilitres: "125"), 12)
+        XCTAssertEqual(label.grams(forMillilitres: "187,5"), 18)
+        for invalid in ["", "0", "1001", "-125", "NaN", "inf", "2e2"] {
+            XCTAssertNil(label.grams(forMillilitres: invalid))
+        }
+        XCTAssertNil(label.millilitres(forGrams: "110"))
+    }
+
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func context(values: [Double] = [100, 100, 100, 78, 76, 74, 72],

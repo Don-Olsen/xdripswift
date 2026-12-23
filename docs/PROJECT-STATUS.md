@@ -1,3 +1,13 @@
+### 23. december 2026 · Gåtur, hurtige kulhydrater og prognosekontrol
+
+- Du kan planlægge, starte og afslutte gåture fra Hjem, Madfoto og beregneren. Du kan flytte en påmindelse eller aflyse turen. Ingen af delene registrerer eller flytter mad eller insulin. Kun afsluttede ture indgår i efterkontrollen.
+- Under Gåture og medicin kan du vælge læseadgang til gåture og separat til valgte medicinregistreringer i Sundhed. Medicin vises fra iOS 26. Overlappende gåture tæller kun én gang. Appen gemmer kun start og slut fra Sundhed, højst 90 dage, lokalt og uden ny baggrundsmåling.
+- En aktuel gåplan eller igangværende tur sætter insulinforslag på pause. Du kan stadig registrere en taget dosis med bekræftelse. Ved manglende prognosetjek stopper automatisk udfyldning. Beregningsdetaljerne viser forskelle mellem penprofil og prognose, når sammenligningen er tilgængelig. Ingen automatisk ændring af dosis, medicintid eller alarmer.
+- Hurtige kulhydrater kan markeres mod lavt blodsukker. De tæller fortsat med i prognosen og sætter insulinforslag på pause, mens de er aktive. Markeringen gælder nye eller rettede lokale registreringer. Tidligere og eksterne poster er ikke omklassificeret. Juice omregnes fra flaskens deklaration og den indtastede mængde.
+- Hjem → Forklar kurven → Hvor præcis var prognosen? sammenligner gemte visninger over syv dage med senere målinger fra samme sensor. Ved tilstrækkelige data kan man se personlig kurve, standardkurve og uændret startværdi på de samme målinger efter 30, 60 og 120 minutter. Oversete fald vedrører viste kurver, ikke leverede alarmer. Gåture bruges til efterkontrol. Ny effekt på den personlige prognose er ikke valideret.
+- Nightscout skelner fremover mellem motion og kulhydrat i kombinerede poster og tager højde for tidligere motions-id’er uden at omskrive historikken.
+- Foreløbig staktest bestod 797/797 inklusive åbning af Min mad og beregneren. Telefonen havde 4408 ved læsekontrol før udgivelsen. Fysisk test af tilladelser, påmindelser på låst telefon og ur samt en rigtig gåtur med efterfølgende sammenligning udestår. Brug testdata til kontrol af logning og kontrollér Watch-versionen først.
+
 <!-- testflight-7.1.1-4408:start -->
 ### TestFlight 7.1.1 (4408)
 

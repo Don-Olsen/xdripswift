@@ -734,6 +734,128 @@ final class GlucoseForecastLogTests: XCTestCase {
         XCTAssertNil(report.rows.first?.maeMgdl)
     }
 
+    private func weekRecord(offset: TimeInterval = 0, correction: Double = 12, personal: Bool = true,
+                            capped: Bool = false, presentedAfter delay: TimeInterval = 0) throws -> HomeForecastAccuracy.Record {
+        let reference = now.addingTimeInterval(offset)
+        let fixture = try presentationFixture(input(at: reference, horizon: 120),
+            modelID: personal ? "weekly-review" : nil, correction: correction, capped: capped)
+        let confirmed = try XCTUnwrap(fixture.snapshot.confirmingPresentation(
+            of: fixture.result, at: reference.addingTimeInterval(delay)))
+        let data = try GlucoseForecastLogSnapshot.encoder().encode(confirmed)
+        return try GlucoseForecastLogSnapshot.decoder().decode(HomeForecastAccuracy.Record.self, from: data)
+    }
+
+    private func reviewSample(_ seconds: TimeInterval, _ glucose: Double,
+                              sensor: String = "sensor-A") -> GlucoseForecastSample {
+        .init(date: now.addingTimeInterval(seconds), glucoseMgdl: glucose, sensorID: sensor)
+    }
+
+    func testWalkReviewComparesTheSameOutcomesAndExcludesFallbackFromBothSides() throws {
+        let personal = try weekRecord()
+        let fallback = try weekRecord(offset: 8_000, personal: false)
+        let readings = [reviewSample(1_800, 132), reviewSample(3_600, 125), reviewSample(7_200, 125),
+                        reviewSample(9_800, 100), reviewSample(1_800, 70, sensor: "sensor-B")]
+        let start = now.addingTimeInterval(1_800)
+        let walk = DateInterval(start: start, duration: 600)
+        let unfinished = DateInterval(start: now.addingTimeInterval(8_000), duration: 5_000)
+        let report = HomeForecastAccuracy(records: [personal, personal, fallback], readings: readings,
+            from: now, through: now.addingTimeInterval(10_000), completedWalks: [walk, walk, unfinished])
+        XCTAssertEqual(report.completedWalkCount, 1)
+        XCTAssertEqual(report.all.rows.map(\.count), [2, 1, 1])
+        XCTAssertEqual(report.all.rows.map(\.pairCount), [1, 1, 1])
+        XCTAssertEqual(try XCTUnwrap(report.rows[0].maeMgdl), 10, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(report.rows[0].personalMAE), 0, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(report.rows[0].standardMAE), 12, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(report.rows[0].unchangedMAE), 12, accuracy: 1e-6)
+        // Starting exactly at +30 doesn't overlap the first prediction interval.
+        XCTAssertEqual(report.walking.rows.map(\.pairCount), [0, 1, 1])
+        XCTAssertEqual(report.other.rows.map(\.count), [2, 0, 0])
+        XCTAssertEqual(report.walking.rows.map(\.pairDays), [0, 1, 1])
+        XCTAssertNil(report.walking.rows[0].personalMAE)
+        XCTAssertEqual(try XCTUnwrap(report.walking.rows[1].personalMAE), 7, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(report.walking.rows[1].standardMAE), 5, accuracy: 1e-6)
+    }
+
+    func testPairedReviewRequiresLoggedAnchorAndNeverInfersItFromLaterHistory() throws {
+        let bolus = TherapyTreatment(date: now.addingTimeInterval(-600), amount: 0.5, isIOB: true)
+        let fixture = try presentationFixture(input(horizon: 120, treatments: [bolus]))
+        let confirmed = try XCTUnwrap(fixture.snapshot.confirmingPresentation(of: fixture.result, at: now))
+        let data = try GlucoseForecastLogSnapshot.encoder().encode(confirmed)
+        let original = try GlucoseForecastLogSnapshot.decoder().decode(HomeForecastAccuracy.Record.self, from: data)
+        let readings = [reviewSample(0, 140), reviewSample(1_800, 140)]
+        let valid = HomeForecastAccuracy(records: [original], readings: readings,
+            from: now, through: now.addingTimeInterval(3_600))
+        XCTAssertEqual(try XCTUnwrap(valid.rows[0].unchangedMAE), 20, accuracy: 1e-6)
+        XCTAssertNotEqual(valid.rows[0].unchangedMAE, valid.rows[0].standardMAE)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for replacement: Double? in [nil, 140] {
+            object["referenceGlucoseMgdl"] = replacement
+            let record = try GlucoseForecastLogSnapshot.decoder().decode(HomeForecastAccuracy.Record.self,
+                from: JSONSerialization.data(withJSONObject: object))
+            let report = HomeForecastAccuracy(records: [record], readings: readings,
+                from: now, through: now.addingTimeInterval(3_600))
+            XCTAssertEqual(report.rows[0].count, 1)
+            XCTAssertEqual(report.rows[0].pairCount, 0)
+            XCTAssertNil(report.rows[0].unchangedMAE)
+            XCTAssertNil(report.rows[0].personalMAE)
+            XCTAssertNil(report.rows[0].standardMAE)
+        }
+    }
+
+    func testWalkReviewScoresWhatWasShownAndDoesNotUsePreDisplayActivity() throws {
+        let record = try weekRecord(capped: true, presentedAfter: 150)
+        let ended = DateInterval(start: now, duration: 150)
+        let report = HomeForecastAccuracy(records: [record], readings: [reviewSample(1_800, 120)],
+            from: now, through: now.addingTimeInterval(7_200), completedWalks: [ended])
+        XCTAssertEqual(try XCTUnwrap(report.rows[0].personalMAE), 0, accuracy: 1e-6)
+        XCTAssertEqual(report.walking.rows.map(\.count), [0, 0, 0])
+        XCTAssertFalse(report.walking.hasPairs)
+    }
+
+    func testWalkLowReviewCountsOneOnsetAcrossOverlappingWindowsAndUsesDisplayTime() throws {
+        let first = try weekRecord(correction: -60, presentedAfter: 120)
+        let second = try weekRecord(offset: 300, correction: -60)
+        let readings = (0...7).map { reviewSample(Double($0 * 300), $0 >= 4 ? 62 : 120) }
+        let walk = DateInterval(start: now.addingTimeInterval(400), duration: 900)
+        let report = HomeForecastAccuracy(records: [second, first, first], readings: readings,
+            from: now, through: now.addingTimeInterval(7_200), completedWalks: [walk])
+        let lows = report.walking.lows
+        XCTAssertEqual(lows.eligible, 2)
+        XCTAssertEqual(lows.covered, 2)
+        XCTAssertEqual(lows.pairedCount, 2)
+        XCTAssertEqual(lows.personal.falls, 1)
+        XCTAssertEqual(lows.personal.missed, 0)
+        XCTAssertEqual(lows.personal.medianLeadMinutes, 18)
+        XCTAssertEqual(lows.standard.falls, 1)
+        XCTAssertEqual(lows.standard.missed, 1)
+        XCTAssertNil(lows.standard.medianLeadMinutes)
+        XCTAssertEqual(lows.personal.unconfirmed, 0)
+    }
+
+    func testLowReviewExcludesGapsConflictsAndUnfinishedWindowsFromUnconfirmedCount() throws {
+        let first = try weekRecord(correction: -60)
+        let readings = (0...6).map { reviewSample(Double($0 * 300), 120) }
+        let end = now.addingTimeInterval(1_800)
+        func review(_ values: [GlucoseForecastSample], through: Date) -> HomeForecastAccuracy.LowReview {
+            HomeForecastAccuracy(records: [first], readings: values, from: now, through: through).all.lows
+        }
+        let complete = review(readings, through: end)
+        XCTAssertEqual(complete.personal.unconfirmed, 1)
+        XCTAssertEqual(complete.standard.unconfirmed, 0)
+        XCTAssertEqual(complete.displayed.falls, 0)
+        XCTAssertEqual(review(readings, through: end.addingTimeInterval(-1)).eligible, 0)
+        let conflict = readings + [reviewSample(900, 60)]
+        let gap = readings.filter { $0.date != now.addingTimeInterval(900) } +
+            [reviewSample(900, 60, sensor: "sensor-B")]
+        for values in [conflict, gap, Array(readings.dropLast()), []] {
+            let missing = review(values, through: end)
+            XCTAssertEqual(missing.eligible, 1)
+            XCTAssertEqual(missing.covered, 0)
+            XCTAssertEqual(missing.personal.unconfirmed, 0)
+            XCTAssertEqual(missing.pairedCount, 0)
+        }
+    }
+
     @MainActor
     func testEvaluationExportUsesExactStoredFinalValuesUnitsDatesAndEscapedIdentity() throws {
         let core = try evaluationStack()

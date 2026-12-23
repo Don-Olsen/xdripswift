@@ -1506,6 +1506,9 @@ final class NightscoutImportService: @unchecked Sendable {
             request.includesPropertyValues = true
             let existing = try context.fetch(request)
             var existingIDs = Set(existing.map(\.id).filter { !$0.isEmpty })
+            for row in existing where row.treatmentType == .Exercise && !row.id.isEmpty {
+                existingIDs.insert(TreatmentNSResponse.canonicalID(row.id, type: row.treatmentType))
+            }
             var fingerprints = Set(existing.map(Self.treatmentFingerprint))
             var added = 0
             var skipped = 0

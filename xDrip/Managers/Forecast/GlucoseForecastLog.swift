@@ -1166,29 +1166,183 @@ final class GlucoseForecastLog: @unchecked Sendable {
     }
 }
 
-/// Read-only evaluation of displayed Home estimates. No replays or cloud calls.
-/// Decode just the presentation, never the treatment history in the same journal.
+/// Only past Home presentations are evaluated. The base curve was logged alongside
+/// the displayed one, before the observation. Neither is recomputed using today's data.
 struct HomeForecastAccuracy: Sendable {
     struct Row: Identifiable, Sendable {
         let minutes: Int
-        let count: Int
-        let maeMgdl: Double?
         var id: Int { minutes }
+        private(set) var count = 0
+        private(set) var pairCount = 0
+        private var days = Set<Date>()
+        var pairDays: Int { days.count }
+        private var shownSum = 0.0
+        private var personalSum = 0.0
+        private var standardSum = 0.0
+        private var unchangedSum = 0.0
+
+        init(minutes: Int) { self.minutes = minutes }
+        var maeMgdl: Double? { count == 0 ? nil : shownSum / Double(count) }
+        var personalMAE: Double? { pairCount == 0 ? nil : personalSum / Double(pairCount) }
+        var standardMAE: Double? { pairCount == 0 ? nil : standardSum / Double(pairCount) }
+        var unchangedMAE: Double? { pairCount == 0 ? nil : unchangedSum / Double(pairCount) }
+
+        mutating func add(displayed: Double, standard: Double?, reference: Double?, actual: Double, day: Date) {
+            count += 1
+            shownSum += abs(displayed - actual)
+            // All three scores share one set of outcomes. Use the original logged
+            // reference, never a later reconstruction of the starting glucose.
+            if let standard, let reference {
+                pairCount += 1
+                days.insert(day)
+                personalSum += abs(displayed - actual)
+                standardSum += abs(standard - actual)
+                unchangedSum += abs(reference - actual)
+            }
+        }
     }
 
+    /// One appearance of a drop, identified by its first measured low on
+    /// the same sensor. Repeated predictions cannot multiply the hit count.
+    private struct Onset: Hashable, Sendable {
+        let sensor: String
+        let time: Date
+    }
+
+    struct LowScore: Sendable {
+        private var leadByOnset = [Onset: TimeInterval]()
+        private(set) var unconfirmed = 0
+        var falls: Int { leadByOnset.count }
+        var missed: Int { leadByOnset.values.filter { $0 == 0 }.count }
+        var medianLeadMinutes: Int? {
+            let leads = leadByOnset.values.filter { $0 > 0 }.sorted()
+            guard !leads.isEmpty else { return nil }
+            let mean = (leads[(leads.count - 1) / 2] + leads[leads.count / 2]) / 2
+            return Int(mean / 60)
+        }
+
+        fileprivate mutating func add(predicted: Bool, sensor: String, shown: Date, onset: Date?) {
+            if let onset {
+                let key = Onset(sensor: sensor, time: onset)
+                let lead = predicted ? onset.timeIntervalSince(shown) : 0
+                leadByOnset[key] = max(leadByOnset[key] ?? 0, lead)
+            } else if predicted {
+                // Count unconfirmed *windows*. No claim about alerts being sent.
+                unconfirmed += 1
+            }
+        }
+    }
+
+    struct LowReview: Sendable {
+        private(set) var eligible = 0
+        private(set) var covered = 0
+        private(set) var displayed = LowScore()
+        private(set) var pairedCount = 0
+        private(set) var personal = LowScore()
+        private(set) var standard = LowScore()
+
+        fileprivate mutating func observe(_ record: Record, paired: Bool, shown: Date, times: [Date],
+                                          glucose: [Date: Double]) {
+            let threshold = LowSoonAlertPolicy.currentMinimumMgdl
+            let points = record.presentation.displayedPoints
+            guard let first = points.first, first.glucoseMgdl >= threshold,
+                  shown.timeIntervalSince(record.referenceDate) <= GlucoseForecastEngine.maximumGlucoseAge
+            else { return }
+            eligible += 1
+            // A missing interval is never evidence that glucose stayed in range.
+            // Include conflicting readings in this scan so they disqualify the window.
+            let finish = record.referenceDate.addingTimeInterval(30 * 60)
+            var cursor = HomeForecastAccuracy.lowerBound(times, shown)
+            if cursor < times.count, times[cursor] == shown { cursor += 1 }
+            guard cursor > 0 else { return }
+            var previous = times[cursor - 1]
+            guard shown.timeIntervalSince(previous) <= GlucoseForecastEngine.maximumGlucoseAge,
+                  let start = glucose[previous], start.isFinite, start >= threshold else { return }
+            var onset: Date?
+            while cursor < times.count, times[cursor] <= finish {
+                let date = times[cursor]
+                guard date.timeIntervalSince(previous) <= GlucoseForecastEngine.maximumGlucoseAge,
+                      let value = glucose[date], value.isFinite else { return }
+                if value < threshold, onset == nil { onset = date }
+                previous = date
+                cursor += 1
+            }
+            guard finish.timeIntervalSince(previous) <= 150 else { return }
+            covered += 1
+            func predictsLow(_ curve: [GlucoseForecastLogSnapshot.Point]) -> Bool {
+                curve.contains { point in
+                    point.offsetMinutes <= 30 && point.glucoseMgdl < threshold &&
+                        record.referenceDate.addingTimeInterval(Double(point.offsetMinutes) * 60) > shown
+                }
+            }
+            let predicted = predictsLow(points)
+            displayed.add(predicted: predicted, sensor: record.sensorIdentity, shown: shown, onset: onset)
+            if paired {
+                pairedCount += 1
+                personal.add(predicted: predicted, sensor: record.sensorIdentity, shown: shown, onset: onset)
+                standard.add(predicted: predictsLow(record.points), sensor: record.sensorIdentity, shown: shown, onset: onset)
+            }
+        }
+    }
+
+    struct Review: Sendable {
+        var rows = [30, 60, 120].map { Row(minutes: $0) }
+        var lows = LowReview()
+        var hasPairs: Bool { rows.contains { $0.pairCount > 0 } || lows.pairedCount > 0 }
+    }
+
+    /// Decode the two curves only, never the treatment history in the same journal.
     struct Record: Decodable, Sendable {
         let recordType: GlucoseForecastLogSnapshot.RecordType
         let sourceIdentity: String
         let sensorIdentity: String
         let referenceDate: Date
+        let referenceGlucoseMgdl: Double?
         let computedAt: Date
         let horizonMinutes: Int
+        let points: [GlucoseForecastLogSnapshot.Point]
         let presentation: GlucoseForecastLogSnapshot.Presentation
+
+        func validGrid(_ curve: [GlucoseForecastLogSnapshot.Point]) -> Bool {
+            (horizonMinutes == 60 || horizonMinutes == 120) && curve.count == horizonMinutes / 5 + 1 &&
+                curve.enumerated().allSatisfy { index, point in
+                    point.offsetMinutes == index * 5 && (20...600).contains(point.glucoseMgdl)
+                }
+        }
+
+        var hasPersonalPair: Bool {
+            guard let id = presentation.modelID, !id.isEmpty, validGrid(presentation.displayedPoints),
+                  let raw = presentation.mlBeforeCapPoints, validGrid(raw), validGrid(points),
+                  let referenceGlucoseMgdl, referenceGlucoseMgdl == points[0].glucoseMgdl,
+                  raw[0].glucoseMgdl == referenceGlucoseMgdl else { return false }
+            return presentation.displayedPoints.enumerated().allSatisfy { index, point in
+                point.glucoseMgdl == raw[index].glucoseMgdl ||
+                point.glucoseMgdl == min(raw[index].glucoseMgdl, points[index].glucoseMgdl)
+            }
+        }
     }
 
-    let rows: [Row]
+    private(set) var all = Review()
+    private(set) var walking = Review()
+    private(set) var other = Review()
+    let completedWalkCount: Int
+    var rows: [Row] { all.rows }
 
-    init(records: [Record], readings: [GlucoseForecastSample], from start: Date, through end: Date) {
+    private static func lowerBound(_ times: [Date], _ target: Date) -> Int {
+        var lo = 0, hi = times.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if times[mid] < target { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    init(records: [Record], readings: [GlucoseForecastSample], from start: Date, through end: Date,
+         completedWalks: [DateInterval] = []) {
+        // Group by what actually happened between display and target, retrospectively.
+        // Never feed eventual completion, duration or intensity into an earlier estimate.
+        let walks = Set(completedWalks.filter { $0.duration > 0 && $0.end > start && $0.end <= end })
+        completedWalkCount = walks.count
         // A conflicting time cannot be treated as ground truth. Never cross sensors.
         var index = [String: [Date: Double]]()
         for sample in readings {
@@ -1200,44 +1354,55 @@ struct HomeForecastAccuracy: Sendable {
                 index[sensor, default: [:]][sample.date] = sample.glucoseMgdl
             }
         }
+        let allTimes = index.mapValues { $0.keys.sorted() }
         let times = index.mapValues { $0.filter { $0.value.isFinite }.keys.sorted() }
-        var sums = [Int: Double]()
-        var counts = [Int: Int]()
+        let calendar = Calendar.current
         var seen = [String: [Int: Set<Date>]]()
         for record in records.sorted(by: { ($0.presentation.presentedAt ?? .distantFuture)
                                            < ($1.presentation.presentedAt ?? .distantFuture) }) {
             let sensor = record.sensorIdentity
-            guard record.recordType == .presentation, record.sourceIdentity == "sensor:" + sensor,
-                  let dates = times[sensor], record.referenceDate >= start,
-                  record.computedAt >= record.referenceDate,
-                  let shown = record.presentation.presentedAt, shown >= record.computedAt else { continue }
-            for point in record.presentation.displayedPoints {
-                let offset = point.offsetMinutes
-                guard [30, 60, 120].contains(offset), offset <= record.horizonMinutes,
-                      (20...600).contains(point.glucoseMgdl) else { continue }
+            guard record.recordType == .presentation, !sensor.isEmpty, record.sourceIdentity == "sensor:" + sensor,
+                  record.referenceDate >= start, record.computedAt >= record.referenceDate,
+                  let shown = record.presentation.presentedAt, shown >= record.computedAt,
+                  record.validGrid(record.presentation.displayedPoints) else { continue }
+            let dates = times[sensor] ?? []
+            let paired = record.hasPersonalPair
+            let day = calendar.startOfDay(for: shown)
+            for (rowIndex, offset) in [30, 60, 120].enumerated() where offset <= record.horizonMinutes {
                 let target = record.referenceDate.addingTimeInterval(Double(offset) * 60)
-                guard target > shown, target <= end else { continue }
-                var lo = 0, hi = dates.count
-                while lo < hi {
-                    let mid = (lo + hi) / 2
-                    if dates[mid] < target { lo = mid + 1 } else { hi = mid }
+                guard target > shown, target <= end,
+                      seen[sensor, default: [:]][offset, default: []].insert(record.referenceDate).inserted
+                else { continue }
+                let walked = walks.contains { $0.start < target && $0.end > shown }
+                if offset == 30 {
+                    let samples = index[sensor] ?? [:], timeline = allTimes[sensor] ?? []
+                    all.lows.observe(record, paired: paired, shown: shown, times: timeline, glucose: samples)
+                    if !walks.isEmpty {
+                        if walked {
+                            walking.lows.observe(record, paired: paired, shown: shown, times: timeline, glucose: samples)
+                        } else {
+                            other.lows.observe(record, paired: paired, shown: shown, times: timeline, glucose: samples)
+                        }
+                    }
                 }
                 // Nearest within 150 seconds, preferring the earlier reading on ties.
+                let lo = Self.lowerBound(dates, target)
                 let nearest = dates[max(0, lo - 1)..<min(dates.count, lo + 1)].min {
                     abs($0.timeIntervalSince(target)) < abs($1.timeIntervalSince(target))
                 }
                 guard let date = nearest, date > shown, abs(date.timeIntervalSince(target)) <= 150,
-                      let actual = index[sensor]?[date],
-                      seen[sensor, default: [:]][offset, default: []].insert(record.referenceDate).inserted
-                else { continue }
-                sums[offset, default: 0] += abs(point.glucoseMgdl - actual)
-                counts[offset, default: 0] += 1
+                      let actual = index[sensor]?[date] else { continue }
+                let displayed = record.presentation.displayedPoints[offset / 5].glucoseMgdl
+                let base = paired ? record.points[offset / 5].glucoseMgdl : nil
+                all.rows[rowIndex].add(displayed: displayed, standard: base, reference: record.referenceGlucoseMgdl, actual: actual, day: day)
+                if walked {
+                    walking.rows[rowIndex].add(displayed: displayed, standard: base, reference: record.referenceGlucoseMgdl, actual: actual, day: day)
+                } else if !walks.isEmpty {
+                    other.rows[rowIndex].add(displayed: displayed, standard: base, reference: record.referenceGlucoseMgdl, actual: actual, day: day)
+                }
             }
         }
-        rows = [30, 60, 120].map { offset in
-            let count = counts[offset, default: 0]
-            return Row(minutes: offset, count: count, maeMgdl: count == 0 ? nil : sums[offset, default: 0] / Double(count))
-        }
+        if walks.isEmpty { other = all }
     }
 }
 
@@ -1262,7 +1427,10 @@ extension GlucoseForecastLog {
                 }
             }
         }
-        guard !records.isEmpty else { return .init(records: [], readings: [], from: start, through: now) }
+        let walks = WalkPlanStore.completedIntervals()
+        guard !records.isEmpty else {
+            return .init(records: [], readings: [], from: start, through: now, completedWalks: walks)
+        }
         var source: NSPersistentStoreCoordinator?
         parent.performAndWait { source = parent.persistentStoreCoordinator }
         guard let coordinator = source else { throw GlucoseForecastLogFailure.io }
@@ -1281,7 +1449,7 @@ extension GlucoseForecastLog {
             }
         }
         try Task.checkCancellation()
-        return HomeForecastAccuracy(records: records, readings: samples, from: start, through: now)
+        return HomeForecastAccuracy(records: records, readings: samples, from: start, through: now, completedWalks: walks)
     }
 }
 

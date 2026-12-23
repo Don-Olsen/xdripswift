@@ -17,6 +17,11 @@ extension DataFlowPolicy {
 }
 
 struct TherapyTreatment: Sendable {
+    // App-local carbohydrate rows have no free-text Notes editor. The existing
+    // local note keeps the purpose across restarts without changing historical
+    // fast meals or the carb quantity exported to HealthKit.
+    static let rescueMarker = "xDrip.rescueCarbohydrates.v1"
+    let isRescueCarbohydrate: Bool
     let date: Date
     let amount: Double
     let isIOB: Bool
@@ -37,7 +42,8 @@ struct TherapyTreatment: Sendable {
          carbohydrateDurationMinutes: Double? = nil, knownAt: Date? = nil,
          createdAt: Date? = nil, modifiedAt: Date? = nil,
          isAppLocal: Bool = false, isDeletedCurrentRevision: Bool = false,
-         stableIdentity: String? = nil) {
+         stableIdentity: String? = nil, isRescueCarbohydrate: Bool = false) {
+        self.isRescueCarbohydrate = !isIOB && isRescueCarbohydrate
         self.date = date
         self.amount = amount
         self.isIOB = isIOB
@@ -719,7 +725,8 @@ final class TherapyMetricsManager {
                             createdAt: $0.isAppLocalTreatment ? $0.createdAt : nil,
                             modifiedAt: $0.isAppLocalTreatment ? $0.modifiedAt : nil,
                             isAppLocal: $0.isAppLocalTreatment,
-                            stableIdentity: Self.stablePenTreatmentIdentity($0))
+                            stableIdentity: Self.stablePenTreatmentIdentity($0),
+                            isRescueCarbohydrate: Self.isRescueCarbohydrate($0))
                     }
             } catch { result = nil }
         }
@@ -731,6 +738,11 @@ final class TherapyMetricsManager {
         treatmentCache[cacheKey] = result
         if result == nil { failedReads[cacheKey] = Date() }
         return result
+    }
+
+    static func isRescueCarbohydrate(_ entry: TreatmentEntry) -> Bool {
+        entry.treatmentType == .Carbs && entry.isAppLocalTreatment && entry.isConfirmedMeal &&
+            entry.mealKind == .fast && entry.notes == TherapyTreatment.rescueMarker
     }
 
     private static func stablePenTreatmentIdentity(_ entry: TreatmentEntry) -> String? {

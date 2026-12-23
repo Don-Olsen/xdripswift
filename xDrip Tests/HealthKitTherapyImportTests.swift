@@ -660,7 +660,7 @@ final class HealthKitTherapyImportTests: XCTestCase {
         let model = SettingsViewHealthKitSettingsViewModel(defaults: defaults)
         XCTAssertEqual(model.settingsRows(sectionID: 1).map(\.id), [
             "healthKit.enabledHealthKit", "healthKit.requestWriteAccess",
-            "healthKit.exportStatus", "healthKit.localTreatmentCutover"
+            "healthKit.exportStatus", "healthKit.localTreatmentCutover", "healthKit.walkHistory"
         ])
         XCTAssertNil(model.sectionFooter())
         XCTAssertTrue(HealthKitLocalCutoverPresentation.isActive(
@@ -672,12 +672,12 @@ final class HealthKitTherapyImportTests: XCTestCase {
         XCTAssertFalse(HealthKitLocalCutoverPresentation.cutoffDescription(cutoff).isEmpty)
 
         defaults.set(true, forKey: TreatmentSourceCutover.restoreRequiresSourceSetupKey)
-        XCTAssertEqual(model.settingsRows(sectionID: 1).count, 10)
+        XCTAssertEqual(model.settingsRows(sectionID: 1).count, 11)
         XCTAssertNotNil(model.sectionFooter())
         defaults.removeObject(forKey: TreatmentSourceCutover.restoreRequiresSourceSetupKey)
         defaults.therapyDataSourceType = .nightscout
         defaults.nightscoutEnabled = true
-        XCTAssertEqual(model.settingsRows(sectionID: 1).count, 10)
+        XCTAssertEqual(model.settingsRows(sectionID: 1).count, 11)
         XCTAssertNotNil(model.sectionFooter())
     }
 
@@ -689,7 +689,7 @@ final class HealthKitTherapyImportTests: XCTestCase {
         defaults.therapyDataSourceType = .none
         defaults.set(Data("corrupted".utf8), forKey: TreatmentSourceCutover.defaultsKey)
         let model = SettingsViewHealthKitSettingsViewModel(defaults: defaults)
-        XCTAssertEqual(model.settingsRows(sectionID: 1).count, 10)
+        XCTAssertEqual(model.settingsRows(sectionID: 1).count, 11)
         XCTAssertNotNil(model.sectionFooter())
     }
 

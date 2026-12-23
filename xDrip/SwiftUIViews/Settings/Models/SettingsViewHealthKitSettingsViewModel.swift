@@ -75,6 +75,11 @@ class SettingsViewHealthKitSettingsViewModel:SettingsViewModelProtocol {
         let exportStatus = SettingsRow(
             id: "healthKit.exportStatus", title: "Sundhed-status",
             control: .custom(content: { AnyView(HealthKitExportStatusRow()) }))
+        let history = SettingsRow(
+            id: "healthKit.walkHistory", title: "Gåture og medicin",
+            control: .custom(content: {
+                AnyView(WalkHealthHistoryLink())
+            }))
         let localCutover = SettingsRow(
             id: "healthKit.localTreatmentCutover",
             title: "Log behandlinger i xDrip",
@@ -85,7 +90,7 @@ class SettingsViewHealthKitSettingsViewModel:SettingsViewModelProtocol {
             })
         )
         if hasConsistentLocalCutover {
-            return [writeToHealth, permissionRequest, exportStatus, localCutover]
+            return [writeToHealth, permissionRequest, exportStatus, localCutover, history]
         }
         return [
             writeToHealth,
@@ -125,7 +130,8 @@ class SettingsViewHealthKitSettingsViewModel:SettingsViewModelProtocol {
                     AnyView(HealthTherapyImportStatusRow(kind: .carbohydrates, title: Texts_SettingsView.healthKitCarbohydrateStatus))
                 })
             ),
-            localCutover
+            localCutover,
+            history
         ]
     }
 
@@ -615,5 +621,17 @@ private struct HealthTherapyImportStatusRow: View {
     private func refresh() {
         enabled = HealthKitTherapyImportManager.shared.isEnabled(kind)
         status = HealthKitTherapyImportManager.shared.status(kind)
+    }
+}
+
+
+private struct WalkHealthHistoryLink: View {
+    nonisolated init() {}
+    var body: some View {
+        NavigationLink {
+            WalkHealthHistoryView()
+        } label: {
+            Label("Gåture og medicin", systemImage: "figure.walk")
+        }
     }
 }

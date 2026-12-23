@@ -24,6 +24,8 @@
 		A7BC01010000000000000002 /* HealthKitTherapySample+CoreDataProperties.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7BC01020000000000000002 /* HealthKitTherapySample+CoreDataProperties.swift */; };
 		07ECB18D91AE096E637D1393 /* AlertsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 763EFF5D128BB4E856D0EB5A /* AlertsSettingsView.swift */; };
 		0A51F9C534B04BD682E1EF4D /* xDrip Tests/TherapyMetricsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50E2401E5ED94424A2FEC5E8 /* xDrip Tests/TherapyMetricsTests.swift */; };
+		B008451A65C341C7A83AEFF5 /* xDrip Tests/WalkHealthHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60D35D7260FF4B61AB111550 /* xDrip Tests/WalkHealthHistoryTests.swift */; };
+		B13B17D608764D4DA08CFD73 /* xDrip Tests/WalkPlanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 525B7F9918624485B2A5D6FB /* xDrip Tests/WalkPlanTests.swift */; };
 		A9C7F0033003000100000001 /* HealthKitTherapyImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9C7F0043003000100000001 /* HealthKitTherapyImportTests.swift */; };
 		111352851C2F8F73108A3A62 /* CareLinkAccountState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F081BB1D5F106F950C4A8EA4 /* CareLinkAccountState.swift */; };
 		16A7F56E1D1ED24F03F2070F /* GlucoseChartState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F76EA0FD5578C19B4A5176D5 /* GlucoseChartState.swift */; };
@@ -302,6 +304,7 @@
 		4C1000082F64000100000001 /* TreatmentEditorViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1000092F64000100000001 /* TreatmentEditorViewModel.swift */; };
 		4C10000B2F64000100000001 /* MealPlanReminders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C10000A2F64000100000001 /* MealPlanReminders.swift */; };
 		BA0510260000000000000001 /* BasalReminderScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0510260000000000000002 /* BasalReminderScheduler.swift */; };
+		9B7B300E87B24DA095227342 /* WalkPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65E86DFE2F1E4FC8A8C0F6F4 /* WalkPlan.swift */; };
 		00FCAB005F4453257823C174 /* PenCartridgeMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 981D7659E7701F2C9CE92CC0 /* PenCartridgeMonitor.swift */; };
 		A256668CCB209CBD05E8CA30 /* PenCartridgeInventory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E34DE17D56245126B113211 /* PenCartridgeInventory.swift */; };
 		4C2000012F65000100000001 /* BluetoothPeripheralsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C2000022F65000100000001 /* BluetoothPeripheralsViewModel.swift */; };
@@ -525,6 +528,7 @@
 		F821CF7F22A4EDCF005C1E43 /* 20ms-of-silence.caf in Resources */ = {isa = PBXBuildFile; fileRef = F821CF7E22A4EDCF005C1E43 /* 20ms-of-silence.caf */; };
 		F821CF8122A5C814005C1E43 /* RepeatingTimer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F821CF8022A5C814005C1E43 /* RepeatingTimer.swift */; };
 		F821CF9522ADB0D7005C1E43 /* HealthKitManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F821CF9422ADB0D7005C1E43 /* HealthKitManager.swift */; };
+		33237BB130BE40BA9FA5F877 /* WalkHealthHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77B04091F0354013BCC1AF62 /* WalkHealthHistory.swift */; };
 		A9C7F0013003000100000001 /* HealthKitTherapyImportManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9C7F0023003000100000001 /* HealthKitTherapyImportManager.swift */; };
 		F821CF9722AE589E005C1E43 /* HealthKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F821CF9622AE589E005C1E43 /* HealthKit.framework */; };
 		F821CF9D22AEF483005C1E43 /* BGReadingSpeaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = F821CF9C22AEF483005C1E43 /* BGReadingSpeaker.swift */; };
@@ -1309,6 +1313,7 @@
 		4C1000092F64000100000001 /* TreatmentEditorViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TreatmentEditorViewModel.swift; sourceTree = "<group>"; };
 		4C10000A2F64000100000001 /* MealPlanReminders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealPlanReminders.swift; sourceTree = "<group>"; };
 		BA0510260000000000000002 /* BasalReminderScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BasalReminderScheduler.swift; sourceTree = "<group>"; };
+		65E86DFE2F1E4FC8A8C0F6F4 /* WalkPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalkPlan.swift; sourceTree = "<group>"; };
 		981D7659E7701F2C9CE92CC0 /* PenCartridgeMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PenCartridgeMonitor.swift; sourceTree = "<group>"; };
 		2E34DE17D56245126B113211 /* PenCartridgeInventory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PenCartridgeInventory.swift; sourceTree = "<group>"; };
 		4C2000022F65000100000001 /* BluetoothPeripheralsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BluetoothPeripheralsViewModel.swift; sourceTree = "<group>"; };
@@ -1415,6 +1420,8 @@
 		4F3200023008000100000001 /* BgReadingTrendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BgReadingTrendTests.swift; sourceTree = "<group>"; };
 		4F3200313008000100000001 /* xdrip v32.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "xdrip v32.xcdatamodel"; sourceTree = "<group>"; };
 		50E2401E5ED94424A2FEC5E8 /* xDrip Tests/TherapyMetricsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "xDrip Tests/TherapyMetricsTests.swift"; sourceTree = SOURCE_ROOT; };
+		60D35D7260FF4B61AB111550 /* xDrip Tests/WalkHealthHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "xDrip Tests/WalkHealthHistoryTests.swift"; sourceTree = SOURCE_ROOT; };
+		525B7F9918624485B2A5D6FB /* xDrip Tests/WalkPlanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "xDrip Tests/WalkPlanTests.swift"; sourceTree = SOURCE_ROOT; };
 		A9C7F0043003000100000001 /* HealthKitTherapyImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitTherapyImportTests.swift; sourceTree = "<group>"; };
 		5A0100013015000100000001 /* GlucoseRangeDistribution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlucoseRangeDistribution.swift; sourceTree = "<group>"; };
 		5A0100033015000100000001 /* GlucoseRangeDistributionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlucoseRangeDistributionTests.swift; sourceTree = "<group>"; };
@@ -1732,6 +1739,7 @@
 		F821CF7E22A4EDCF005C1E43 /* 20ms-of-silence.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "20ms-of-silence.caf"; sourceTree = "<group>"; };
 		F821CF8022A5C814005C1E43 /* RepeatingTimer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepeatingTimer.swift; sourceTree = "<group>"; };
 		F821CF9422ADB0D7005C1E43 /* HealthKitManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = HealthKitManager.swift; sourceTree = "<group>"; };
+		77B04091F0354013BCC1AF62 /* WalkHealthHistory.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = WalkHealthHistory.swift; sourceTree = "<group>"; };
 		A9C7F0023003000100000001 /* HealthKitTherapyImportManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitTherapyImportManager.swift; sourceTree = "<group>"; };
 		F821CF9622AE589E005C1E43 /* HealthKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = HealthKit.framework; path = System/Library/Frameworks/HealthKit.framework; sourceTree = SDKROOT; };
 		F821CF9822AE589E005C1E43 /* xdrip.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = xdrip.entitlements; sourceTree = "<group>"; };
@@ -2744,6 +2752,7 @@
 				4C1000092F64000100000001 /* TreatmentEditorViewModel.swift */,
 				4C10000A2F64000100000001 /* MealPlanReminders.swift */,
 				BA0510260000000000000002 /* BasalReminderScheduler.swift */,
+				65E86DFE2F1E4FC8A8C0F6F4 /* WalkPlan.swift */,
 				981D7659E7701F2C9CE92CC0 /* PenCartridgeMonitor.swift */,
 				2E34DE17D56245126B113211 /* PenCartridgeInventory.swift */,
 				4C1000022F64000100000001 /* TreatmentsView.swift */,
@@ -2938,6 +2947,8 @@
 				4D7A00053014000100000001 /* TroubleshootingLogTests.swift */,
 				378814F7596B4C55912E8FC6 /* TraceFilteringTests.swift */,
 				50E2401E5ED94424A2FEC5E8 /* xDrip Tests/TherapyMetricsTests.swift */,
+				60D35D7260FF4B61AB111550 /* xDrip Tests/WalkHealthHistoryTests.swift */,
+				525B7F9918624485B2A5D6FB /* xDrip Tests/WalkPlanTests.swift */,
 				BFEB545466334C33ACB5FF17 /* CarbohydrateAdviceIntegrationTests.swift */,
 				708A04FD11E44167BC4CD48E /* CarbohydrateAdviceJournalTests.swift */,
 				C1D9A058F13348E5996F928A /* CarbohydrateAdviceTests.swift */,
@@ -3228,6 +3239,7 @@
 			isa = PBXGroup;
 			children = (
 				F821CF9422ADB0D7005C1E43 /* HealthKitManager.swift */,
+				77B04091F0354013BCC1AF62 /* WalkHealthHistory.swift */,
 				A9C7F0023003000100000001 /* HealthKitTherapyImportManager.swift */,
 			);
 			path = HealthKit;
@@ -4815,6 +4827,8 @@
 				4F2600013002000200000001 /* SensorNoisePersistenceTests.swift in Sources */,
 				377EBC0A484BFC8EA77C623C /* CareLinkTests.swift in Sources */,
 				0A51F9C534B04BD682E1EF4D /* xDrip Tests/TherapyMetricsTests.swift in Sources */,
+				B008451A65C341C7A83AEFF5 /* xDrip Tests/WalkHealthHistoryTests.swift in Sources */,
+				B13B17D608764D4DA08CFD73 /* xDrip Tests/WalkPlanTests.swift in Sources */,
 				B1008D9B6B3F48CDBB2B7D94 /* CarbohydrateAdviceIntegrationTests.swift in Sources */,
 				A6578F46A4174EBAB2638CA4 /* CarbohydrateAdviceJournalTests.swift in Sources */,
 				D0D045AD9AE84E90BFAB143D /* CarbohydrateAdviceTests.swift in Sources */,
@@ -5019,6 +5033,7 @@
 				4734FF552BEFE3F200C7115A /* AlertNotificationDictionary.swift in Sources */,
 				F8F1670E27273EA7001AA3D8 /* GlucoseDataRxMessage.swift in Sources */,
 				F821CF9522ADB0D7005C1E43 /* HealthKitManager.swift in Sources */,
+				33237BB130BE40BA9FA5F877 /* WalkHealthHistory.swift in Sources */,
 				A9C7F0013003000100000001 /* HealthKitTherapyImportManager.swift in Sources */,
 				F8CB59CE27444D6300BA199E /* DexcomSessionStopResponse.swift in Sources */,
 				F8F71D812B7EAA2E005076E8 /* DexcomG7+CoreDataProperties.swift in Sources */,
@@ -5135,6 +5150,7 @@
 				4C1000082F64000100000001 /* TreatmentEditorViewModel.swift in Sources */,
 				4C10000B2F64000100000001 /* MealPlanReminders.swift in Sources */,
 				BA0510260000000000000001 /* BasalReminderScheduler.swift in Sources */,
+				9B7B300E87B24DA095227342 /* WalkPlan.swift in Sources */,
 				00FCAB005F4453257823C174 /* PenCartridgeMonitor.swift in Sources */,
 				A256668CCB209CBD05E8CA30 /* PenCartridgeInventory.swift in Sources */,
 				4C1000032F64000100000001 /* TreatmentEditorView.swift in Sources */,

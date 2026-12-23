@@ -152,7 +152,7 @@ struct RootHomeEntryActions: View {
     }
 }
 
-/// The same three actions stay available when a temporary suggestion appears.
+/// The same actions stay available when a temporary suggestion appears.
 /// Opening the suggestion always requests a fresh review in the calculator.
 struct RootHomeEntryButtons: View {
     let openCalculator: () -> Void
@@ -195,6 +195,8 @@ struct RootHomeEntryButtons: View {
                     .accessibilityAction { openCalculator() }
                     .accessibilityAction(named: Text(RootHomeText.label("homeFoodPhoto", "Food photo"))) { openFoodCamera() }
                     .accessibilityIdentifier("home.bolusCalculator")
+
+                WalkPlanRow(onHome: true)
             }
 
             if let grams = estimateGrams {
@@ -217,6 +219,7 @@ struct RootHomeEntryButtons: View {
                 .accessibilityHint(RootHomeText.label("homeReviewEstimate", "Open the calculator for a new assessment"))
                 .accessibilityIdentifier("home.quickCarbsEstimate")
             }
+            WalkHomeStatus()
         }
     }
 

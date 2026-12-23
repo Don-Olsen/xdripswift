@@ -1,5 +1,35 @@
 import Foundation
 
+/// Unit conversion only. No default strength, glucose or therapy input.
+struct JuiceLabel: Equatable {
+    let gramsPer100ml: Double
+    init?(_ declaration: String) {
+        guard let value = Self.quantity(declaration), value <= 100 else { return nil }
+        gramsPer100ml = value
+    }
+
+    private static func quantity(_ text: String) -> Double? {
+        let number = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard !number.isEmpty, number.allSatisfy({ $0.isNumber || $0 == "." }),
+              let value = Double(number), value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    func millilitres(forGrams text: String) -> Double? {
+        guard let grams = Self.quantity(text) else { return nil }
+        let volume = grams * 100 / gramsPer100ml
+        return (1...1000).contains(volume) ? volume : nil
+    }
+
+    func grams(forMillilitres text: String) -> Double? {
+        guard let ml = Self.quantity(text), ml <= 1000 else { return nil }
+        // A label in grams per 100 ml gives hundredths of a gram before rounding.
+        let grams = (ml * gramsPer100ml).rounded() / 100
+        return grams > 0 && grams <= 500 ? grams : nil
+    }
+}
+
 /// Reuse the saved-reading snapshot without consulting ML, a meal draft or
 /// reading the treatment store again. Only the calculator can log food.
 struct HomeCarbohydrateInput: Sendable {
