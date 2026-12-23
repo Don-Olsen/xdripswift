@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4410:start -->
+### TestFlight 7.1.1 (4410)
+
+- Kildecommit og tag: `62f335a95765a7d080698882c37c775f994264ee` / `testflight-7.1.1-4410`.
+- Tests: 2416/2416 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-23T15:36:38.969420+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/8b72f082-1b1a-4eae-a8a9-fc0cfb489339).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4410:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ### 23. december 2026 · Portionsskøn, køkkenvægt og forrige måltid
 
 - Madfoto kan nu modtage et skøn for hele den synlige spiselige mængde af hver vare og et eventuelt antal. Telefonen beregner stadig kulhydrat lokalt. En brugbar LiDAR-måling har forrang ved entydig matchning. Ved uenighed om vægten kræves et valg. Antal ganges aldrig på en anslået total.
