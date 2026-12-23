@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4408:start -->
+### TestFlight 7.1.1 (4408)
+
+- Kildecommit og tag: `d53fb0611f4c5eac0be444a430fa4dca9e403de7` / `testflight-7.1.1-4408`.
+- Tests: 2352/2352 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-23T11:22:36.679660+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/5c2c8ca2-bb77-4b05-899a-d3941912900d).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4408:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ### 23. december 2026 · Madfoto, favoritter og logning
 
 - Kameraet bruger løbende fokus og eksponering, hvor det understøttes. Efter lokal privatlivskontrol kan OpenAI vise navne, mens iPhone vurderer portionen. Manuelle mængder kan indtastes med det samme.
