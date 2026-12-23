@@ -1739,6 +1739,52 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         XCTAssertEqual(editor.localSaveGateState, .ready)
     }
 
+    @MainActor func testOpenCalculatorExplainsNewJournalBlockAndStaleEditorsCannotClearIt() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = PenDoseLogJournal(directory: directory, processToken: "first")
+        XCTAssertTrue(first.begin(PenDoseLogOperation(), expectsBolus: true, expectsMeal: false))
+        let journal = PenDoseLogJournal(directory: directory, processToken: "second")
+        let calculator = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: journal)
+        let staleCalculator = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: journal)
+        let staleEditor = TreatmentEditorViewModel(coreDataManager: core, treatmentToEdit: nil,
+            initialType: .Insulin, localSaveJournal: journal)
+        XCTAssertEqual(calculator.storageGateState, .noLocalEntryHealthUncertain)
+        calculator.acknowledgePreviouslyFoundTreatment()
+        XCTAssertEqual(calculator.storageGateState, .ready)
+        XCTAssertFalse(try XCTUnwrap(calculator.statusMessage).contains("blev fundet"))
+        XCTAssertTrue(journal.begin(PenDoseLogOperation(), expectsBolus: true, expectsMeal: false))
+        XCTAssertFalse(calculator.canLog)
+        XCTAssertEqual(calculator.logButtonTitle, PenDoseLogJournal.RecoveryState.awaitingRestart.message)
+        staleCalculator.acknowledgePreviouslyFoundTreatment()
+        XCTAssertEqual(staleCalculator.storageGateState, .awaitingRestart)
+        staleEditor.acknowledgePreviouslyFoundTreatment()
+        XCTAssertEqual(staleEditor.localSaveGateState, .awaitingRestart)
+        XCTAssertEqual(journal.recoveryState(coreDataManager: core), .awaitingRestart)
+        XCTAssertTrue(TreatmentEntryAccessor(coreDataManager: core).getLatestTreatments(howOld: nil).isEmpty)
+    }
+
+    @MainActor func testRecoveryAcknowledgementRequiresTheOriginalOperationEvenForIdenticalWarnings() {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = PenDoseLogJournal(directory: directory, processToken: "writer")
+        let reader = PenDoseLogJournal(directory: directory, processToken: "reader")
+        XCTAssertTrue(writer.begin(PenDoseLogOperation(), expectsBolus: true, expectsMeal: false))
+        let stale = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: reader)
+        XCTAssertEqual(stale.storageGateState, .noLocalEntryHealthUncertain)
+        XCTAssertTrue(writer.complete())
+        XCTAssertTrue(writer.begin(PenDoseLogOperation(), expectsBolus: true, expectsMeal: false))
+        XCTAssertEqual(reader.recoveryState(coreDataManager: core), .noLocalEntryHealthUncertain)
+        stale.acknowledgePreviouslyFoundTreatment()
+        XCTAssertEqual(stale.storageGateState, .partialOrUnreadable)
+        XCTAssertTrue(writer.hasPendingLog)
+        let current = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: reader)
+        current.acknowledgePreviouslyFoundTreatment()
+        XCTAssertFalse(writer.hasPendingLog)
+    }
+
     @MainActor func testPenDoseReviewRejectsSameTimeRecalibrationAndTreatmentRevisionChange() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let settings = TherapyModelSettings(defaults: defaults)

@@ -4,3 +4,5 @@
 "rootTab.statistics" = "Statistics";
 "rootTab.devices" = "Devices";
 "rootTab.settings" = "Settings";
+"rootTab.storeUnavailable" = "Could not open your data. Readings and alerts are not ready. Unlock your iPhone and try again.";
+"rootTab.retry" = "Try again";

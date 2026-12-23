@@ -128,6 +128,42 @@ final class LiveActivityWarmupTests: XCTestCase {
         }
     }
 
+    func testLiveActivityAgeFollowsReadingThroughRefreshAndRenewal() {
+        let reading = Date(timeIntervalSinceReferenceDate: 750_000_000)
+        let stale = reading.addingTimeInterval(ConstantsWidgetExtension.bgReadingDateStaleInMinutes)
+        let expired = reading.addingTimeInterval(ConstantsWidgetExtension.bgReadingDateVeryStaleInMinutes)
+        let state = makeState(values: [120], dates: [reading])
+        XCTAssertEqual(state.nextStaleDate(at: reading), stale)
+        let before = stale.addingTimeInterval(-1)
+        let restarted = LiveActivityRefresh.timed(state, start: before, now: before)
+        XCTAssertEqual(restarted.nextStaleDate(at: before), stale)
+        XCTAssertEqual(restarted.nextStaleDate(at: stale), expired)
+        XCTAssertNil(restarted.nextStaleDate(at: expired))
+        XCTAssertNil(makeState().nextStaleDate(at: reading))
+        XCTAssertEqual(state.bgTextColor(at: before), .green)
+        XCTAssertNotEqual(state.bgTextColor(at: stale), .green)
+        XCTAssertEqual(state.bgTextColor(isStale: true, at: before), state.bgTextColor(at: stale))
+        XCTAssertEqual(state.deltaChangeTextColor(isStale: true, at: before), state.deltaChangeTextColor(at: stale))
+        let fresh = makeState(values: [120], dates: [stale])
+        XCTAssertEqual(fresh.bgTextColor(at: stale), .green)
+        XCTAssertEqual(fresh.nextStaleDate(at: stale), stale.addingTimeInterval(ConstantsWidgetExtension.bgReadingDateStaleInMinutes))
+    }
+
+    func testShortPenDeadlineDoesNotDimFreshGlucoseOrExtendGlucoseDeadline() {
+        let reading = Date(timeIntervalSinceReferenceDate: 750_000_000)
+        let stale = reading.addingTimeInterval(ConstantsWidgetExtension.bgReadingDateStaleInMinutes)
+        var state = makeState(values: [120], dates: [reading])
+        for offset in [-1.0, 0, 1] {
+            let penDeadline = stale.addingTimeInterval(offset)
+            state.penAction = LivePenAction(phase: .review, token: UUID(), units: nil, validUntil: penDeadline)
+            XCTAssertEqual(state.nextStaleDate(at: reading), min(stale, penDeadline))
+            let firstDeadline = min(stale, penDeadline)
+            XCTAssertEqual(state.bgTextColor(isStale: true, at: reading), state.bgTextColor(at: firstDeadline))
+            XCTAssertEqual(state.deltaChangeTextColor(isStale: true, at: reading), state.deltaChangeTextColor(at: firstDeadline))
+            XCTAssertEqual(state.bgTextColor(isStale: true, at: stale), state.bgTextColor(at: stale))
+        }
+    }
+
     func testRenewalUsesOriginalAgeThroughUpdatesAndRecovery() throws {
         let start = Date(timeIntervalSinceReferenceDate: 750_000_000)
         let state = LiveActivityRefresh.timed(makeState(), start: start, now: start.addingTimeInterval(3600))

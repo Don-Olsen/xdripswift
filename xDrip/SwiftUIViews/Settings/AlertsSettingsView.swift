@@ -346,18 +346,21 @@ final class AlertEntryEditorViewModel: ObservableObject {
 
     private let original: AlertEntrySnapshot
     private let coreDataManager: CoreDataManager
+    private let scheduleDefaults: UserDefaults
     private let close: () -> Void
     private let log = OSLog(subsystem: ConstantsLog.subSystem, category: ConstantsLog.categoryApplicationDataAlertEntries)
 
     init(
         mode: AlertEntryEditorMode,
         coreDataManager: CoreDataManager,
+        scheduleDefaults: UserDefaults = .standard,
         close: @escaping () -> Void
     ) {
         // Copy the selected alarm into editable SwiftUI state. The Core Data object
         // is left untouched until Save, which keeps Cancel/back behaviour predictable.
         self.mode = mode
         self.coreDataManager = coreDataManager
+        self.scheduleDefaults = scheduleDefaults
         self.close = close
 
         switch mode {
@@ -482,13 +485,6 @@ final class AlertEntryEditorViewModel: ObservableObject {
             alertEntry.start = start
             alertEntry.value = value
             alertEntry.triggerValue = triggerValue
-            coreDataManager.saveChanges()
-
-            if alertEntry.alertkind == AlertKind.missedreading.rawValue {
-                UserDefaults.standard.missedReadingAlertChanged = true
-            } else if alertEntry.alertkind == AlertKind.notlooping.rawValue {
-                UserDefaults.standard.notLoopingAlertChanged = true
-            }
 
         case .new:
             _ = AlertEntry(
@@ -500,14 +496,20 @@ final class AlertEntryEditorViewModel: ObservableObject {
                 alertType: alertType,
                 nsManagedObjectContext: coreDataManager.mainManagedObjectContext
             )
-            coreDataManager.saveChanges()
-
-            if alertKindValue == .notlooping {
-                UserDefaults.standard.notLoopingAlertChanged = true
-            }
         }
 
+        saveSchedule(for: alertKind)
         close()
+    }
+
+    /// Adding or removing a period can change a pending alarm even during a sensor outage.
+    private func saveSchedule(for kind: Int16) {
+        guard coreDataManager.saveChanges() else { return }
+        if kind == AlertKind.missedreading.rawValue {
+            scheduleDefaults.missedReadingAlertChanged = true
+        } else if kind == AlertKind.notlooping.rawValue {
+            scheduleDefaults.notLoopingAlertChanged = true
+        }
     }
 
     /// Shows the delete confirmation before removing an existing alarm entry.
@@ -525,10 +527,7 @@ final class AlertEntryEditorViewModel: ObservableObject {
 
                 let deletedAlertKind = alertEntry.alertkind
                 self.coreDataManager.mainManagedObjectContext.delete(alertEntry)
-                self.coreDataManager.saveChanges()
-                if deletedAlertKind == AlertKind.notlooping.rawValue {
-                    UserDefaults.standard.notLoopingAlertChanged = true
-                }
+                self.saveSchedule(for: deletedAlertKind)
                 self.close()
             },
             cancel: nil

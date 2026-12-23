@@ -13,6 +13,19 @@ import XCTest
 final class BatteryHistoryTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 2_000_000_000)
 
+    @MainActor
+    func testBatteryHistoryInsertUsesTheDestinationModelWithTwoStoresOpen() throws {
+        let first = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let second = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let contexts = [first.mainManagedObjectContext, second.mainManagedObjectContext]
+        for context in contexts {
+            let sample = try BatteryHistorySample(insertingInto: context)
+            XCTAssertTrue(sample.entity === NSEntityDescription.entity(forEntityName: "BatteryHistorySample", in: context))
+            XCTAssertTrue(sample.managedObjectContext === context)
+            context.rollback()
+        }
+    }
+
     func testBatteryHistoryModelSupportsLightweightMigration() throws {
         let directory = try XCTUnwrap(Bundle.main.url(forResource: ConstantsCoreData.modelName, withExtension: "momd"))
         let previous = try XCTUnwrap(NSManagedObjectModel(contentsOf: directory.appendingPathComponent("xdrip v31.mom")))

@@ -97,6 +97,92 @@ import XCTest
         }
     }
 
+    func testDifferentSidesDoNotBlockAnExactIngredientOrTransferAnotherPortion() throws {
+        let reply = Data(#"{"foods":[{"name":"Agurk","partial":false,"uncertain":false,"visibleGrams":45,"pieces":null},{"name":"Gulerod","partial":false,"uncertain":false,"visibleGrams":30,"pieces":1}],"isolated":false,"portionVersion":1}"#.utf8)
+        let cucumber = FoodPlateItem(name: "Agurkeskiver", isolatedOnFlatSurface: true, estimatedGrams: 40)
+        let other = FoodPlateItem(name: "Mørkt rugbrød", count: 2, estimatedGrams: 100)
+        for local in [[cucumber], [other, cucumber]] {
+            var answers = AutomaticMealPhoto.Answers()
+            XCTAssertNil(answers.receive(.remote(reply)))
+            let result = try XCTUnwrap(answers.receive(.local(local)))
+            XCTAssertTrue(result.items.allSatisfy { $0.estimatedGrams == nil && !$0.isolatedOnFlatSurface })
+            var draft = FoodReview(label: .init(), meals: [], items: result.items, volumeML: 170)
+            XCTAssertEqual(draft.lines[0].portionSource, .vision)
+            XCTAssertEqual(draft.lines[0].quantity, "45")
+            XCTAssertFalse(draft.lines[0].weightConflict)
+            XCTAssertTrue(draft.lines[1].weightConflict)
+            XCTAssertTrue(draft.lines[1].quantity.isEmpty)
+            XCTAssertNil(draft.reviewedMeal(forCalculator: true))
+            draft.lines[0].quantity = "24"
+            draft.lines[1].chooseFraction(1)
+            XCTAssertNil(answers.receive(.remote(reply)))
+            let meal = try XCTUnwrap(draft.reviewedMeal(forCalculator: true))
+            XCTAssertEqual(meal.food?.parts.map(\.quantity), [24, 30])
+        }
+    }
+
+    func testAdditionalSideKeepsWeightCountAndIdentityDisagreementsForSameFood() throws {
+        let reply = portionReply(grams: 18, pieces: 2)
+        let side = FoodPlateItem(name: "Æble", estimatedGrams: 160)
+        let match = FoodPlateItem(name: "Småkager", count: 2, isolatedOnFlatSurface: true, estimatedGrams: 20)
+        let valid = try resolved(local: [side, match], remote: reply)
+        let one = try XCTUnwrap(valid.items.first)
+        XCTAssertFalse(one.isolatedOnFlatSurface)
+        XCTAssertNil(one.estimatedGrams)
+        XCTAssertNil(one.count)
+        XCTAssertEqual(FoodReview(label: .init(), meals: [], items: [one]).lines.first?.quantity, "18")
+        var draft = FoodReview(label: .init(), meals: [], items: valid.items)
+        XCTAssertEqual(draft.lines.count, 2)
+        XCTAssertNil(draft.reviewedMeal(forCalculator: true))
+        let extra = try XCTUnwrap(draft.lines.last)
+        XCTAssertTrue(extra.possibleExtra)
+        XCTAssertTrue(extra.quantity.isEmpty)
+        XCTAssertEqual(extra.proposal?.fullGrams, 160)
+        var accepted = draft
+        accepted.lines[accepted.lines.count - 1].chooseFraction(1)
+        XCTAssertEqual(accepted.reviewedMeal(forCalculator: true)?.food?.parts.map(\.quantity), [18, 160])
+        draft.removeIngredient(extra.id)
+        XCTAssertEqual(draft.reviewedMeal(forCalculator: true)?.food?.parts.map(\.quantity), [18])
+        for candidates in [
+            [FoodPlateItem(name: "Småkager", count: 2, estimatedGrams: 60)],
+            [FoodPlateItem(name: "Småkager", count: 3, estimatedGrams: 18)],
+            [FoodPlateItem(name: "Småkager", count: 2, needsIdentityChoice: true)],
+            [FoodPlateItem(name: "Cookies", count: 2, estimatedGrams: 18)],
+            [match, match]
+        ] {
+            let result = try resolved(local: candidates + [side], remote: reply)
+            let draft = FoodReview(label: .init(), meals: [], items: result.items)
+            XCTAssertTrue(draft.lines[0].weightConflict)
+            XCTAssertEqual(draft.lines[0].proposal?.fullGrams, 18)
+            XCTAssertNil(draft.reviewedMeal(forCalculator: true))
+        }
+    }
+
+    func testCountedCitrusResolvesMissingLocalCountButNeverOverridesPiecesOrConflictingWeight() throws {
+        let reply = portionReply("Mandarin", grams: 65, pieces: 1)
+        for localWeight in [nil, 60, 130] as [Int?] {
+            var citrus = FoodPlateItem(name: "Mandarin", isolatedOnFlatSurface: true)
+            citrus.applyPhotoPortion(grams: localWeight, partialFruit: false)
+            XCTAssertTrue(citrus.isPartialFruit)
+            let result = try resolved(local: [citrus], remote: reply)
+            XCTAssertFalse(result.items[0].isolatedOnFlatSurface)
+            let draft = FoodReview(label: .init(), meals: [], items: result.items, volumeML: 150)
+            let line = try XCTUnwrap(draft.lines.first)
+            XCTAssertEqual(line.visibleCount, 1)
+            XCTAssertEqual(line.proposal?.fullGrams, 65)
+            XCTAssertEqual(line.weightConflict, localWeight == 130)
+            XCTAssertEqual(line.quantity, localWeight == 130 ? "" : "65")
+        }
+        for (name, partial) in [("Mandarin", true), ("Mandarinbåde", false)] {
+            var citrus = FoodPlateItem(name: name)
+            citrus.applyPhotoPortion(grams: 25, partialFruit: partial)
+            let result = try resolved(local: [citrus], remote: reply)
+            XCTAssertTrue(result.items[0].isPartialFruit)
+            XCTAssertNil(result.items[0].imagePortion)
+            XCTAssertNil(FoodReview(label: .init(), meals: [], items: result.items).reviewedMeal(forCalculator: true))
+        }
+    }
+
     func testPartialVisibleWeightNeedsATapAndUncertainNameCannotPrefillWeight() throws {
         let partial = portionReply("Mandarin", grams: 27, pieces: 1, partial: true)
         let result = try resolved(local: [], remote: partial)
@@ -238,8 +324,132 @@ import XCTest
         XCTAssertEqual(draft.lines.first?.quantity, "")
     }
 
+    func testAutomaticMealCanFinishWithoutAnySelectionOnMixedPlate() throws {
+        let response = Data(#"{"foods":[{"name":"Rugbrød","partial":false,"uncertain":false,"visibleGrams":90,"pieces":2},{"name":"Skiver af agurk","partial":false,"uncertain":false,"visibleGrams":45,"pieces":null},{"name":"Rød peberfrugt i strimler","partial":false,"uncertain":false,"visibleGrams":15,"pieces":null}],"isolated":false,"portionVersion":1}"#.utf8)
+        let local = [FoodPlateItem(name: "peberfrugt", estimatedGrams: 15),
+                     FoodPlateItem(name: "mørkt rugbrød", count: 2, estimatedGrams: 100),
+                     FoodPlateItem(name: "Agurk", estimatedGrams: 40)]
+        let result = try resolved(local: local, remote: response)
+        let draft = FoodReview(label: .init(), meals: [], items: result.items)
+        XCTAssertNil(draft.pendingPhotoInput)
+        let meal = try XCTUnwrap(draft.reviewedMeal())
+        XCTAssertEqual(meal.food?.parts.map(\.quantity), [90, 45, 15])
+        XCTAssertEqual(meal.grams, 33.63, accuracy: 0.001)
+        XCTAssertTrue(draft.lines.allSatisfy { $0.portionSource == .vision })
+        XCTAssertNil(draft.original)
+    }
+
+    func testWholeDishAndItsComponentsDoNotCreateFalseConflictsOrDoubleCount() throws {
+        let response = Data(#"{"foods":[{"name":"Mørkt rugbrød","partial":false,"uncertain":false,"visibleGrams":90,"pieces":2},{"name":"Agurk","partial":false,"uncertain":false,"visibleGrams":45,"pieces":null},{"name":"Rød peberfrugt","partial":false,"uncertain":false,"visibleGrams":15,"pieces":null}],"isolated":false,"portionVersion":1}"#.utf8)
+        func review(_ local: FoodPlateItem) throws -> FoodReview {
+            let result = try resolved(local: [local], remote: response)
+            return FoodReview(label: .init(), meals: [], items: result.items, volumeML: 220)
+        }
+        let draft = try review(.init(name: "Smørrebrød", count: 2, estimatedGrams: 160))
+        XCTAssertEqual(draft.reviewedMeal()?.food?.parts.map(\.quantity), [90, 45, 15])
+        for other in [FoodPlateItem(name: "Smørrebrød", count: 1, estimatedGrams: 160),
+                      FoodPlateItem(name: "Smørrebrød", count: 2, estimatedGrams: 500),
+                      FoodPlateItem(name: "Pizza", count: 2, estimatedGrams: 160)] {
+            XCTAssertNil(try review(other).reviewedMeal())
+        }
+    }
+
+    func testFreshEvidenceIsRequiredToResolveVariantsAndUnclearMatchesDoNotAutoFill() throws {
+        let response = portionReply("peberfrugt", grams: 18, pieces: 1)
+        let known = FoodPlateItem(name: "Rød peberfrugt", estimatedGrams: 20)
+        for alternatives in [[], [known, FoodPlateItem(name: "Gul peberfrugt")],
+                             [FoodPlateItem(name: "Rød peberfrugt", needsIdentityChoice: true)],
+                             [FoodPlateItem(name: "Tomat")]] {
+            let result = try resolved(local: alternatives, remote: response)
+            XCTAssertNil(FoodReview(label: .init(), meals: [], items: result.items).reviewedMeal())
+        }
+        let conflict = try resolved(local: [.init(name: "Grøn peberfrugt", estimatedGrams: 100)], remote: response)
+        // For matching plates the final comparison includes any available
+        // depth estimate and therefore happens while building the draft.
+        let disputed = FoodReview(label: .init(), meals: [], items: conflict.items)
+        XCTAssertTrue(disputed.lines[0].weightConflict)
+        XCTAssertEqual(disputed.lines[0].proposal?.fullGrams, 18)
+        XCTAssertNil(disputed.reviewedMeal())
+        let composite = try resolved(local: [.init(name: "Mørkt rugbrød")], remote: portionReply("Smørrebrød", grams: 220, pieces: 2))
+        XCTAssertNil(FoodReview(label: .init(), meals: [], items: composite.items).reviewedMeal())
+        let duplicate = Data(#"{"foods":[{"name":"Agurk","partial":false,"uncertain":false},{"name":"Skiver af agurk","partial":false,"uncertain":false}],"isolated":false}"#.utf8)
+        XCTAssertThrowsError(try MealAssistantRelay.items(duplicate))
+    }
+
+    func testEquivalentFoodIDsRecallRecipeButPhotoWinsOverOldPortion() throws {
+        let old = FoodReview(label: .init(), meals: [], items: [.init(name: "Rød peberfrugt", estimatedGrams: 50)])
+        var saved = try XCTUnwrap(old.reviewedMeal())
+        saved.name = "Min snack"
+        let remote = portionReply("Peberfrugt, rød, rå", grams: 35, pieces: 1)
+        let items = try resolved(local: [.init(name: "Vælg madvare")], remote: remote).items
+        let now = FoodReview(label: .init(), meals: [saved], items: items)
+        XCTAssertEqual(now.original?.id, saved.id)
+        XCTAssertEqual(now.reviewedMeal()?.name, "Min snack")
+        XCTAssertEqual(now.reviewedMeal()?.grams, 1.82)
+        XCTAssertEqual(now.lines[0].quantity, "35")
+        let disputed = try resolved(local: [.init(name: "Vælg madvare", alternativeNames: ["Mandel"])], remote: remote)
+        XCTAssertTrue(disputed.items[0].portionDisagreement)
+        XCTAssertNil(FoodReview(label: .init(), meals: [saved], items: disputed.items).reviewedMeal())
+    }
+
+    func testOneIntactMandarinWithoutMassUsesEdibleStandardOnlyWhenUncontested() throws {
+        let reply = Data(#"{"foods":[{"name":"Mandarin","partial":false,"uncertain":false,"visibleGrams":null,"pieces":1}],"isolated":true,"portionVersion":1}"#.utf8)
+        let items = try resolved(local: [], remote: reply).items
+        let draft = FoodReview(label: .init(), meals: [], items: items)
+        XCTAssertEqual(draft.lines[0].portionSource, .standard)
+        XCTAssertEqual(draft.lines[0].quantity, "50")
+        XCTAssertNil(draft.lines[0].weighing)
+        let scale = FoodReview(label: .init(scaleGrams: 81), meals: [], items: items)
+        XCTAssertNil(scale.reviewedMeal())
+        let local = FoodPlateItem(name: "Mandarin", count: 1, estimatedGrams: 85)
+        let weighed = try resolved(local: [local], remote: reply).items
+        XCTAssertEqual(FoodReview(label: .init(), meals: [], items: weighed).lines[0].quantity, "85")
+        let conflict = try resolved(local: [.init(name: "Mandarin", count: 2)], remote: reply).items
+        XCTAssertNil(FoodReview(label: .init(), meals: [], items: conflict).reviewedMeal())
+    }
+
+    func testIntactCitrusCountFromPhoneCanCompleteUncountedRemoteWeight() throws {
+        let remote = Data(#"{"foods":[{"name":"hel mandarin","partial":false,"uncertain":false,"visibleGrams":63,"pieces":null}],"isolated":true,"portionVersion":1}"#.utf8)
+        let local = FoodPlateItem(name: "Mandarin", count: 1, estimatedGrams: 60)
+        let items = try resolved(local: [local], remote: remote).items
+        let now = FoodReview(label: .init(), meals: [], items: items)
+        XCTAssertEqual(now.reviewedMeal()?.food?.parts.first?.quantity, 63)
+        let family = try resolved(local: [local], remote: portionReply("Citrusfrugt", grams: 63, pieces: 1))
+        XCTAssertEqual(FoodReview(label: .init(), meals: [], items: family.items).reviewedMeal()?.food?.parts.first?.quantity, 63)
+        let other = try resolved(local: [local], remote: portionReply("Klementin", grams: 63, pieces: 1))
+        XCTAssertNil(FoodReview(label: .init(), meals: [], items: other.items).reviewedMeal())
+        let pieces = try resolved(local: [local], remote: portionReply("Mandarinbåde", grams: 27, pieces: 1))
+        XCTAssertNil(FoodReview(label: .init(), meals: [], items: pieces.items).reviewedMeal())
+    }
+
+    func testCompleteAIProposalCanFinishWhileLocalIsBusyAndCannotBeOverwritten() throws {
+        let reply = portionReply("Agurk", grams: 45, pieces: 1)
+        for events in [[AutomaticMealPhoto.Event.remote(reply), .allowLocalFallback],
+                       [.allowLocalFallback, .remote(reply)]] {
+            var answers = AutomaticMealPhoto.Answers()
+            XCTAssertNil(answers.receive(events[0]))
+            let result = try XCTUnwrap(answers.receive(events[1]))
+            XCTAssertEqual(result.source, .openAI)
+            XCTAssertFalse(result.items[0].isolatedOnFlatSurface)
+            let draft = FoodReview(label: .init(), meals: [], items: result.items)
+            XCTAssertEqual(draft.reviewedMeal()?.grams, 0.72)
+            XCTAssertNil(answers.receive(.local([.init(name: "Banan")])))
+        }
+        for incomplete in [bread, portionReply("Mandarin", grams: 25, pieces: 1, partial: true),
+                           portionReply("Brød", grams: 90, pieces: 2), portionReply(grams: 100, pieces: 1)] {
+            var answers = AutomaticMealPhoto.Answers()
+            XCTAssertNil(answers.receive(.remote(incomplete)))
+            XCTAssertNil(answers.receive(.allowLocalFallback))
+            XCTAssertNotNil(answers.receive(.local([])))
+        }
+        var waiting = AutomaticMealPhoto.Answers()
+        XCTAssertNil(waiting.receive(.local([.init(name: "Småkage")])))
+        XCTAssertNil(waiting.receive(.allowLocalFallback))
+        XCTAssertEqual(waiting.receive(.remote(portionReply(grams: 18, pieces: 2)))?.source, .openAI)
+    }
+
     func testReadyLocalResponseAfterGracePeriodCannotBeOverwrittenByLateRemote() throws {
-        let local = [FoodPlateItem(name: "Banan")]
+        let local = [FoodPlateItem(name: "Banan", estimatedGrams: 135)]
         for events in [[AutomaticMealPhoto.Event.local(local), .allowLocalFallback],
                        [.allowLocalFallback, .local(local)]] {
             var answers = AutomaticMealPhoto.Answers()
@@ -249,6 +459,21 @@ import XCTest
             XCTAssertEqual(result.source, .fallback)
             XCTAssertNil(answers.receive(.remote(bread)))
         }
+    }
+
+    func testStandardServingCannotWinTheRaceAgainstAVisibleWeight() throws {
+        var answers = AutomaticMealPhoto.Answers()
+        XCTAssertNil(answers.receive(.local([.init(name: "Banan")])))
+        XCTAssertNil(answers.receive(.allowLocalFallback))
+        let result = try XCTUnwrap(answers.receive(.remote(portionReply("Banan", grams: 85, pieces: 1))))
+        let draft = FoodReview(label: .init(), meals: [], items: result.items)
+        XCTAssertEqual(draft.lines.first?.portionSource, .vision)
+        XCTAssertEqual(draft.reviewedMeal()?.food?.parts.first?.quantity, 85)
+
+        var offline = AutomaticMealPhoto.Answers()
+        XCTAssertNil(offline.receive(.local([.init(name: "Banan")])))
+        XCTAssertNil(offline.receive(.allowLocalFallback))
+        XCTAssertEqual(offline.receive(.remote(nil))?.source, .fallback)
     }
 
     func testNoLocalGuessKeepsWaitingAndEmptyRemoteFinishesImmediately() throws {

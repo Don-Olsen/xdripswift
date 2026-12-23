@@ -8,10 +8,6 @@ extension Notification.Name {
 /// development as explained in cocoacasts.com https://cocoacasts.com/bring-your-own
 public final class CoreDataManager {
     
-    // MARK: - Type Aliases
-    
-    public typealias CoreDataManagerCompletion = (CoreDataManager) -> Void
-    
     // MARK: - Properties
     
     private let modelName: String
@@ -25,12 +21,6 @@ public final class CoreDataManager {
     private let applicationManagerKeySaveChangesWhenAppGoesToBackground = "applicationManagerKeySaveChangesWhenAppGoesToBackground"
     
 
-    // MARK: -
-    
-    private let completion: CoreDataManagerCompletion
-    
-    // MARK: -
-    
     private(set) lazy var mainManagedObjectContext: NSManagedObjectContext = {
         // Initialize Managed Object Context
         let managedObjectContext = NSManagedObjectContext(concurrencyType: .mainQueueConcurrencyType)
@@ -74,50 +64,22 @@ public final class CoreDataManager {
         return persistentStoreCoordinator.persistentStores.contains { $0 === store }
     }
 
-    private func addPersistentStore(to persistentStoreCoordinator: NSPersistentStoreCoordinator) {
-        // Helpers
-        let fileManager = FileManager.default
-        let storeName = "\(self.modelName).sqlite"
-        
-        // URL Documents Directory
-        let documentsDirectoryURL = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        
-        // URL Persistent Store
-        let persistentStoreURL = documentsDirectoryURL.appendingPathComponent(storeName)
-        
-        do {
-            let options = [
-                NSMigratePersistentStoresAutomaticallyOption : true,
-                NSInferMappingModelAutomaticallyOption : true
-            ]
-            
-            // Add Persistent Store
-            try persistentStoreCoordinator.addPersistentStore(ofType: NSSQLiteStoreType,
-                                                              configurationName: nil,
-                                                              at: persistentStoreURL,
-                                                              options: options)
-            
-        } catch {
-            let nsError = error as NSError
-            trace("addPersistentStore failed domain=%{public}@ code=%{public}d desc=%{public}@ info=%{public}@", log: self.log, category: ConstantsLog.categoryCoreDataManager, type: .error, nsError.domain, nsError.code, nsError.localizedDescription, nsError.userInfo)
-            fatalError("Unable to Add Persistent Store: \(nsError.domain) \(nsError.code) \(nsError.localizedDescription)")
+    /// Open the existing store on a worker queue. Only a fully attached store may
+    /// escape to app services or Siri. Never replace a temporarily inaccessible file.
+    static func open(modelName: String, completion: @escaping @MainActor (Result<CoreDataManager, Error>) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                let directory = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                                                            appropriateFor: nil, create: false)
+                return try CoreDataManager(modelName: modelName, storeURL: directory.appendingPathComponent("\(modelName).sqlite"))
+            }
+            DispatchQueue.main.async { completion(result) }
         }
-    }
-    
-    // MARK: - Initialization
-    
-    init(modelName: String, completion: @escaping CoreDataManagerCompletion) {
-        // Set Properties
-        self.modelName = modelName
-        self.completion = completion
-        
-        // Setup Core Data Stack
-        setupCoreDataStack()
     }
 
     /// Creates a synchronous in-memory Core Data stack for deterministic manager integration tests.
     ///
-    /// Production callers continue to use `init(modelName:completion:)`, which opens the normal
+    /// Production callers use `open(modelName:completion:)`, which opens the normal
     /// SQLite store and installs application lifecycle saves. This initializer deliberately does
     /// neither: its only purpose is to let tests instantiate real managers without touching the
     /// user's application database or waiting for asynchronous persistent-store setup.
@@ -125,7 +87,6 @@ public final class CoreDataManager {
     /// - Parameter inMemoryModelName: The bundled managed-object model to load into memory.
     init(inMemoryModelName: String) {
         self.modelName = inMemoryModelName
-        self.completion = { _ in }
 
         do {
             try persistentStoreCoordinator.addPersistentStore(
@@ -141,7 +102,7 @@ public final class CoreDataManager {
 
     /// Creates a synchronous SQLite Core Data stack for persistence integration tests.
     ///
-    /// Production callers continue to use `init(modelName:completion:)`, while most manager tests
+    /// Production callers use `open(modelName:completion:)`, while most manager tests
     /// should use the faster in-memory initializer. This initializer is reserved for tests that
     /// must release one complete stack and prove that a second stack can read the same disk data.
     /// It deliberately avoids application lifecycle callbacks and never touches the app database.
@@ -149,9 +110,12 @@ public final class CoreDataManager {
     /// - Parameters:
     ///   - testModelName: The bundled managed-object model to load.
     ///   - persistentStoreURL: A test-owned temporary location for the SQLite store.
-    init(testModelName: String, persistentStoreURL: URL) throws {
-        self.modelName = testModelName
-        self.completion = { _ in }
+    convenience init(testModelName: String, persistentStoreURL: URL) throws {
+        try self.init(modelName: testModelName, storeURL: persistentStoreURL)
+    }
+
+    private init(modelName: String, storeURL: URL) throws {
+        self.modelName = modelName
 
         let options = [
             NSMigratePersistentStoresAutomaticallyOption: true,
@@ -161,7 +125,7 @@ public final class CoreDataManager {
         try persistentStoreCoordinator.addPersistentStore(
             ofType: NSSQLiteStoreType,
             configurationName: nil,
-            at: persistentStoreURL,
+            at: storeURL,
             options: options
         )
     }
@@ -187,18 +151,9 @@ public final class CoreDataManager {
     
     // MARK: - Helper Methods
     
-    private func setupCoreDataStack() {
-        // Fetch Persistent Store Coordinator directly to avoid nil when using parent/child contexts
-        let persistentStoreCoordinator = self.persistentStoreCoordinator
-        
-        DispatchQueue.global().async {
-            // Add Persistent Store
-            self.addPersistentStore(to: persistentStoreCoordinator)
-            
-            // Invoke Completion On Main Queue
-            DispatchQueue.main.async { self.completion(self) }
-        }
-        
+    /// Only the application's writer installs these hooks. A Siri read must not
+    /// replace them in ApplicationManager's dictionary or retain an extra stack.
+    @MainActor func installLifecycleSaves() {
         // when app terminates, call saveChangesAtTermination, just in case that somewhere in the code saveChanges is not called when needed
         ApplicationManager.shared.addClosureToRunWhenAppWillTerminate(key: applicationManagerKeySaveChangesWhenAppTerminates, closure: {self.saveChangesAtTermination()})
         

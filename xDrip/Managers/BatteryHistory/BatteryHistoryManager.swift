@@ -98,7 +98,12 @@ final class BatteryHistoryManager {
             } else if let existing = exactSample(peripheral: peripheral, observedAt: observedAt, context: context) {
                 sample = existing
             } else {
-                sample = BatteryHistorySample(context: context)
+                do {
+                    sample = try BatteryHistorySample(insertingInto: context)
+                } catch {
+                    trace("Battery history unavailable in the current model", log: log, category: ConstantsLog.categoryCoreDataManager, type: .error)
+                    return
+                }
                 sample.id = UniqueId.createEventId()
             }
 

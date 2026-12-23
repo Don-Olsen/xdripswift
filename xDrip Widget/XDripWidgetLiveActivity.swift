@@ -21,7 +21,7 @@ struct XDripWidgetLiveActivity: Widget {
                     if !context.state.showsSensorWarmupStatus {
                         Text("\(context.state.bgValueStringInUserChosenUnit())\(context.state.trendArrow())")
                             .font(.largeTitle).bold()
-                            .foregroundStyle(context.state.bgTextColor())
+                            .foregroundStyle(context.state.bgTextColor(isStale: context.isStale))
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                             .lineLimit(1)
                             .minimumScaleFactor(0.2)
@@ -34,7 +34,7 @@ struct XDripWidgetLiveActivity: Widget {
                                 HStack(alignment: .center, spacing: 10) {
                                     Text(context.state.deltaChangeStringInUserChosenUnit())
                                         .font(.title).fontWeight(.semibold)
-                                        .foregroundStyle(context.state.deltaChangeTextColor())
+                                        .foregroundStyle(context.state.deltaChangeTextColor(isStale: context.isStale))
                                         .minimumScaleFactor(0.2)
                                 
                                     deviceStatusIconImage
@@ -45,7 +45,7 @@ struct XDripWidgetLiveActivity: Widget {
                                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                                     Text(context.state.deltaChangeStringInUserChosenUnit())
                                         .font(.title).fontWeight(.semibold)
-                                        .foregroundStyle(context.state.deltaChangeTextColor())
+                                        .foregroundStyle(context.state.deltaChangeTextColor(isStale: context.isStale))
                                 
                                     Text(context.state.bgUnitString)
                                         .font(.title)
@@ -73,7 +73,7 @@ struct XDripWidgetLiveActivity: Widget {
                         .accessibilityLabel(context.state.isWaitingForSensorReading ? Texts_Common.sensorWaitingForReading : Texts_Common.sensorWarmingUp)
                 } else {
                     Text("\(context.state.bgValueStringInUserChosenUnit())\(context.state.trendArrow())")
-                        .foregroundStyle(context.state.bgTextColor())
+                        .foregroundStyle(context.state.bgTextColor(isStale: context.isStale))
                         .minimumScaleFactor(0.2)
                 }
             } compactTrailing: {
@@ -95,7 +95,7 @@ struct XDripWidgetLiveActivity: Widget {
                         .minimumScaleFactor(0.2)
                 } else {
                     Text(context.state.deltaChangeStringInUserChosenUnit())
-                        .foregroundStyle(context.state.deltaChangeTextColor())
+                        .foregroundStyle(context.state.deltaChangeTextColor(isStale: context.isStale))
                         .minimumScaleFactor(0.2)
                 }
             } minimal: {
@@ -105,12 +105,12 @@ struct XDripWidgetLiveActivity: Widget {
                         .accessibilityLabel(context.state.isWaitingForSensorReading ? Texts_Common.sensorWaitingForReading : Texts_Common.sensorWarmingUp)
                 } else {
                     Text("\(context.state.bgValueStringInUserChosenUnit())")
-                        .foregroundStyle(context.state.bgTextColor())
+                        .foregroundStyle(context.state.bgTextColor(isStale: context.isStale))
                         .minimumScaleFactor(0.2)
                 }
             }
             .widgetURL(URL(string: "xdripswift://open"))
-            .keylineTint(context.state.showsSensorWarmupStatus ? .orange : context.state.bgTextColor())
+            .keylineTint(context.state.showsSensorWarmupStatus ? .orange : context.state.bgTextColor(isStale: context.isStale))
         }
         .addSupplementalActivityFamilies()
     }

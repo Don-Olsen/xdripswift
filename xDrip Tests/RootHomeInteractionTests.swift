@@ -16,6 +16,31 @@ import XCTest
 final class RootHomeInteractionTests: XCTestCase {
 
     @MainActor
+    func testStoreStartupRetainsUnlockDuringOpenButNeverStartsTwoStacks() {
+        var startup = RootApplicationCoordinator.StoreStartup()
+        XCTAssertTrue(startup.begin())
+        XCTAssertFalse(startup.begin(), "Unlock arrived during the first open")
+        XCTAssertFalse(startup.begin(), "Foreground must not start a parallel load")
+        XCTAssertTrue(startup.finish(succeeded: false))
+        XCTAssertTrue(startup.begin())
+        XCTAssertFalse(startup.finish(succeeded: false), "A failed retry must not busy-loop")
+        XCTAssertTrue(startup.begin(), "A manual retry or later unlock is still possible")
+        XCTAssertFalse(startup.begin())
+        XCTAssertFalse(startup.finish(succeeded: true))
+        XCTAssertFalse(startup.begin(), "An already open stack cannot be replaced")
+    }
+
+    func testUnavailableStoreIsNotReplacedByAnEmptyDatabase() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let sentinel = Data("existing file".utf8)
+        try sentinel.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertThrowsError(try CoreDataManager(testModelName: ConstantsCoreData.modelName,
+                                                persistentStoreURL: url.appendingPathComponent("blocked.sqlite")))
+        XCTAssertEqual(try Data(contentsOf: url), sentinel)
+    }
+
+    @MainActor
     func testHomeBecomingVisibleKeepsControlsCurrentWithoutTwoExtraFullRefreshes() {
         withHomeRefreshDefaults {
             let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)

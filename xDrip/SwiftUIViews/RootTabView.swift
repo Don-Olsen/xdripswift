@@ -113,6 +113,7 @@ struct RootTabDependencies {
     // MARK: - Published State
 
     @Published private(set) var dependencies: RootTabDependencies?
+    @Published var storeUnavailable = false
     @Published private(set) var snoozeDismissalRequest = 0
     @Published private(set) var incomingBackupRequest: IncomingBackupRequest?
     @Published private(set) var isPreparingIncomingBackup = false
@@ -669,6 +670,15 @@ struct RootTabView: View {
         if let dependencies = stateModel.dependencies {
             content(dependencies)
                 .padding(.bottom, RootTabLayout.contentBottomPadding)
+        } else if stateModel.storeUnavailable {
+            VStack(spacing: 16) {
+                Image(systemName: "lock.doc").font(.largeTitle)
+                Text("rootTab.storeUnavailable", tableName: "RootTab")
+                    .multilineTextAlignment(.center)
+                Button { applicationCoordinator.retryStoreOpen() } label: {
+                    Text("rootTab.retry", tableName: "RootTab")
+                }.buttonStyle(.borderedProminent)
+            }.padding()
         } else {
             ZStack {
                 ConstantsAppColors.background

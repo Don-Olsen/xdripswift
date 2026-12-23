@@ -100,6 +100,7 @@ final class ReadingAlertRefreshTests: XCTestCase {
     private final class Pending {
         let id = AlertKind.missedreading.notificationIdentifier()
         var request: UNNotificationRequest?
+        var scheduleDate: Date?
         var clears: [[String]] = []
         var submissions = 0
 
@@ -112,7 +113,7 @@ final class ReadingAlertRefreshTests: XCTestCase {
                 self.request = request
                 self.submissions += 1
                 completion(nil)
-            })
+            }, scheduleDate: { self.scheduleDate ?? Date() })
         }
 
         func delay() throws -> TimeInterval {
@@ -125,7 +126,8 @@ final class ReadingAlertRefreshTests: XCTestCase {
 
     @MainActor private func makeAlert() throws -> (AlertManager, BgReading, AlertEntry, Pending) {
         let defaults = UserDefaults.standard
-        let keys = [UserDefaults.Key.isMaster.rawValue, UserDefaults.Key.snoozeAllAlertsUntilDate.rawValue]
+        let keys = [UserDefaults.Key.isMaster.rawValue, UserDefaults.Key.snoozeAllAlertsFromDate.rawValue,
+                    UserDefaults.Key.snoozeAllAlertsUntilDate.rawValue]
         let previous = keys.map { defaults.object(forKey: $0) }
         let suite = "ReadingAlertRefreshTests." + UUID().uuidString
         let silence = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -153,6 +155,82 @@ final class ReadingAlertRefreshTests: XCTestCase {
         silence.set(["until": Date().addingTimeInterval(3600)], forKey: SelectiveAlarmSilence.stateKey)
         XCTAssertTrue(SelectiveAlarmSilence.isActive(defaults: silence))
         return (manager, reading, missed, pending)
+    }
+
+    @MainActor private func addPeriod(to first: AlertEntry, start: Int, minutes: Int) throws -> AlertEntry {
+        let context = try XCTUnwrap(first.managedObjectContext)
+        let type = AlertType(enabled: true, name: "Synthetic evening", overrideMute: false, snooze: true,
+                             snoozePeriod: 10, vibrate: false, soundName: "", alertEntries: nil,
+                             nsManagedObjectContext: context)
+        return AlertEntry(isDisabled: false, value: minutes, triggerValue: 0, alertKind: .missedreading,
+                          start: start, alertType: type, nsManagedObjectContext: context)
+    }
+
+    @MainActor func testSilentProfileWaitsForNextStartEvenWithAnOverdueReading() throws {
+        let (manager, reading, current, pending) = try makeAlert()
+        let clock = try XCTUnwrap(Calendar.current.date(from: DateComponents(
+            year: 2026, month: 1, day: 15, hour: 21, minute: 50, second: 25)))
+        pending.scheduleDate = clock
+        current.alertType.enabled = false
+        current.alertType.snooze = false
+        _ = try addPeriod(to: current, start: 22 * 60, minutes: 30)
+        reading.timeStamp = clock.addingTimeInterval(-90 * 60)
+        manager.unSnooze(alertKind: .missedreading)
+        XCTAssertEqual(try pending.delay(), 575)
+        XCTAssertEqual(pending.request?.content.categoryIdentifier, "textOnlySnoozeCategoryIdentifier")
+        reading.timeStamp = clock.addingTimeInterval(-125)
+        manager.unSnooze(alertKind: .missedreading)
+        XCTAssertEqual(try pending.delay(), 1675)
+    }
+
+    @MainActor func testMissedReadingAtMidnightUsesNewProfileAndHonorsSilentPeriods() throws {
+        let (manager, reading, midnight, pending) = try makeAlert()
+        let clock = try XCTUnwrap(Calendar.current.date(from: DateComponents(
+            year: 2026, month: 1, day: 15, hour: 23, minute: 50)))
+        pending.scheduleDate = clock
+        let evening = try addPeriod(to: midnight, start: 18 * 60, minutes: 10)
+        evening.alertType.snooze = false
+        midnight.alertType.snooze = true
+        reading.timeStamp = clock
+        manager.unSnooze(alertKind: .missedreading)
+        XCTAssertEqual(try pending.delay(), 1800)
+        midnight.value = 10
+        manager.unSnooze(alertKind: .missedreading)
+        XCTAssertEqual(try pending.delay(), 600)
+        XCTAssertEqual(pending.request?.content.categoryIdentifier, "textOnlySnoozeCategoryIdentifier")
+        midnight.alertType.enabled = false
+        manager.unSnooze(alertKind: .missedreading)
+        XCTAssertNil(pending.request)
+        reading.timeStamp = clock.addingTimeInterval(-60)
+        manager.unSnooze(alertKind: .missedreading)
+        XCTAssertEqual(try pending.delay(), 540)
+    }
+
+    @MainActor func testAddingEditingAndDeletingMissedReadingPeriodSignalsReschedulingOnlyOnSave() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let suite = "ReadingAlertSettings." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let add = AlertEntryEditorViewModel(mode: .new(alertKind: .missedreading, minimumStart: 600, maximumStart: 900),
+                                           coreDataManager: core, scheduleDefaults: defaults, close: {})
+        XCTAssertFalse(defaults.missedReadingAlertChanged)
+        add.save()
+        XCTAssertTrue(defaults.missedReadingAlertChanged)
+        defaults.missedReadingAlertChanged = false
+        let entries = AlertEntriesAccessor(coreDataManager: core).getAllEntries(
+            forAlertKind: .missedreading, alertTypesAccessor: AlertTypesAccessor(coreDataManager: core))
+        let added = try XCTUnwrap(entries.first { $0.start == 600 })
+        let edit = AlertEntryEditorViewModel(mode: .edit(alertEntry: added, minimumStart: 600, maximumStart: 900),
+                                            coreDataManager: core, scheduleDefaults: defaults, close: {})
+        edit.value = 40
+        edit.save()
+        XCTAssertTrue(defaults.missedReadingAlertChanged)
+        defaults.missedReadingAlertChanged = false
+        edit.requestDelete()
+        XCTAssertFalse(defaults.missedReadingAlertChanged)
+        try XCTUnwrap(edit.confirmation).action()
+        XCTAssertTrue(defaults.missedReadingAlertChanged)
+        XCTAssertFalse(defaults.notLoopingAlertChanged)
     }
 
     @MainActor func testPreSnoozeSurvivesMissingOrDelayedReadingAndUnsnoozeReplacesOnlyItsOwnRequest() throws {
@@ -205,6 +283,46 @@ final class ReadingAlertRefreshTests: XCTestCase {
         XCTAssertEqual(manager.getSnoozeParameters(alertKind: .missedreading).snoozePeriodInMinutes, 10)
         XCTAssertEqual(try pending.delay(), 1800)
         XCTAssertEqual(pending.submissions, 1)
+    }
+
+    @MainActor func testManuallyEndingSnoozeAllRestoresLossWarningDuringOutageAndRespectsIndividualPause() throws {
+        let (manager, _, _, pending) = try makeAlert()
+        let model = SnoozeViewModel(alertManager: manager)
+        func startPause() {
+            UserDefaults.standard.snoozeAllAlertsFromDate = Date()
+            UserDefaults.standard.snoozeAllAlertsUntilDate = Date().addingTimeInterval(3600)
+            _ = manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: maximumAge)
+            XCTAssertNil(pending.request)
+        }
+        startPause()
+        model.handleSnoozeAllToggleChanged(isOn: false)
+        XCTAssertNil(UserDefaults.standard.snoozeAllAlertsUntilDate)
+        XCTAssertNil(UserDefaults.standard.snoozeAllAlertsFromDate)
+        XCTAssertEqual(try pending.delay(), 60)
+        manager.snooze(alertKind: .missedreading, snoozePeriodInMinutes: 120, response: nil)
+        startPause()
+        model.handleSnoozeAllToggleChanged(isOn: false)
+        XCTAssertEqual(try pending.delay(), 7200, accuracy: 2)
+    }
+
+    @MainActor func testGlobalPauseClearsAnAlreadyPlannedWarningAndRechecksOnWakeWithoutNewData() throws {
+        let (manager, _, _, pending) = try makeAlert()
+        manager.unSnooze(alertKind: .missedreading)
+        XCTAssertNotNil(pending.request)
+        let defaults = UserDefaults.standard
+        defaults.snoozeAllAlertsFromDate = Date()
+        defaults.snoozeAllAlertsUntilDate = Date().addingTimeInterval(3600)
+        manager.refreshSnoozeAllDeadline()
+        XCTAssertNil(pending.request)
+        defaults.snoozeAllAlertsUntilDate = Date().addingTimeInterval(7200)
+        manager.refreshSnoozeAllDeadline()
+        XCTAssertNil(pending.request)
+        defaults.snoozeAllAlertsUntilDate = Date().addingTimeInterval(-1)
+        manager.refreshSnoozeAllDeadline()
+        XCTAssertNil(defaults.snoozeAllAlertsUntilDate)
+        XCTAssertEqual(try pending.delay(), 60)
+        manager.refreshSnoozeAllDeadline()
+        XCTAssertEqual(pending.submissions, 2)
     }
 
     @MainActor func testGlobalSnoozeAndDisabledRuleCancelTheExistingRequestAndBlockRearming() throws {

@@ -9,6 +9,15 @@
 import Foundation
 import CoreData
 
+extension TreatmentEntry {
+    /// These two local annotations are not included in the Nightscout payload.
+    var hasPrivateNightscoutAnnotation: Bool {
+        TherapyMetricsManager.isRescueCarbohydrate(self) ||
+            (treatmentType == .Insulin && isAppLocalTreatment && enteredBy == "xDrip4iOS Watch" &&
+                notes == Self.manualWatchBolusNote)
+    }
+}
+
 /// Class that represents the Nightscout response for adding a single new treatment.
 ///
 /// NS API docs states:
@@ -35,12 +44,45 @@ public struct TreatmentNSResponse {
 
     public let notes: String?
 
+    /// Keep the live feed and historical import on the same unit conversion.
+    /// An unrecognised unit must not turn a fingerstick into a different reading.
+    static func glucoseInMgDl(_ value: Double, units: String) -> Double? {
+        guard value.isFinite, value > 0 else { return nil }
+        switch units.filter({ !$0.isWhitespace }).lowercased() {
+        case ConstantsNightscout.mgDlNightscoutUnitString, "mgdl":
+            return value
+        case ConstantsNightscout.mmolNightscoutUnitString, "mmol/l", "mmoll":
+            let converted = value.mmolToMgdl()
+            return converted.isFinite ? converted : nil
+        default:
+            return nil
+        }
+    }
+
     // Older versions stored Exercise under the carbohydrate suffix. Only treat a
     // matching row as an alias when it actually contains exercise.
     static func canonicalID(_ id: String, type: TreatmentType) -> String {
         let suffix = TreatmentType.Carbs.idExtension()
         guard type == .Exercise, id.hasSuffix(suffix) else { return id }
         return String(id.dropLast(suffix.count)) + TreatmentType.Exercise.idExtension()
+    }
+
+    /// Only free a legacy "-carbs" slot when this download actually contains both
+    /// components. Never re-key a pending edit, a local row or an ambiguous pair.
+    static func resolveExerciseCollisions(in entries: [TreatmentEntry], incomingIDs: Set<String>) {
+        for row in entries where !row.isDeleted && row.treatmentType == .Exercise &&
+            row.uploaded && !row.treatmentdeleted && !row.isAppLocalTreatment && !row.isHealthKitImported &&
+            row.careLinkSourceIdentifier == nil && row.nightscoutEventType?.caseInsensitiveCompare("Exercise") == .orderedSame {
+            let canonical = canonicalID(row.id, type: .Exercise)
+            guard canonical != row.id, incomingIDs.contains(row.id), incomingIDs.contains(canonical),
+                  let context = row.managedObjectContext else { continue }
+            // Check outside the import window too. This row must be the sole owner.
+            let request: NSFetchRequest<TreatmentEntry> = TreatmentEntry.fetchRequest()
+            request.predicate = NSPredicate(format: "id IN %@", [row.id, canonical])
+            request.fetchLimit = 2
+            guard let owners = try? context.fetch(request), owners.count == 1, owners.first === row else { continue }
+            row.id = canonical
+        }
     }
 
     var legacyExerciseID: String? {
@@ -107,10 +149,9 @@ public struct TreatmentNSResponse {
                 
             }
             
-            if let glucose = dictionary["glucose"] as? Double, let units = dictionary["units"] as? String {
-                
-                treatmentNSResponses.append(TreatmentNSResponse(id: id + TreatmentType.BgCheck.idExtension(), createdAt: date, eventType: .BgCheck, nightscoutEventType: nightscoutEventType, value: units == "mg/dl" ? glucose : glucose.mmolToMgdl(), valueSecondary: nil, enteredBy: enteredBy, notes: nil))
-                
+            if let glucose = dictionary["glucose"] as? Double, let units = dictionary["units"] as? String,
+               let value = glucoseInMgDl(glucose, units: units) {
+                treatmentNSResponses.append(TreatmentNSResponse(id: id + TreatmentType.BgCheck.idExtension(), createdAt: date, eventType: .BgCheck, nightscoutEventType: nightscoutEventType, value: value, valueSecondary: nil, enteredBy: enteredBy, notes: nil))
             }
             
             if let rate = dictionary["rate"] as? Double, let duration = dictionary["duration"] as? Double {
@@ -186,7 +227,8 @@ public struct TreatmentNSResponse {
             && entry.treatmentType == self.eventType
             && entry.value == self.value
             && entry.valueSecondary == (self.valueSecondary ?? 0)
-            && entry.notes == self.notes
+            && (entry.notes == self.notes || (notes == nil && entry.hasPrivateNightscoutAnnotation &&
+                enteredBy == (entry.enteredBy ?? ConstantsHomeView.applicationName)))
         
 	}
 	

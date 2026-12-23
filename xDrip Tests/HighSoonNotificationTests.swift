@@ -132,6 +132,35 @@ final class HighSoonNotificationTests: XCTestCase {
         XCTAssertEqual(harness.clearCount, 0)
     }
 
+    func testWalkKeepsHighWarningAndFollowUpWithoutCorrectionAdvice() async throws {
+        let harness = Harness()
+        defer { harness.finish() }
+        // The stored flag is inverted. Change only this fixture's suite, not
+        // the production setter that also writes to the shared widget group.
+        harness.defaults.set(true, forKey: UserDefaults.Key.bloodGlucoseUnitIsMgDl.rawValue)
+        XCTAssertFalse(harness.defaults.bloodGlucoseUnitIsMgDl)
+        for minutes in stride(from: 0, through: 30, by: 5) {
+            let date = now.addingTimeInterval(TimeInterval(minutes * 60))
+            harness.evaluate(try outcome(at: date), at: date, hasOpenWalk: true)
+            if minutes == 0 {
+                try XCTUnwrap(harness.completions.first)(nil)
+                await drainCallbacks()
+            }
+        }
+        XCTAssertEqual(harness.requests.count, 2)
+        for request in harness.requests {
+            XCTAssertEqual(request.identifier, HighSoonAdvisoryPolicy.notificationIdentifier)
+            XCTAssertEqual(request.content.categoryIdentifier, HighSoonAdvisoryPolicy.categoryIdentifier)
+            XCTAssertEqual(request.content.title, "Højt om lidt")
+            XCTAssertNotNil(request.content.sound)
+            XCTAssertTrue(request.content.body.contains("Forventet top ca."))
+            XCTAssertTrue(request.content.body.contains("mmol/L"))
+            XCTAssertTrue(request.content.body.contains("Forslag er sat på pause."))
+            XCTAssertFalse(request.content.body.lowercased().contains("korrektion"))
+        }
+        XCTAssertEqual(harness.clearCount, 0)
+    }
+
     func testLivePenRequiresAcceptedCurrentAdvisoryUntilWithdrawal() async throws {
         let harness = Harness()
         defer { harness.finish() }
@@ -603,6 +632,9 @@ final class HighSoonNotificationTests: XCTestCase {
         let mmol = AlertManager.highSoonNotificationBody(prediction, usesMgDl: false)
         XCTAssertTrue(mgdl.contains("216 mg/dL om 11 min"))
         XCTAssertTrue(mmol.contains("12.0 mmol/L om 11 min"))
+        let walking = AlertManager.highSoonNotificationBody(prediction, usesMgDl: true, hasOpenWalk: true)
+        XCTAssertTrue(walking.contains("216 mg/dL om 11 min"))
+        XCTAssertFalse(walking.lowercased().contains("korrektion"))
         for text in [mgdl, mmol] {
             XCTAssertFalse(text.contains("9.75"))
             XCTAssertFalse(text.contains("9,75"))
@@ -859,6 +891,29 @@ final class HighSoonNotificationTests: XCTestCase {
             XCTAssertEqual(SelectiveAlarmSilence.revision(defaults: harness.defaults), revision)
             XCTAssertEqual(completions, 2)
         }
+    }
+
+    func testUnavailableStoreReleasesSnoozeResponsesAndRetainsFirstTapUntilRetry() {
+        let harness = Harness()
+        defer { harness.finish() }
+        let coordinator = RootApplicationCoordinator()
+        let tap = Date()
+        var completions = 0
+        func respond(_ at: Date) {
+            XCTAssertTrue(coordinator.handleHighNotificationSnooze(notificationIdentifier: AlertKind.veryhigh.notificationIdentifier(),
+                actionIdentifier: AlertManager.snoozeActionIdentifier, deliveredAt: tap, receivedAt: at) { completions += 1 })
+        }
+        respond(tap)
+        XCTAssertEqual(completions, 0)
+        coordinator.finishStartupSnoozeResponses()
+        XCTAssertEqual(completions, 1)
+        respond(tap.addingTimeInterval(1))
+        XCTAssertEqual(completions, 2)
+        XCTAssertNil(SelectiveAlarmSilence.until(defaults: harness.defaults))
+        coordinator.finishStartupSnoozeResponses()
+        coordinator.installAlertManager(harness.manager, at: tap.addingTimeInterval(2))
+        XCTAssertEqual(completions, 2)
+        XCTAssertEqual(harness.manager.getSnoozeParameters(alertKind: .veryhigh).snoozeTimeStamp, tap)
     }
 
     func testReadyHighNotificationSnoozesImmediatelyAndOtherActionsKeepTheirOwnHandler() {
@@ -1260,14 +1315,14 @@ final class HighSoonNotificationTests: XCTestCase {
             manager = AlertManager(coreDataManager: core, soundPlayer: soundPlayer, silenceDefaults: defaults)
         }
 
-        func evaluate(_ outcome: GlucoseForecastSafetyOutcome, at now: Date) {
+        func evaluate(_ outcome: GlucoseForecastSafetyOutcome, at now: Date, hasOpenWalk: Bool = false) {
             manager.checkHighSoon(outcome, expectedReferenceDate: now,
                 expectedSensorID: "high-soon-test-sensor", expectedGlucoseMgdl: 175, at: now,
                 defaults: defaults, schedule: { [unowned self] request, completion in
                     requests.append(request)
                     completions.append(completion)
                 }, clearNotifications: { [weak self] in self?.clearCount += 1 },
-                mealQuietState: { [unowned self] in mealQuietState })
+                mealQuietState: { [unowned self] in mealQuietState }, walkStatus: { hasOpenWalk })
         }
 
         func finish() {

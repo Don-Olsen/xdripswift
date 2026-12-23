@@ -128,10 +128,19 @@ final class FoodPlateRecognitionTests: XCTestCase {
 
         var uncertain = apple
         uncertain.needsIdentityChoice = true
-        for local in [[], [apple, berries], [apple, apple], [uncertain], [berries]] {
+        for local in [[], [apple, apple], [uncertain], [berries]] {
             let merged = FoodPlateRecognition.combiningAutomaticItems([apple], local: local)
             XCTAssertEqual(merged, [FoodPlateItem(name: "Æble")])
         }
+        // Do not transfer the apple's single-food estimate or LiDAR eligibility.
+        // Keep the separate food visible without adding it to the total.
+        let subset = FoodPlateRecognition.combiningAutomaticItems([apple], local: [apple, berries])
+        var optionalBerries = berries
+        optionalBerries.possibleExtra = true
+        XCTAssertEqual(subset, [FoodPlateItem(name: "Æble"), optionalBerries])
+        let review = FoodReview(label: .init(), meals: [], items: subset, volumeML: 100)
+        XCTAssertTrue(review.lines.last?.quantity.isEmpty == true)
+        XCTAssertNil(review.reviewedMeal(forCalculator: true))
         let choice = FoodPlateRecognition.combiningAutomaticItems([uncertain], local: [apple])
         XCTAssertEqual(choice, [FoodPlateItem(name: "Æble", needsIdentityChoice: true)])
     }

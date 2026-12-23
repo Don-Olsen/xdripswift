@@ -266,9 +266,7 @@ struct SnoozeView: View {
         if isOn {
             presentSnoozeAllPicker()
         } else {
-            // User is turning Snooze All off, so clear both timestamps before refreshing.
-            UserDefaults.standard.snoozeAllAlertsFromDate = nil
-            UserDefaults.standard.snoozeAllAlertsUntilDate = nil
+            alertManager.endSnoozeAll()
             refresh()
         }
     }
@@ -335,6 +333,7 @@ struct SnoozeView: View {
                 
                 UserDefaults.standard.snoozeAllAlertsFromDate = Date()
                 UserDefaults.standard.snoozeAllAlertsUntilDate = Date().addingTimeInterval(Double(snoozePeriod) * 60)
+                self.alertManager.refreshSnoozeAllDeadline()
                 self.refresh()
             },
             onCancelClick: {

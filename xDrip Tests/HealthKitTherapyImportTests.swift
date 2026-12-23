@@ -1103,6 +1103,54 @@ final class HealthKitTherapyImportTests: XCTestCase {
         XCTAssertEqual(Array(fixture.query.anchors(for: .insulin).prefix(2)), [nil, anchor("a1")])
     }
 
+    func testDuplicateStoredHealthIdentityStopsPageWithoutDeletionOrCheckpointAdvance() {
+        let fixture = ImportFixture()
+        defer { fixture.close() }
+        let id = UUID()
+        for value in [2.0, 3.0] {
+            let entry = TreatmentEntry(date: Date().addingTimeInterval(-120), value: value,
+                treatmentType: .Insulin, nightscoutEventType: nil, enteredBy: "Test",
+                nsManagedObjectContext: fixture.core.mainManagedObjectContext)
+            entry.healthKitSampleUUID = id.uuidString
+            entry.healthKitSourceBundleIdentifier = sourceA.bundleIdentifier
+        }
+        XCTAssertTrue(fixture.core.saveChangesSynchronously())
+        fixture.query.setPage(page([sample(.insulin, source: sourceA)], deleted: [id], next: "new"),
+                              for: .insulin, after: nil)
+        enable(.insulin, source: sourceA, fixture: fixture)
+        waitUntil("conflicting saved identities reported") {
+            fixture.manager.status(.insulin).message.contains("Local storage failed")
+        }
+        XCTAssertTrue(fixture.manager.localInputIsIncomplete(.insulin))
+        XCTAssertNil(fixture.anchor(for: .insulin))
+        XCTAssertTrue(ledger(in: fixture.core).isEmpty)
+        let rows = treatments(in: fixture.core)
+        XCTAssertEqual(rows.map(\.value).sorted(), [2, 3])
+        XCTAssertTrue(rows.allSatisfy { !$0.treatmentdeleted && $0.healthKitSampleUUID == id.uuidString })
+    }
+
+    func testSourceRefreshRejectsExistingDuplicateEvenWhenNextPageIsEmpty() {
+        let fixture = ImportFixture()
+        defer { fixture.close() }
+        let first = sample(.carbohydrates, source: sourceA, quantity: 20)
+        fixture.query.setPage(page([first], next: "a1"), for: .carbohydrates, after: nil)
+        enable(.carbohydrates, source: sourceA, fixture: fixture)
+        waitUntil("first meal checkpointed") { fixture.anchor(for: .carbohydrates) == self.anchor("a1") }
+        let duplicate = TreatmentEntry(date: first.startDate, value: first.quantity, treatmentType: .Carbs,
+            nightscoutEventType: nil, enteredBy: "Test", nsManagedObjectContext: fixture.core.mainManagedObjectContext)
+        duplicate.healthKitSampleUUID = first.uuid.uuidString
+        duplicate.healthKitSourceBundleIdentifier = sourceA.bundleIdentifier
+        XCTAssertTrue(fixture.core.saveChangesSynchronously())
+        fixture.query.setPage(page(next: "a2"), for: .carbohydrates, after: anchor("a1"))
+        fixture.query.emit(.carbohydrates)
+        waitUntil("duplicate prevents a false complete status") {
+            fixture.manager.status(.carbohydrates).message.contains("Local storage failed")
+        }
+        XCTAssertTrue(fixture.manager.localInputIsIncomplete(.carbohydrates))
+        XCTAssertEqual(fixture.anchor(for: .carbohydrates), anchor("a1"))
+        XCTAssertEqual(treatments(in: fixture.core).count, 2)
+    }
+
     func testDocumentedDeletionOnlyMarksMatchingHealthImportAndReplacementIsNew() {
         let fixture = ImportFixture()
         defer { fixture.close() }

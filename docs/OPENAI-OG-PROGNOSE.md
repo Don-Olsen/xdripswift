@@ -26,9 +26,14 @@ spørgsmål og statistikken virker uafhængigt af serveren.
   Telefonen slår maden op og beregner kulhydrat lokalt. Den arbejder med
   billedet samtidig med serveren. Et brugbart LiDAR-skøn for samme vare
   har forrang. Ved modstridende skøn kan du selv vælge eller taste gram.
-  Du kan altid rette mængden i kladden. Efter seks sekunder
-  kan entydige lokale forslag vises, hvis serveren stadig arbejder. Et sent
-  svar overskriver ikke kladden. Ved forbindelsesfejl bruges iPhones forslag.
+  Når én model genkender en fødevaregruppe og den anden ser præcis én
+  passende variant på samme foto, kan appen i visse tilfælde selv vælge
+  varianten, fx rød peberfrugt. Du kan altid rette mængden i kladden.
+  Hvis begge modeller svarer hurtigt, sammenlignes svarene med det samme.
+  Efter seks sekunder kan et komplet forslag åbne kladden, mens den anden
+  model stadig arbejder. Et tidligt svar skal indeholde brugbare fotoskøn
+  for alle varerne. En standardportion alene afbryder derfor ikke et igangværende
+  opslag. Et sent svar overskriver ikke kladden. Ved forbindelsesfejl bruges iPhones forslag.
   Hvis OpenAI svarer, at billedet ikke viser mad, kan du selv tilføje maden.
   Kladden registreres aldrig automatisk. Uden tilvalg kan du sende ét foto
   med **Få forslag fra OpenAI** og selv vælge at erstatte kladden.

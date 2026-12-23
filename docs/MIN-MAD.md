@@ -29,14 +29,34 @@ vurdering uden at overføre mængden eller registrere noget.
 
 Tryk på billedet for at se det større. Under **Madfoto → Genkendelse**
 kan du tilvælge [automatisk genkendelse med OpenAI](OPENAI-OG-PROGNOSE.md).
-Når der står **OpenAI · Auto** i kameraet, vises forslaget direkte i kladden.
-Tryk samme sted for at slå det fra. Uden tilvalget kan du stadig hente
-et forslag manuelt. Kontrollér hver ingrediens og mængde ved brug.
+Når der står **OpenAI · Auto** i kameraet, skal du blot tage et foto
+og vente på måltidet. Appen finder varerne, slår dem op på telefonen og
+beregner kulhydrat for de portioner, den kan vurdere. Du kan rette en
+vare eller dens vægt direkte i måltidet. Tjek resultatet, før du logger.
+**Spring over og indtast selv** afbryder genkendelsen og lader dig selv
+udfylde mængderne. Tryk på **OpenAI · Auto** for at slå tilvalget fra.
+Uden tilvalget kan du stadig hente et forslag manuelt.
 
 **AI-skøn** angiver den samlede spiselige vægt for den viste vare, også
 når der er flere stykker. Tryk på gram for at rette vægten. Er der stor
 forskel på telefonens og serverens skøn, skal du selv vælge mængden.
-Du kan bruge en genkendt vare fra dit eget bibliotek ved at vælge den.
+Når flere varianter passer, kan du trykke på den rigtige direkte i
+måltidet. Et brugbart fotoskøn følger varen, når du præciserer varianten.
+Vil du søge efter en anden vare, kan du åbne menuen ved navnet. Ved et
+uafklaret forslag er søgefeltet udfyldt med navnet fra billedet.
+
+Når iPhonen genkender de samme varer og desuden en ekstra ingrediens,
+kan der stå **Er den også med?**. Vælg dens fotoskøn, skriv mængden
+eller tryk **Nej, fjern**. De andre mængder bliver stående. Ved flere
+citrusfrugter uden et samlet skøn vælger du vægten uden skræl for alle
+frugterne. En standardportion for fx grøntsager gælder hele portionen.
+Tjek den samlede vægt, før du går videre.
+
+**Smørrebrød.** Når appen kun kender navnet på den samlede mad, kan du
+vælge brødtype og trykke på **1 skive** eller **2 skiver**. Gram under
+skiverne gælder alene brødet. Tjek pålægget, og tilføj det, der mangler,
+med **Tilføj ingrediens**. Er brødet allerede genkendt separat, skal det
+kun med én gang.
 
 **Køkkenvægt.** Når én vare og et tydeligt display kan aflæses, kan du
 bekræfte, at tallet kun gælder maden. Kontrollér enheden og at skålen er
@@ -149,7 +169,11 @@ blyanten og **Gem ændringer**. Tidligere måltider bevares.
   model. Ved tvivl kan Vision afgrænse dele af tallerkenen, og en lokal
   SigLIP 2-billedmodel kan foreslå madvarer til et udsnit. Forslagene vises til
   valg. Tryk på varen for at rette den, eller søg fx efter »appelsin« i
-  fødevarelisten. De øvrige dele af måltidet beholder deres portioner.
+  fødevarelisten. Ved rettelse starter søgningen med det genkendte navn.
+  Tastaturet åbner, når du trykker i søgefeltet. De øvrige dele af måltidet
+  beholder deres portioner. Hvis den ene model ser smørrebrød og den anden
+  genkender de enkelte varer, kan du få én samlet kladde, når oplysninger om
+  antal og vægt passer sammen. Tjek, at alt pålæg er med.
   Fotos og udsnit bruges kun under gennemgangen. Gemte retter og manuel
   indtastning kan også bruges. Hver del kræver et bekræftet
   kulhydratgrundlag eller en manuel angivelse. Kontrollér især skjulte ingredienser,
@@ -159,14 +183,24 @@ blyanten og **Gem ændringer**. Tidligere måltider bevares.
   for fx én skive rugbrød 120 g og appens standardskive 50 g, kan du
   vælge standardskiven direkte. Du kan også angive den vejede portion.
 - Ved genkendte frugtstykker eller citrus uden sikkert antal står vægten
-  åben. Indtast den spiste vægt, for citrus uden skræl. Hvis der er et
-  fotoskøn, kan du trykke på navnet og vælge ¼, ½, ¾ eller hele skønnet. En gemt vægt kan
-  være et særskilt valg. Appen bruger ingen af dem før dit valg. Et foto
+  åben. Indtast den spiste vægt, for citrus uden skræl. Hvis appen genkender
+  én hel mandarin, appelsin eller grapefrugt uden et vægtskøn, kan den
+  vise en **Standardportion** uden skræl. Ret vægten, hvis den afviger.
+  Står feltet tomt uden skøn, kan du også vælge ½, 1 eller 2 frugter.
+  Vægtene er eksempler for mellemstore
+  frugter uden skræl fra [DTU's portionsguide, s. 35–37](https://backend.orbit.dtu.dk/ws/portalfiles/portal/54035130/maal_vaegt_portionsstoerrelser_marts_13.pdf#page=40).
+  Hvis der er et fotoskøn, kan du trykke på navnet og vælge ¼, ½, ¾
+  eller hele skønnet. En gemt vægt kan være et særskilt valg.
+  Appen bruger ingen af dem før dit valg. Et foto
   kan stadig forveksle stykker med hel frugt. Kontrollér vægten før brug.
 - Ved ét foto af plausible frugt-, brød- eller pizzavarianter kan uafhængig
   genkendelse udløse et valg før overførsel. En tidligere logget rettelse
   kan flytte en aktuel kandidat øverst. Et annulleret valg gemmes ikke.
-- Ved valg af en gemt ret erstattes hele madudkastet med de gemte dele.
+- Under **Fra Min mad** kan du vælge en gemt ret, der ligner hele måltidet.
+  Andre retter findes i **Erstat med en gemt ret**. Valget erstatter hele
+  fotokladden med den gemte portion. På en urørt fotokladde kan du
+  fortryde valget, indtil du redigerer. Har du allerede rettet i kladden,
+  beder appen om bekræftelse først. Du vælger stadig selv, hvornår du logger.
   Portionsrettelser i udkastet ændrer summen. Nye varer starter med Normal,
   gemte retter med deres eksisterende madtype. Kontrollér især Langsom, der fortsat
   kan være knyttet til pizzafunktionen. Modellen vælger aldrig madtype eller dosis.

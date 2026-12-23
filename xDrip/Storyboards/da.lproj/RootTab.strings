@@ -4,3 +4,5 @@
 "rootTab.statistics" = "Statistik";
 "rootTab.devices" = "Enheder";
 "rootTab.settings" = "Indstillinger";
+"rootTab.storeUnavailable" = "Kan ikke åbne dine data. Målinger og alarmer er ikke klar. Lås din iPhone op, og prøv igen.";
+"rootTab.retry" = "Prøv igen";

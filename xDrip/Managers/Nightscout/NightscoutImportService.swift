@@ -418,7 +418,10 @@ private struct NightscoutTreatmentDocument: Decodable, Sendable {
         insulin = container.decodeLossyFlexibleDouble(forKey: .insulin)
         duration = container.decodeLossyFlexibleDouble(forKey: .duration)
         glucose = container.decodeLossyFlexibleDouble(forKey: .glucose)
-        units = container.decodeLossyString(forKey: .units)
+        // Only a missing unit gets the legacy mg/dL default. A malformed field
+        // must not silently select a unit or invalidate the other components.
+        units = container.contains(.units) && (try? container.decodeNil(forKey: .units)) != true
+            ? container.decodeLossyString(forKey: .units) ?? "" : nil
         rate = container.decodeLossyFlexibleDouble(forKey: .rate)
         enteredBy = container.decodeLossyString(forKey: .enteredBy)
         notes = container.decodeLossyString(forKey: .notes)
@@ -1408,9 +1411,8 @@ final class NightscoutImportService: @unchecked Sendable {
            duration >= 0 {
             append(type: .Exercise, value: duration)
         }
-        if let glucose = document.glucose?.value, glucose > 0 {
-            let units = document.units?.lowercased() ?? ConstantsNightscout.mgDlNightscoutUnitString
-            let value = units.contains("mmol") ? glucose.mmolToMgdl() : glucose
+        if let glucose = document.glucose?.value,
+           let value = TreatmentNSResponse.glucoseInMgDl(glucose, units: document.units ?? ConstantsNightscout.mgDlNightscoutUnitString) {
             append(type: .BgCheck, value: value)
         }
         if let rate = document.rate?.value,
@@ -1490,6 +1492,15 @@ final class NightscoutImportService: @unchecked Sendable {
         return result
     }
 
+    private static func treatmentIDs(_ existing: [TreatmentEntry], incoming: [NightscoutImportedTreatment]) -> Set<String> {
+        TreatmentNSResponse.resolveExerciseCollisions(in: existing, incomingIDs: Set(incoming.map(\.id)))
+        var ids = Set(existing.map(\.id).filter { !$0.isEmpty })
+        for row in existing where row.treatmentType == .Exercise && !row.id.isEmpty {
+            ids.insert(TreatmentNSResponse.canonicalID(row.id, type: row.treatmentType))
+        }
+        return ids
+    }
+
     private func applyTreatments(
         _ records: [NightscoutImportedTreatment],
         in interval: DateInterval
@@ -1505,10 +1516,7 @@ final class NightscoutImportService: @unchecked Sendable {
             )
             request.includesPropertyValues = true
             let existing = try context.fetch(request)
-            var existingIDs = Set(existing.map(\.id).filter { !$0.isEmpty })
-            for row in existing where row.treatmentType == .Exercise && !row.id.isEmpty {
-                existingIDs.insert(TreatmentNSResponse.canonicalID(row.id, type: row.treatmentType))
-            }
+            var existingIDs = Self.treatmentIDs(existing, incoming: records)
             var fingerprints = Set(existing.map(Self.treatmentFingerprint))
             var added = 0
             var skipped = 0
@@ -1562,7 +1570,7 @@ final class NightscoutImportService: @unchecked Sendable {
             )
             request.includesPropertyValues = true
             let existing = try context.fetch(request)
-            var existingIDs = Set(existing.map(\.id).filter { !$0.isEmpty })
+            var existingIDs = Self.treatmentIDs(existing, incoming: records)
             var fingerprints = Set(existing.map(Self.treatmentFingerprint))
             var added = 0
             var skipped = 0

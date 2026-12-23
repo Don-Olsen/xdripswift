@@ -87,12 +87,12 @@ public class AlertManager: NSObject {
     }
 
     static func highSoonNotificationBody(_ prediction: HighSoonAdvisoryPolicy.Prediction,
-                                         usesMgDl: Bool, isFollowUp: Bool = false) -> String {
+                                         usesMgDl: Bool, isFollowUp: Bool = false,
+                                         hasOpenWalk: Bool = false) -> String {
         let glucoseText = prediction.peakMgdl.mgDlToMmolAndToString(mgDl: usesMgDl)
         let unit = usesMgDl ? "mg/dL" : "mmol/L"
         let minutes = max(0, Int(ceil(prediction.peakDate.timeIntervalSince(prediction.windowStart) / 60)))
         let timeText = minutes == 0 ? "nu" : "om \(minutes) min"
-        let advice = isFollowUp ? "Korrektion kan stadig være relevant." : "Mulig korrektion."
         let headline: String
         if let threshold = prediction.highLimitMgdl,
            let crossing = ForecastAlertCrossing.first(in: prediction.windowPoints, from: prediction.windowStart,
@@ -106,7 +106,12 @@ public class AlertManager: NSObject {
         } else {
             headline = ""
         }
-        return "\(headline)\(advice) Forventet top ca. \(glucoseText) \(unit) \(timeText). Åbn beregner for en ny vurdering."
+        let peak = "Forventet top ca. \(glucoseText) \(unit) \(timeText)."
+        // Keep the glucose warning, without suggesting a correction while the
+        // calculator pauses suggestions. No activity details on the Lock Screen.
+        if hasOpenWalk { return "\(headline)\(peak) Forslag er sat på pause." }
+        let advice = isFollowUp ? "Korrektion kan stadig være relevant." : "Mulig korrektion."
+        return "\(headline)\(advice) \(peak) Åbn beregner for en ny vurdering."
     }
 
     /// The optional advice owns only this request; disabling it cannot dismiss measured alarms.
@@ -215,6 +220,7 @@ public class AlertManager: NSObject {
         var add: (UNNotificationRequest, @escaping @Sendable (Error?) -> Void) -> Void = { request, completion in
             UNUserNotificationCenter.current().add(request, withCompletionHandler: completion)
         }
+        var scheduleDate: () -> Date = { Date() }
     }
     private let readingNotifications: ReadingNotifications
 
@@ -613,6 +619,7 @@ public class AlertManager: NSObject {
                        schedule: ((UNNotificationRequest, @escaping @Sendable (Error?) -> Void) -> Void)? = nil,
                        clearNotifications: (@MainActor () -> Void)? = nil,
                        mealQuietState: (@MainActor () -> (suppressed: Bool, revision: Int))? = nil,
+                       walkStatus: @MainActor () -> Bool = { WalkPlanStore.hasOpenWalk },
                        observedLimit: ((Double) -> Void)? = nil, observe: ForecastStageObserver? = nil) {
         let quietState: @MainActor () -> (suppressed: Bool, revision: Int) = mealQuietState ?? { [self] in
             let suppressed = MealQuietManager.shared.shouldSuppressHighSoon()
@@ -665,7 +672,8 @@ public class AlertManager: NSObject {
         let requestID = UUID().uuidString
         content.userInfo = [Self.highSoonCurrentRequestKey: requestID]
         content.body = Self.highSoonNotificationBody(prediction, usesMgDl: defaults.bloodGlucoseUnitIsMgDl,
-            isFollowUp: isFollowUp && defaults.string(forKey: Self.highSoonPendingRequestKey) == nil)
+            isFollowUp: isFollowUp && defaults.string(forKey: Self.highSoonPendingRequestKey) == nil,
+            hasOpenWalk: walkStatus())
         content.categoryIdentifier = HighSoonAdvisoryPolicy.categoryIdentifier
         HighSoonAdvisorySound.apply(to: content, defaults: defaults)
         let request = UNNotificationRequest(identifier: HighSoonAdvisoryPolicy.notificationIdentifier,
@@ -1056,6 +1064,39 @@ public class AlertManager: NSObject {
         return returnValue
     }
     
+    @MainActor private var snoozeAllExpiry: Timer?
+
+    /// Also restore this one-shot check on launch. A suspended process can run
+    /// it only when iOS wakes it. Re-read the current pause before rearming.
+    @MainActor func refreshSnoozeAllDeadline() {
+        snoozeAllExpiry?.invalidate()
+        snoozeAllExpiry = nil
+        guard let until = UserDefaults.standard.snoozeAllAlertsUntilDate else { return }
+        guard until > Date() else {
+            endSnoozeAll()
+            return
+        }
+        readingNotifications.clear([AlertKind.missedreading.notificationIdentifier()])
+        let resume: @MainActor @Sendable () -> Void = { [weak self] in self?.refreshSnoozeAllDeadline() }
+        let timer = Timer(fire: until, interval: 0, repeats: false) { _ in
+            MainActor.assumeIsolated { resume() }
+        }
+        snoozeAllExpiry = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// During an outage there may be no new reading to rebuild the loss warning
+    /// when the user ends a global pause. Preserve any individual snooze.
+    @MainActor func endSnoozeAll() {
+        snoozeAllExpiry?.invalidate()
+        snoozeAllExpiry = nil
+        let defaults = UserDefaults.standard
+        let hadPause = defaults.snoozeAllAlertsUntilDate != nil
+        defaults.snoozeAllAlertsFromDate = nil
+        defaults.snoozeAllAlertsUntilDate = nil
+        if hadPause { rescheduleMissedReadingAlert() }
+    }
+
     /// to unSnooze an already snoozed alert
     @MainActor public func unSnooze(alertKind: AlertKind, includingSelectiveSilence: Bool = false) {
         // unsnooze
@@ -1310,8 +1351,9 @@ public class AlertManager: NSObject {
             conditionIsSuppressedBySnooze = true
         }
 
-        // get the applicable current and next alertType from core data
-        let (currentAlertEntry, nextAlertEntry) = alertEntriesAccessor.getCurrentAndNextAlertEntry(forAlertKind: alertKind, forWhen: Date(), alertTypesAccessor: alertTypesAccessor)
+        // Resolve the schedule and its deadline from the same clock reading.
+        let scheduleDate = readingNotifications.scheduleDate()
+        let (currentAlertEntry, nextAlertEntry) = alertEntriesAccessor.getCurrentAndNextAlertEntry(forAlertKind: alertKind, forWhen: scheduleDate, alertTypesAccessor: alertTypesAccessor)
         
         // first we'll check if the user has intentionally disabled the alert kind. If so, then just return without doing any more
         if currentAlertEntry.isDisabled {
@@ -1320,7 +1362,7 @@ public class AlertManager: NSObject {
         }
         
         // check if alert is required
-        let (alertNeeded, alertBody, alertTitle, delayInSeconds) = alertKind.alertNeeded(currentAlertEntry: currentAlertEntry, nextAlertEntry: nextAlertEntry, lastBgReading: lastBgReading, lastButOneBgReading, lastCalibration: lastCalibration, transmitterBatteryInfo: transmitterBatteryInfo, deviceStatus: deviceStatus)
+        let (alertNeeded, alertBody, alertTitle, delayInSeconds) = alertKind.alertNeeded(currentAlertEntry: currentAlertEntry, nextAlertEntry: nextAlertEntry, lastBgReading: lastBgReading, lastButOneBgReading, lastCalibration: lastCalibration, transmitterBatteryInfo: transmitterBatteryInfo, deviceStatus: deviceStatus, scheduleDate: scheduleDate)
 
         // Suppression is separate from user snooze state and happens before sound,
         // notification scheduling, automatic repeat suppression or vibration.
@@ -1368,10 +1410,9 @@ public class AlertManager: NSObject {
         var delayInSecondsToUse = delayInSeconds ?? 0
         
         if alertKind == .missedreading {
-            let now = Date()
-            let until = getSnoozeParameters(alertKind: .missedreading).activeSnoozeUntil(at: now)
+            let until = getSnoozeParameters(alertKind: .missedreading).activeSnoozeUntil(at: scheduleDate)
             // Never round down a pause. Even an overdue alert needs a valid repeating trigger.
-            let remaining = until.map { Int(ceil($0.timeIntervalSince(now))) } ?? 0
+            let remaining = until.map { Int(ceil($0.timeIntervalSince(scheduleDate))) } ?? 0
             delayInSecondsToUse = max(60, delayInSecondsToUse, remaining)
         }
 
@@ -1382,25 +1423,14 @@ public class AlertManager: NSObject {
             // the applicable alertentry
             var applicableAlertType = currentAlertEntry.alertType
             
-            // if delayInSecondsToUse > 0, then possibly we need to use another alertType
-            if alertKind == .missedreading, snoozeValue.isSnoozed, nextAlertEntry != nil {
-                // A long pause can span multiple schedules or cross midnight.
-                let fireDate = Date().addingTimeInterval(TimeInterval(delayInSecondsToUse))
+            // The profile starting exactly at the deadline owns the sound and actions.
+            // Recheck after snooze as well, even across midnight or several profiles.
+            if alertKind == .missedreading, nextAlertEntry != nil {
+                let fireDate = scheduleDate.addingTimeInterval(TimeInterval(delayInSecondsToUse))
                 let (entry, _) = alertEntriesAccessor.getCurrentAndNextAlertEntry(
                     forAlertKind: .missedreading, forWhen: fireDate, alertTypesAccessor: alertTypesAccessor)
                 guard !entry.isDisabled, entry.alertType.enabled else { return false }
                 applicableAlertType = entry.alertType
-            } else if delayInSecondsToUse > 0, let nextAlertEntry = nextAlertEntry {
-                // if start of nextAlertEntry < start of currentAlertEntry, then ad 24 hours, because it means the nextAlertEntry is actually the one of the day after
-                var nextAlertEntryStartValueToUse = nextAlertEntry.start
-                if nextAlertEntry.start < currentAlertEntry.start {
-                    nextAlertEntryStartValueToUse += nextAlertEntryStartValueToUse + 24 * 60
-                }
-
-                // check if current time + delayInSeconds falls within timezone of nextAlertEntry
-                if Date().minutesSinceMidNightLocalTime() + delayInSecondsToUse / 60 > nextAlertEntryStartValueToUse {
-                    applicableAlertType = nextAlertEntry.alertType
-                }
             }
 
             if (alertKind == .missedreading || applicableAlertType.enabled) && Self.watchOwnsAlarm(alertKind) { return false }

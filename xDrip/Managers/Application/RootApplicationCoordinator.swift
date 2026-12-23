@@ -153,9 +153,11 @@ struct InitialCalibrationRequestGate {
         let kind: AlertKind
         let deliveredAt: Date
         let receivedAt: Date
-        var completions: [() -> Void]
     }
     private var pendingHighSnoozes: [PendingHighSnooze] = []
+    // Only hold iOS completions during the initial open. A retry may require
+    // the user to unlock the phone, long after the notification deadline.
+    private var startupSnoozeCompletions: [() -> Void]? = []
     
     /// LoopManager instance
     private var loopManager: LoopManager?
@@ -317,6 +319,33 @@ struct InitialCalibrationRequestGate {
     /// Publishes the services needed by the native SwiftUI tabs after startup completes.
     private weak var rootTabStateModel: RootTabStateModel?
 
+    /// One store open at a time, even if unlock and foreground arrive together.
+    /// Remember a wake-up during an in-flight open only until that attempt finishes.
+    struct StoreStartup {
+        private var opening = false
+        private var retryRequested = false
+        private var ready = false
+
+        mutating func begin() -> Bool {
+            guard !ready else { return false }
+            guard !opening else {
+                retryRequested = true
+                return false
+            }
+            opening = true
+            return true
+        }
+
+        mutating func finish(succeeded: Bool) -> Bool {
+            guard opening else { return false }
+            opening = false
+            ready = succeeded
+            defer { retryRequested = false }
+            return !succeeded && retryRequested
+        }
+    }
+
+    private var storeStartup = StoreStartup()
     private var hasStarted = false
 
     override init() {
@@ -399,7 +428,47 @@ struct InitialCalibrationRequestGate {
 
         hasStarted = true
         self.rootTabStateModel = rootTabStateModel
-        startServices()
+        // Cold-start notification actions can arrive before the first unlock.
+        UNUserNotificationCenter.current().delegate = self
+        for event in storeRetryEvents {
+            NotificationCenter.default.addObserver(self, selector: #selector(retryStoreOpen), name: event, object: nil)
+        }
+        retryStoreOpen()
+    }
+
+    private var storeRetryEvents: [Notification.Name] {
+        [UIApplication.protectedDataDidBecomeAvailableNotification, UIApplication.didBecomeActiveNotification]
+    }
+
+    /// A Bluetooth wake can arrive before first unlock. Still attempt to open a
+    /// readable store on an ordinary locked phone, without waiting for foreground.
+    @objc func retryStoreOpen() {
+        guard storeStartup.begin() else { return }
+        rootTabStateModel?.storeUnavailable = false
+        CoreDataManager.open(modelName: ConstantsCoreData.modelName) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let manager):
+                _ = self.storeStartup.finish(succeeded: true)
+                for event in self.storeRetryEvents {
+                    NotificationCenter.default.removeObserver(self, name: event, object: nil)
+                }
+                self.coreDataManager = manager
+                manager.installLifecycleSaves()
+                self.startServices()
+                self.finishStartup()
+            case .failure(let error):
+                let failure = error as NSError
+                trace("Store unavailable domain=%{public}@ code=%{public}d", log: self.log,
+                      category: ConstantsLog.categoryRootView, type: .error, failure.domain, failure.code)
+                if self.storeStartup.finish(succeeded: false) {
+                    self.retryStoreOpen()
+                } else {
+                    self.finishStartupSnoozeResponses()
+                    self.rootTabStateModel?.storeUnavailable = true
+                }
+            }
+        }
     }
 
     /// Recreates the established application manager graph after Core Data is ready, then publishes
@@ -438,121 +507,6 @@ struct InitialCalibrationRequestGate {
         
         // nillify the active sensor start date on start-up
         UserDefaults.standard.activeSensorStartDate = nil
-        
-        // Setup Core Data Manager - setting up coreDataManager happens asynchronously
-        // completion handler is called when finished. This gives the app time to already continue setup which is independent of coredata, like initializing the views
-        coreDataManager = CoreDataManager(modelName: ConstantsCoreData.modelName, completion: { _ in
-            
-            self.setupApplicationData()
-
-            if let coreDataManager = self.coreDataManager {
-                BasalReminderScheduler.shared.configure(coreDataManager: coreDataManager)
-                PenCartridgeMonitor.shared.configure(coreDataManager: coreDataManager)
-            }
-
-            if let coreDataManager = self.coreDataManager,
-               let statisticsManager = self.statisticsManager,
-               let bgReadingsAccessor = self.bgReadingsAccessor,
-               let calibrationsAccessor = self.calibrationsAccessor,
-               let treatmentEntryAccessor = self.treatmentEntryAccessor,
-               let alertManager = self.alertManager,
-               let bgPostProcessingManager = self.bgPostProcessingManager,
-               let sensorNoiseManager = self.sensorNoiseManager,
-               let bluetoothPeripheralManager = self.bluetoothPeripheralManager,
-               let soundPlayer = self.soundPlayer,
-               let nightscoutSyncManager = self.nightscoutSyncManager {
-                self.rootHomeStateModel.configure(
-                    bgReadingsAccessor: bgReadingsAccessor,
-                    treatmentEntryAccessor: treatmentEntryAccessor,
-                    nightscoutSyncManager: nightscoutSyncManager,
-                    bluetoothPeripheralManager: bluetoothPeripheralManager,
-                    alertManager: alertManager,
-                    bgPostProcessingManager: bgPostProcessingManager
-                )
-
-                // Populate the Home layout before publishing its dependencies. Otherwise the
-                // first frame uses placeholder rows and the chart changes size on first refresh.
-                self.rootHomeStateModel.refresh(
-                    activeSensor: self.activeSensor,
-                    isScreenLocked: self.screenIsLocked,
-                    usesScreenLockNightLayout: self.screenLockUsesNightLayout
-                )
-
-                self.rootTabStateModel?.configure(
-                    coreDataManager: coreDataManager,
-                    statisticsManager: statisticsManager,
-                    bgReadingsAccessor: bgReadingsAccessor,
-                    calibrationsAccessor: calibrationsAccessor,
-                    treatmentEntryAccessor: treatmentEntryAccessor,
-                    alertManager: alertManager,
-                    bgPostProcessingManager: bgPostProcessingManager,
-                    sensorNoiseManager: sensorNoiseManager,
-                    sensorHealthIssueManager: self.sensorHealthIssueManager,
-                    bluetoothPeripheralManager: bluetoothPeripheralManager,
-                    soundPlayer: soundPlayer,
-                    nightscoutSyncManager: nightscoutSyncManager,
-                    rootHomeStateModel: self.rootHomeStateModel,
-                    rootHomeActions: self.makeRootHomeActions(),
-                    activeSensorProvider: { [weak coordinator = self] in coordinator?.activeSensor },
-                    transmitterProvider: { [weak coordinator = self] in coordinator?.bluetoothPeripheralManager?.getCGMTransmitter() },
-                    startSensor: { [weak coordinator = self] request in
-                        coordinator?.startSensorFromManagementView(request: request)
-                    },
-                    stopSensor: { [weak coordinator = self] in
-                        coordinator?.stopSensorFromManagementView()
-                    },
-                    submitCalibration: { [weak coordinator = self] submission in
-                        coordinator?.submitCalibrationFromManagementView(submission)
-                    },
-                    updateScreenLock: { [weak coordinator = self] overrideCurrentState, nightMode in
-                        coordinator?.updateScreenLock(overrideCurrentState: overrideCurrentState, nightMode: nightMode) ?? false
-                    },
-                    selectedFollowerActions: SelectedFollowerActions(
-                        refresh: { [weak coordinator = self] in coordinator?.refreshSelectedFollower() },
-                        logIn: { [weak coordinator = self] in coordinator?.logInSelectedFollower() },
-                        logOut: { [weak coordinator = self] in coordinator?.logOutSelectedFollower() }
-                    ),
-                    sensorProvider: self
-                )
-            }
-
-            // housekeeper should be non nil here, kall housekeeper
-            self.houseKeeper?.doAppStartUpHouseKeeping()
-            
-            // update label texts, minutes ago, diff and value
-            self.updateLabelsAndChart(overrideApplicationState: true)
-            
-            // update the mini-chart
-            self.updateMiniChart()
-            
-            // update data source info
-            self.updateDataSourceInfo()
-            
-            // update statistics related outlets
-            self.updateStatistics(animate: true, overrideApplicationState: true)
-            
-            // create badge counter
-            self.createBgReadingNotificationAndSetAppBadge(overrideShowReadingInNotification: true)
-            
-            // if licenseinfo not yet accepted, show license info with only ok button
-            if !UserDefaults.standard.licenseInfoAccepted {
-                
-                self.presentAlert(title: ConstantsHomeView.applicationName, message: Texts_HomeView.licenseInfo + ConstantsHomeView.infoEmailAddress) {
-                    // set licenseInfoAccepted to true
-                    UserDefaults.standard.licenseInfoAccepted = true
-
-                    // create info screen about transmitters
-                    self.presentAlert(title: Texts_HomeView.info, message: Texts_HomeView.transmitterInfo)
-                }
-                
-            }
-            
-            // launch Nightscout sync
-            self.setNightscoutSyncRequiredToTrue(forceNow: true)
-            
-            self.updateLiveActivityAndWidgets(forceRestart: false)
-            
-        })
         
         // observe setting changes
         // changing from follower to master or vice versa
@@ -653,14 +607,8 @@ struct InitialCalibrationRequestGate {
         UserDefaults.standard.addObserver(self, forKeyPath: UserDefaults.Key.allowStandByHighContrast.rawValue, options: .new, context: nil)
         UserDefaults.standard.addObserver(self, forKeyPath: UserDefaults.Key.forceStandByBigNumbers.rawValue, options: .new, context: nil)
         
-        // if the snooze all until data changes, update the UI
-        UserDefaults.standard.addObserver(self, forKeyPath: UserDefaults.Key.snoozeAllAlertsUntilDate.rawValue, options: .new, context: nil)
-        
         // if bg post processing changes, update the chart
         NotificationCenter.default.addObserver(self, selector: #selector(handleBgPostProcessingDidUpdate), name: Notification.Name(ConstantsNotifications.NotificationIdentifierForBgPostProcessing.bgPostProcessingDidUpdate), object: nil)
-        
-        // setup delegate for UNUserNotificationCenter
-        UNUserNotificationCenter.current().delegate = self
         
         // check if app is allowed to send local notification and if not ask it
         UNUserNotificationCenter.current().getNotificationSettings { (notificationSettings) in
@@ -760,6 +708,117 @@ struct InitialCalibrationRequestGate {
             self.publishTherapyMetricsIfNeeded()
         })
         
+    }
+
+    private func finishStartup() {
+        self.setupApplicationData()
+
+        if let coreDataManager = self.coreDataManager {
+            BasalReminderScheduler.shared.configure(coreDataManager: coreDataManager)
+            PenCartridgeMonitor.shared.configure(coreDataManager: coreDataManager)
+        }
+
+        if let coreDataManager = self.coreDataManager,
+           let statisticsManager = self.statisticsManager,
+           let bgReadingsAccessor = self.bgReadingsAccessor,
+           let calibrationsAccessor = self.calibrationsAccessor,
+           let treatmentEntryAccessor = self.treatmentEntryAccessor,
+           let alertManager = self.alertManager,
+           let bgPostProcessingManager = self.bgPostProcessingManager,
+           let sensorNoiseManager = self.sensorNoiseManager,
+           let bluetoothPeripheralManager = self.bluetoothPeripheralManager,
+           let soundPlayer = self.soundPlayer,
+           let nightscoutSyncManager = self.nightscoutSyncManager {
+            self.rootHomeStateModel.configure(
+                bgReadingsAccessor: bgReadingsAccessor,
+                treatmentEntryAccessor: treatmentEntryAccessor,
+                nightscoutSyncManager: nightscoutSyncManager,
+                bluetoothPeripheralManager: bluetoothPeripheralManager,
+                alertManager: alertManager,
+                bgPostProcessingManager: bgPostProcessingManager
+            )
+
+            // Populate the Home layout before publishing its dependencies. Otherwise the
+            // first frame uses placeholder rows and the chart changes size on first refresh.
+            self.rootHomeStateModel.refresh(
+                activeSensor: self.activeSensor,
+                isScreenLocked: self.screenIsLocked,
+                usesScreenLockNightLayout: self.screenLockUsesNightLayout
+            )
+
+            self.rootTabStateModel?.configure(
+                coreDataManager: coreDataManager,
+                statisticsManager: statisticsManager,
+                bgReadingsAccessor: bgReadingsAccessor,
+                calibrationsAccessor: calibrationsAccessor,
+                treatmentEntryAccessor: treatmentEntryAccessor,
+                alertManager: alertManager,
+                bgPostProcessingManager: bgPostProcessingManager,
+                sensorNoiseManager: sensorNoiseManager,
+                sensorHealthIssueManager: self.sensorHealthIssueManager,
+                bluetoothPeripheralManager: bluetoothPeripheralManager,
+                soundPlayer: soundPlayer,
+                nightscoutSyncManager: nightscoutSyncManager,
+                rootHomeStateModel: self.rootHomeStateModel,
+                rootHomeActions: self.makeRootHomeActions(),
+                activeSensorProvider: { [weak coordinator = self] in coordinator?.activeSensor },
+                transmitterProvider: { [weak coordinator = self] in coordinator?.bluetoothPeripheralManager?.getCGMTransmitter() },
+                startSensor: { [weak coordinator = self] request in
+                    coordinator?.startSensorFromManagementView(request: request)
+                },
+                stopSensor: { [weak coordinator = self] in
+                    coordinator?.stopSensorFromManagementView()
+                },
+                submitCalibration: { [weak coordinator = self] submission in
+                    coordinator?.submitCalibrationFromManagementView(submission)
+                },
+                updateScreenLock: { [weak coordinator = self] overrideCurrentState, nightMode in
+                    coordinator?.updateScreenLock(overrideCurrentState: overrideCurrentState, nightMode: nightMode) ?? false
+                },
+                selectedFollowerActions: SelectedFollowerActions(
+                    refresh: { [weak coordinator = self] in coordinator?.refreshSelectedFollower() },
+                    logIn: { [weak coordinator = self] in coordinator?.logInSelectedFollower() },
+                    logOut: { [weak coordinator = self] in coordinator?.logOutSelectedFollower() }
+                ),
+                sensorProvider: self
+            )
+        }
+
+        // housekeeper should be non nil here, kall housekeeper
+        self.houseKeeper?.doAppStartUpHouseKeeping()
+
+        // update label texts, minutes ago, diff and value
+        self.updateLabelsAndChart(overrideApplicationState: true)
+
+        // update the mini-chart
+        self.updateMiniChart()
+
+        // update data source info
+        self.updateDataSourceInfo()
+
+        // update statistics related outlets
+        self.updateStatistics(animate: true, overrideApplicationState: true)
+
+        // create badge counter
+        self.createBgReadingNotificationAndSetAppBadge(overrideShowReadingInNotification: true)
+
+        // if licenseinfo not yet accepted, show license info with only ok button
+        if !UserDefaults.standard.licenseInfoAccepted {
+
+            self.presentAlert(title: ConstantsHomeView.applicationName, message: Texts_HomeView.licenseInfo + ConstantsHomeView.infoEmailAddress) {
+                // set licenseInfoAccepted to true
+                UserDefaults.standard.licenseInfoAccepted = true
+
+                // create info screen about transmitters
+                self.presentAlert(title: Texts_HomeView.info, message: Texts_HomeView.transmitterInfo)
+            }
+
+        }
+
+        // launch Nightscout sync
+        self.setNightscoutSyncRequiredToTrue(forceNow: true)
+
+        self.updateLiveActivityAndWidgets(forceRestart: false)
     }
 
     /// Requests one immediate update from the selected follower whenever the app returns.
@@ -1142,6 +1201,7 @@ struct InitialCalibrationRequestGate {
         
         // setup alertmanager
         installAlertManager(AlertManager(coreDataManager: coreDataManager, soundPlayer: soundPlayer))
+        alertManager?.refreshSnoozeAllDeadline()
         refreshExpiryReminder()
         if let alertManager {
             sensorHealthIssueManager.configure(oneOffAlarmRaiser: alertManager)
@@ -1785,7 +1845,7 @@ struct InitialCalibrationRequestGate {
                 updateLiveActivityAndWidgets(forceRestart: false)
             }
             
-        case UserDefaults.Key.updateSnoozeStatus:
+        case UserDefaults.Key.updateSnoozeStatus, UserDefaults.Key.snoozeAllAlertsUntilDate:
             updateSnoozeStatus()
             
         case UserDefaults.Key.enableAdjustment, UserDefaults.Key.enableSmoothing:
@@ -1978,11 +2038,13 @@ struct InitialCalibrationRequestGate {
             // check if timer already exists, if so invalidate it
             invalidateUpdateLabelsAndChartTimer()
             // now recreate, schedule and return
-            return Timer.scheduledTimer(timeInterval: ConstantsHomeView.updateHomeViewIntervalInSeconds, target: self, selector: #selector(self.updateLabelsAndChart), userInfo: nil, repeats: true)
+            return Timer.scheduledTimer(timeInterval: ConstantsHomeView.updateHomeViewIntervalInSeconds, target: self, selector: #selector(self.homeRefreshTick(_:)), userInfo: nil, repeats: true)
         }
         
-        // call scheduleUpdateLabelsAndChartTimer function now so that it starts immediately after app launch
-        updateLabelsAndChartTimer = createAndScheduleUpdateLabelsAndChartTimer()
+        // A background Bluetooth wake does not need a repeating UI refresh.
+        if UIApplication.shared.applicationState != .background {
+            updateLabelsAndChartTimer = createAndScheduleUpdateLabelsAndChartTimer()
+        }
         
         // updateLabelsAndChartTimer needs to be created when app comes back from background to foreground
         ApplicationManager.shared.addClosureToRunWhenAppWillEnterForeground(key: applicationManagerKeyCreateupdateLabelsAndChartTimer, closure: {
@@ -2467,7 +2529,12 @@ struct InitialCalibrationRequestGate {
         }
     }
 
-    @objc private func updateLabelsAndChart(overrideApplicationState: Bool = false, forceReset: Bool = false) {
+    @objc private func homeRefreshTick(_ timer: Timer) {
+        guard UIApplication.shared.applicationState == .active else { return }
+        updateLabelsAndChart()
+    }
+
+    private func updateLabelsAndChart(overrideApplicationState: Bool = false, forceReset: Bool = false) {
         refreshLabelsAndChart(overrideApplicationState: overrideApplicationState, forceReset: forceReset)
     }
 
@@ -3852,8 +3919,8 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
         return true
     }
 
-    /// Keep the system completion until Core Data is ready. A repeated callback for the
-    /// same delivered alert shares the first tap's time and completes after the same snooze.
+    /// Retain the first tap's time for each alert, independently of the shorter
+    /// lifetime of the iOS response callbacks.
     func handleHighNotificationSnooze(notificationIdentifier: String, actionIdentifier: String,
                                       deliveredAt: Date, receivedAt: Date = Date(),
                                       completion: @escaping () -> Void) -> Bool {
@@ -3863,13 +3930,23 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
         if let alertManager {
             alertManager.applyHighNotificationSnooze(kind, receivedAt: receivedAt, now: receivedAt)
             completion()
-        } else if let index = pendingHighSnoozes.firstIndex(where: { $0.kind == kind && $0.deliveredAt == deliveredAt }) {
-            pendingHighSnoozes[index].completions.append(completion)
         } else {
-            pendingHighSnoozes.append(PendingHighSnooze(kind: kind, deliveredAt: deliveredAt,
-                receivedAt: receivedAt, completions: [completion]))
+            if !pendingHighSnoozes.contains(where: { $0.kind == kind && $0.deliveredAt == deliveredAt }) {
+                pendingHighSnoozes.append(PendingHighSnooze(kind: kind, deliveredAt: deliveredAt, receivedAt: receivedAt))
+            }
+            if startupSnoozeCompletions == nil {
+                completion()
+            } else {
+                startupSnoozeCompletions?.append(completion)
+            }
         }
         return true
+    }
+
+    func finishStartupSnoozeResponses() {
+        let responses = startupSnoozeCompletions
+        startupSnoozeCompletions = nil
+        responses?.forEach { $0() }
     }
 
     func installAlertManager(_ manager: AlertManager, at now: Date = Date()) {
@@ -3878,8 +3955,8 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
         pendingHighSnoozes.removeAll()
         for action in pending {
             manager.applyHighNotificationSnooze(action.kind, receivedAt: action.receivedAt, now: now)
-            action.completions.forEach { $0() }
         }
+        finishStartupSnoozeResponses()
     }
 
     // called when user clicks a notification

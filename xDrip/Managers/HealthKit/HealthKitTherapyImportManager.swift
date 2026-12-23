@@ -783,6 +783,24 @@ final class HealthKitTherapyImportManager {
         callbacks.forEach { $0() }
     }
 
+    /// The sample ledger has a uniqueness constraint, but TreatmentEntry does not.
+    /// A duplicate makes replay and deletion ambiguous. Stop before changing any
+    /// rows so the existing failure path keeps the checkpoint and flags the input.
+    private static func indexedTreatments(for ids: [String], in context: NSManagedObjectContext)
+        throws -> [String: TreatmentEntry] {
+        guard !ids.isEmpty else { return [:] }
+        let request: NSFetchRequest<TreatmentEntry> = TreatmentEntry.fetchRequest()
+        request.predicate = NSPredicate(format: "healthKitSampleUUID IN %@", ids)
+        var result: [String: TreatmentEntry] = [:]
+        for entry in try context.fetch(request) {
+            guard let id = entry.healthKitSampleUUID, result[id] == nil else {
+                throw HealthTherapyImportError.storeFailure
+            }
+            result[id] = entry
+        }
+        return result
+    }
+
     private func persist(_ page: HealthTherapyImportPage, kind: HealthTherapyImportKind,
                          completion: @escaping (Bool) -> Void) {
         guard let coreDataManager else { completion(false); return }
@@ -795,10 +813,7 @@ final class HealthKitTherapyImportManager {
                 let ledgerRequest: NSFetchRequest<HealthKitTherapySample> = HealthKitTherapySample.fetchRequest()
                 ledgerRequest.predicate = NSPredicate(format: "uuid IN %@", Array(pageIDs))
                 var ledger = Dictionary(uniqueKeysWithValues: try context.fetch(ledgerRequest).map { ($0.uuid, $0) })
-                let treatmentRequest: NSFetchRequest<TreatmentEntry> = TreatmentEntry.fetchRequest()
-                treatmentRequest.predicate = NSPredicate(format: "healthKitSampleUUID IN %@", Array(pageIDs))
-                var treatments = Dictionary(uniqueKeysWithValues: try context.fetch(treatmentRequest)
-                    .compactMap { entry in entry.healthKitSampleUUID.map { ($0, entry) } })
+                var treatments = try Self.indexedTreatments(for: Array(pageIDs), in: context)
 
                 // A deletion contains only its UUID. Never infer deletion from an empty page and
                 // never touch a manual/Nightscout/CareLink row without matching HK provenance.
@@ -892,10 +907,8 @@ final class HealthKitTherapyImportManager {
                     kind.rawValue, selected, Date().addingTimeInterval(-TherapyModelSettings.visibilityInterval) as NSDate)
                 let records = try context.fetch(request)
                 let ids = records.map(\.uuid)
-                let existingRequest: NSFetchRequest<TreatmentEntry> = TreatmentEntry.fetchRequest()
-                existingRequest.predicate = NSPredicate(format: "healthKitSampleUUID IN %@", ids)
-                let existingIDs = Set(try context.fetch(existingRequest).compactMap(\.healthKitSampleUUID))
-                for record in records where !existingIDs.contains(record.uuid) {
+                let existing = try Self.indexedTreatments(for: ids, in: context)
+                for record in records where existing[record.uuid] == nil {
                     guard !HealthLocalTherapyIdentity.isOwn(
                         sourceBundleID: record.sourceBundleIdentifier,
                         syncIdentifier: record.syncIdentifier) else { continue }

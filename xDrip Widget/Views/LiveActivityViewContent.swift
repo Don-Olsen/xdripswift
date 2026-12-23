@@ -27,7 +27,7 @@ struct LiveActivityViewContent: View {
             LiveActivityPenView(state: state, action: action)
                 .id(action.token)
         } else {
-            LiveActivityViewContentState(state: state, shortcut: isFullscreen ? .hidden : .link)
+            LiveActivityViewContentState(state: state, shortcut: isFullscreen ? .hidden : .link, isStale: context.isStale)
         }
     }
 }
@@ -179,6 +179,7 @@ struct LiveActivityViewContentState: View {
     let state: XDripWidgetAttributes.ContentState
     enum Shortcut { case hidden, preview, link }
     var shortcut: Shortcut = .hidden
+    var isStale = false
 
     func showsCalculator(at now: Date) -> Bool {
         shortcut != .hidden && state.showPenCalculator == true && state.liveActivityType != .disabled
@@ -227,7 +228,7 @@ struct LiveActivityViewContentState: View {
                 HStack(alignment: .center) {
                     Text("\(state.bgValueStringInUserChosenUnit()) \(state.trendArrow())")
                         .font(.largeTitle).bold()
-                        .foregroundStyle(state.bgTextColor())
+                        .foregroundStyle(state.bgTextColor(isStale: isStale))
                         .lineLimit(1)
                         .minimumScaleFactor(0.2)
 
@@ -260,7 +261,7 @@ struct LiveActivityViewContentState: View {
                 VStack(spacing: 0) {
                     Text("\(state.bgValueStringInUserChosenUnit())\(state.trendArrow())")
                         .font(.largeTitle).bold()
-                        .foregroundStyle(state.bgTextColor())
+                        .foregroundStyle(state.bgTextColor(isStale: isStale))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
 
@@ -312,7 +313,7 @@ struct LiveActivityViewContentState: View {
                     HStack(alignment: .center, spacing: 10) {
                         Text("\(state.bgValueStringInUserChosenUnit()) \(state.trendArrow())")
                             .font(.largeTitle).fontWeight(.bold)
-                            .foregroundStyle(state.bgTextColor())
+                            .foregroundStyle(state.bgTextColor(isStale: isStale))
                             .lineLimit(1)
                             .minimumScaleFactor(0.5)
 
@@ -405,7 +406,7 @@ struct LiveActivityViewContentState: View {
     private func deltaText(font: Font) -> Text {
         Text(state.deltaChangeStringInUserChosenUnit())
             .font(font).fontWeight(.semibold)
-            .foregroundColor(state.deltaChangeTextColor())
+            .foregroundColor(state.deltaChangeTextColor(isStale: isStale))
     }
 
     private func deltaAndUnitText(font: Font) -> Text {

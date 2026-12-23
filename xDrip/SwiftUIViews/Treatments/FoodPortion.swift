@@ -167,6 +167,7 @@ struct FoodLine: Identifiable, Hashable {
     private(set) var scaleGrams: Int?
     private(set) var visibleCount: Int?
     private(set) var weightConflict = false
+    private(set) var possibleExtra = false
     private(set) var history: FoodWeighing.Summary?
     private var measuredReferenceID: Int?
     private var initialEstimate: Double?
@@ -213,7 +214,7 @@ struct FoodLine: Identifiable, Hashable {
         if let vision = item.imagePortion {
             let weight = vision.grams.flatMap { (1...1000).contains($0) ? Double($0) : nil }
             weightConflict = item.portionDisagreement
-            if let weight, let local, abs(weight - local) > max(5, min(weight, local) * 0.6) {
+            if vision.disagrees(with: local) {
                 weightConflict = true
             }
             if let weight, source != .depth {
@@ -231,9 +232,26 @@ struct FoodLine: Identifiable, Hashable {
                 } else {
                     chooseFraction(1)
                 }
-            } else if weightConflict || visibleCount.map({ $0 > 1 }) == true {
-                quantity = ""
             }
+        }
+        // Citrus shortcuts are for peeled fruit. A single fruit must not
+        // stand in for several. Keep the existing whole-serving defaults
+        // for other local-only rows, e.g. a portion of sliced vegetables.
+        possibleExtra = item.possibleExtra
+        if possibleExtra { quantity = "" }
+        let needsTotal = (visibleCount ?? 0) > 1 && (item.imagePortion != nil || ref.usesPeeledCitrusWeight)
+        if source != .vision, source != .depth, source != .photo,
+           possibleExtra || weightConflict || needsTotal {
+            quantity = ""
+            source = nil
+            fullGrams = nil
+        }
+        // For one identified intact fruit, replace the generic starter only.
+        // Never scale a photo estimate by count or label a standard as measured.
+        if source == .standard, !isPartialFruit, !weightConflict, visibleCount == 1,
+           let edible = Self.mediumCitrusGrams(ref.foodID) {
+            fullGrams = edible
+            chooseFraction(1)
         }
         if source == .vision || source == .photo || source == .depth { initialEstimate = fullGrams }
         if let scale, (1...1000).contains(scale), declaration.grams(for: Double(scale)) != nil {
@@ -413,13 +431,13 @@ struct FoodLine: Identifiable, Hashable {
 
     // An estimated amount belongs to its identified food, including a more
     // specific preparation offered for the same label (e.g. citrus → mandarin).
-    private func acceptsPhotoWeight(for reference: FoodReference) -> Bool {
+    func acceptsPhotoWeight(for reference: FoodReference) -> Bool {
         if let original = FoodReference.lookup(name) {
             return original.foodID == reference.foodID ||
                 (original.usesPeeledCitrusWeight && reference.usesPeeledCitrusWeight) ||
                 (original.breadComparison(1) != nil && reference.breadComparison(1) != nil)
         }
-        return FoodReference.ingredientChoices(name).contains(reference)
+        return FoodReference.ingredientChoices(name).contains { $0.foodID == reference.foodID }
     }
 
     /// Only replace the selected ingredient. Keep any portion the user edited.
@@ -455,6 +473,7 @@ struct FoodLine: Identifiable, Hashable {
         let previousSource = source
         let priorVision = source == .vision ? fullGrams : nil
         let priorConflict = weightConflict
+        let priorCount = visibleCount
         let current = unit == .g && !quantity.isEmpty && (portionSource == nil || keptPhotoEstimate)
             ? quantity : nil
         let estimate = proposal?.source == .photo ? proposal?.fullGrams : nil
@@ -464,6 +483,7 @@ struct FoodLine: Identifiable, Hashable {
             source = .vision
             fullGrams = priorVision
             weightConflict = priorConflict
+            visibleCount = priorCount
             quantity = ""
         }
         if pieces { reviewFruitPieces() }
@@ -548,8 +568,34 @@ struct FoodLine: Identifiable, Hashable {
                 (single.label, single.grams), (pair.label, pair.grams)]
     }
 
+    // Edible weights for a medium fruit from DTU, Mål, vægt og
+    // portionsstørrelser, pp. 35–37.
+    private static func mediumCitrusGrams(_ id: Int) -> Double? {
+        switch id {
+        case 560: return 50
+        case 70: return 160
+        case 1856: return 140
+        default: return nil
+        }
+    }
+
+    // A cut fruit is never assigned a whole-fruit weight without a user choice.
+    var citrusChoices: [(String, Double)] {
+        guard quantity.isEmpty, scaleGrams == nil, !weightConflict, proposal == nil,
+              usesReference, unit == .g, let ref = FoodReference.lookup(name),
+              declaration == FoodBasis(carbs: ref.carbsPer100g, amount: 100, unit: .g),
+              let whole = Self.mediumCitrusGrams(ref.foodID) else { return [] }
+        return [("½ frugt", whole / 2), ("1 frugt", whole), ("2 frugter", whole * 2)]
+    }
+
+    var photoSearchTerm: String {
+        guard needsFoodChoice, let label = photoLabel, label != "Vælg madvare",
+              name == label else { return "" }
+        return label.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     mutating func chooseServing(_ amount: Double) {
-        guard servingChoices.contains(where: { $0.1 == amount }) else { return }
+        guard (servingChoices + citrusChoices).contains(where: { $0.1 == amount }) else { return }
         quantity = PenDoseDisplayFormatter.profileInput(amount)
         if unit == .g { portionSource = .standard }
     }
@@ -970,19 +1016,84 @@ struct FoodReview {
     private var singlePhotoItem: FoodPlateItem?
     private var singleVolumeML: Double?
 
+    var untouchedPhoto: Bool {
+        fromPhoto && !isPackage && useCorrection == nil && originalPhotoLines == lines &&
+            title == (original?.name ?? "")
+    }
+
+    /// Ephemeral undo for a deliberate switch to a saved serving. Never undo
+    /// over a later edit or carry a suggestion into an unrelated draft.
+    final class PhotoSwap {
+        private let photo: FoodReview
+        let saved: FoodReview
+
+        init?(photo: FoodReview, dish: PenFavoriteMeal) {
+            guard photo.untouchedPhoto, dish.food?.barcode == nil,
+                  let saved = FoodReview(libraryMeal: dish) else { return nil }
+            self.photo = photo
+            self.saved = saved
+        }
+
+        func undo(from current: FoodReview) -> FoodReview? {
+            guard current.original == saved.original, current.lines == saved.lines,
+                  current.title == saved.title, current.useCorrection == saved.useCorrection else { return nil }
+            return photo
+        }
+    }
+
     var photoAlternatives: [FoodReference] {
-        guard original == nil, title.isEmpty, let originalPhotoLines,
-              originalPhotoLines == lines else { return [] }
+        guard untouchedPhoto, original == nil, lines.count <= 2 else { return [] }
         return FoodReference.alternatives(for: lines.map(\.name))
+    }
+
+    // Both the inline buttons and the search sheet must take the same path.
+    // Frida's long name can differ from our short name for the very same food.
+    mutating func selectFood(_ ref: FoodReference, lineID: UUID, meals: [PenFavoriteMeal]) {
+        if lines.count == 1, lines.first?.id == lineID, let option = photoAlternatives.first(where: {
+            $0.foodID == ref.foodID && $0.carbsPer100g == ref.carbsPer100g
+        }) {
+            choosePhotoAlternative(option, meals: meals)
+        } else {
+            replaceFood(lineID: lineID, with: ref)
+        }
     }
 
     mutating func replaceFood(lineID: UUID, with reference: FoodReference) {
         guard !isPackage, let index = lines.firstIndex(where: { $0.id == lineID }) else { return }
         let before = lines[index]
+        // Selecting the current item again must not discard an edited portion.
+        if before.savedBasis, before.usesReference, before.name == reference.name,
+           before.declaration == FoodBasis(carbs: reference.carbsPer100g, amount: 100, unit: .g) { return }
         lines[index].useReference(reference)
         if before.name != lines[index].name || before.part?.basis != lines[index].part?.basis {
             detachRecipe()
         }
+    }
+
+    func breadOptions(for line: FoodLine) -> [FoodReference] {
+        guard fromPhoto, !isPackage, line.needsFoodChoice, line.photoLabel == line.name,
+              !lines.contains(where: { other in
+                  other.id != line.id && (FoodReference.lookup(other.name)?.breadComparison(1) != nil ||
+                      !FoodReference.baseChoices(for: other.name).isEmpty ||
+                      FoodReference.ingredientChoices(other.name).contains { $0.breadComparison(1) != nil })
+              }) else { return [] }
+        return FoodReference.baseChoices(for: line.name)
+    }
+
+    /// An open sandwich has no single Frida entry. Replace only this line,
+    /// discarding the weight of the entire dish, even if it was manually typed.
+    mutating func chooseBread(lineID: UUID, reference: FoodReference, slices: Int) {
+        guard let index = lines.firstIndex(where: { $0.id == lineID }),
+              breadOptions(for: lines[index]).contains(reference),
+              (1...2).contains(slices), let serving = reference.breadComparison(slices) else { return }
+        var bread = FoodLine(ingredient: reference)
+        bread.chooseServing(serving.grams)
+        guard bread.part != nil else { return }
+        let dishName = lines[index].name
+        detachRecipe()
+        if title.isEmpty { title = dishName.prefix(1).uppercased() + dishName.dropFirst() }
+        ingredientLabels.removeValue(forKey: lineID)
+        lines[index] = bread
     }
 
     /// Reuse the same matching and portion recall as a correctly recognized photo.
@@ -993,7 +1104,7 @@ struct FoodReview {
         // by the user have no reliable joint mass, so discard both estimates.
         let firstLabel = singlePhotoItem?.name
         var item = singlePhotoItem ?? FoodPlateItem(name: reference.name)
-        if FoodReference.lookup(item.name)?.foodID != reference.foodID {
+        if lines.count != 1 || !lines[0].acceptsPhotoWeight(for: reference) {
             item.imagePortion = nil
             item.portionDisagreement = false
         }
@@ -1054,12 +1165,15 @@ struct FoodReview {
             let names = items.map { $0.name.lowercased() }.sorted()
             for meal in meals where !items.isEmpty && meal.food?.barcode == nil {
                 let parts = meal.food?.parts.map { $0.name.lowercased() }.sorted()
-                if (items.count == 1 && items.first?.matchedName == meal.name) || parts == names {
+                if (items.count == 1 && (items.first?.matchedName == meal.name || names.first == meal.name.lowercased())) ||
+                    parts == names {
                     suggestions.insert(meal.id)
                 }
             }
             let references = items.map { $0.needsIdentityChoice ? nil : FoodReference.lookup($0.name) }
-            let keys = references.compactMap { $0?.name }
+            // Frida's short and full labels may have different spellings.
+            // Identity is the food ID. Reuse still requires the exact basis.
+            let keys = references.compactMap { $0?.foodID }
             let distinct = Set(keys)
             // Match the entire plate once, never graft a favorite onto one ingredient.
             // Keep a previously corrected declaration behind the explicit saved-dish button.
@@ -1067,7 +1181,7 @@ struct FoodReview {
                 let matches = meals.filter { meal in
                     guard let food = meal.scanFood, food.barcode == nil, food.calculatedGrams != nil,
                           food.parts.count == items.count else { return false }
-                    return food.parts.compactMap { FoodReference.lookup($0.name)?.name }.sorted() == keys.sorted()
+                    return food.parts.compactMap { FoodReference.lookup($0.name)?.foodID }.sorted() == keys.sorted()
                 }
                 suggestions.formUnion(matches.map(\.id))
                 if matches.count == 1, let meal = matches.first, let food = meal.scanFood,
@@ -1092,7 +1206,7 @@ struct FoodReview {
                     guard let food = meal.scanFood, food.barcode == nil, food.correctedGrams == nil,
                           food.calculatedGrams != nil else { continue }
                     for part in food.parts {
-                        guard let ref = FoodReference.lookup(part.name), distinct.contains(ref.name),
+                        guard let ref = FoodReference.lookup(part.name), distinct.contains(ref.foodID),
                               part.basis == FoodBasis(carbs: ref.carbsPer100g, amount: 100, unit: .g),
                               (1...1000).contains(part.quantity) else { continue }
                         savedWeights[ref.foodID, default: []].insert(part.quantity)
@@ -1101,8 +1215,8 @@ struct FoodReview {
             }
             lines = zip(items, references).map { item, ref in
                 guard let ref else { return FoodLine(unmatched: item) }
-                guard keys.filter({ $0 == ref.name }).count == 1 else { return FoodLine(name: item.name) }
-                let prior = priorParts.first { FoodReference.lookup($0.name)?.name == ref.name }
+                guard keys.filter({ $0 == ref.foodID }).count == 1 else { return FoodLine(name: item.name) }
+                let prior = priorParts.first { FoodReference.lookup($0.name)?.foodID == ref.foodID }
                 let weights = savedWeights[ref.foodID]
                 return FoodLine(reference: ref, prior: prior,
                                 volumeML: items.count == 1 && item.isolatedOnFlatSurface ? volumeML : nil,
@@ -1125,7 +1239,7 @@ struct FoodReview {
                 }
             }
             if lines.isEmpty { lines = [FoodLine()] }
-            if fromPhoto && items.count <= 2 { originalPhotoLines = lines }
+            if fromPhoto { originalPhotoLines = lines }
         }
     }
 

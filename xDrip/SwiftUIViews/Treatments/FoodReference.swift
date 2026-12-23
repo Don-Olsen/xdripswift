@@ -44,6 +44,37 @@ struct FoodReference: Hashable, Sendable {
         return catalog[k] ?? FoodReferenceCatalog.lookup(aliases[k] ?? biscuitName(k) ?? name)
     }
 
+    /// Additional whole-label equivalents for the camera only. Leave existing
+    /// matches intact, especially cut fruit whose wording affects portion review.
+    static func photoEquivalent(_ name: String) -> FoodReference? {
+        guard lookup(name) == nil else { return nil }
+        return photoAliases[key(name)].flatMap(lookup)
+    }
+
+    private static let photoAliases: [String: String] = {
+        var names = [
+            "ristede løg": "Løg, ristede", "icebergsalat": "Salat, Iceberg, rå",
+            "frisk dild": "Dild, rå", "frisk purløg": "Purløg, rå",
+            "makrel i tomat": "Makrel i tomat, konserves"
+        ]
+        let peppers = ["rød peberfrugt", "grøn peberfrugt", "gul peberfrugt"]
+        let rye = ["mørkt rugbrød", "lyst rugbrød", "fuldkornsrugbrød", "rugbrød med kerner", "kernerugbrød"]
+        for food in ["agurk", "tomat", "gulerod"] + peppers + rye {
+            names["skiver af " + food] = food
+            names["skive af " + food] = food
+            names[food + " i skiver"] = food
+        }
+        for food in peppers {
+            names["strimler af " + food] = food
+            names[food + " i strimler"] = food
+        }
+        for fruit in ["mandarin", "appelsin", "banan", "pære"] {
+            names["hel " + fruit] = fruit
+            names["en hel " + fruit] = fruit
+        }
+        return names
+    }()
+
     static func search(_ query: String) -> [FoodReference] {
         let term = searchTerm(query)
         guard (2...90).contains(term.count) else { return [] }
@@ -153,6 +184,16 @@ struct FoodReference: Hashable, Sendable {
         let term = key(name)
         if mandarinAlternatives.contains(term) { return "mandarin rå" }
         return ["frits", "fries", "french fries", "pomfritter"].contains(term) ? "pommes frites" : term
+    }
+
+    /// A bread base is only one part of an open sandwich. Keep it separate
+    /// from whole-food matches so the weight of the toppings cannot follow it.
+    static func baseChoices(for dish: String) -> [FoodReference] {
+        let label = key(dish)
+        let dishes = ["smørrebrød", "håndmad", "håndmadder", "rugbrødsmad", "rugbrødsmadder"]
+        guard label == "rugbrød med pålæg" ||
+            dishes.contains(where: { label == $0 || label.hasPrefix($0 + " med ") }) else { return [] }
+        return alternatives(for: ["rugbrød"])
     }
 
     /// A suggestion is a choice, never evidence that separate food can be dropped.

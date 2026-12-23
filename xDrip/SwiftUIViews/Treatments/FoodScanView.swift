@@ -18,8 +18,8 @@ struct AutomaticMealPhoto {
 
     enum Event: Sendable { case local([FoodPlateItem]), remote(Data?), allowLocalFallback }
 
-    /// Keep a head start for OpenAI, but never hold a usable local answer for
-    /// the entire network timeout. An explicit no-food response is authoritative.
+    /// Give both recognisers the same six-second window to compare results.
+    /// A complete answer can then open the draft without waiting indefinitely.
     struct Answers {
         private var local: [FoodPlateItem]?
         private var receivedReply = false
@@ -44,13 +44,23 @@ struct AutomaticMealPhoto {
                     earlyNames = items
                 }
             }
-            guard let local else { return nil }
-            if !receivedReply {
-                // Placeholders and ambiguous names benefit most from waiting
-                // for the server. They are not a faster usable draft.
-                guard canFallBack, !local.isEmpty, local.allSatisfy({
-                    !$0.needsIdentityChoice && FoodReference.lookup($0.name) != nil
+            guard let local else {
+                guard canFallBack, !earlyNames.isEmpty, earlyNames.allSatisfy({
+                    !$0.needsIdentityChoice && !$0.isPartialFruit && !$0.portionDisagreement &&
+                        $0.imagePortion?.grams != nil
                 }) else { return nil }
+                let items = FoodPlateRecognition.combiningAutomaticItems(earlyNames, local: [])
+                guard FoodReview(label: .init(), meals: [], items: items).reviewedMeal() != nil else { return nil }
+                finished = true
+                return (items, .openAI)
+            }
+            if !receivedReply {
+                // A library standard is not an observation of this plate.
+                // Give the in-flight response a chance to provide real photo estimates.
+                guard canFallBack, !local.isEmpty, local.allSatisfy({
+                    !$0.needsIdentityChoice && !$0.portionDisagreement && !$0.isPartialFruit &&
+                        $0.estimatedGrams.map { (5...1000).contains($0) } == true && FoodReference.lookup($0.name) != nil
+                }), FoodReview(label: .init(), meals: [], items: local).reviewedMeal() != nil else { return nil }
             }
             finished = true
             guard !earlyNames.isEmpty else { return (local, .fallback) }
@@ -104,7 +114,7 @@ struct FoodScanView: View {
                 FoodReviewView(review: review, dishes: meals ?? [], preview: preview, assistant: { binding in
                     if let preview, !binding.wrappedValue.isPackage {
                         if let photoSource {
-                            return AnyView(sourceLabel(photoSource))
+                            return AnyView(Self.sourceLabel(photoSource))
                         }
                         return AnyView(MealPhotoAssistant(draft: binding, preview: preview, depth: depth, meals: meals ?? []))
                     }
@@ -139,7 +149,7 @@ struct FoodScanView: View {
                             .font(.headline).multilineTextAlignment(.center).lineLimit(4)
                     }
                     ProgressView(earlyNames.isEmpty ? "Finder maden…" : "Vurderer portionen…")
-                    Button(earlyNames.isEmpty ? "Indtast selv" : "Angiv mængder selv") {
+                    Button("Spring over og indtast selv") {
                         guard id == request, review == nil else { return }
                         request = UUID()
                         if pendingCode != nil || preview != nil { self.photo = nil }
@@ -248,7 +258,7 @@ struct FoodScanView: View {
         return (pixels, await FoodPlateRecognition.isShareablePlate(pixels))
     }
 
-    @ViewBuilder private func sourceLabel(_ source: AutomaticMealPhoto.Source) -> some View {
+    @ViewBuilder static func sourceLabel(_ source: AutomaticMealPhoto.Source) -> some View {
         switch source {
         case .openAI:
             Label("Forslag fra OpenAI", systemImage: "sparkles")
@@ -316,6 +326,7 @@ struct FoodReviewView: View {
     @State private var presentedFirstAdd = false
     @State private var returnToCalculatorOnCancel = false
     @State private var replacement: PenFavoriteMeal?
+    @State private var photoSwap: FoodReview.PhotoSwap?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSize
 
@@ -377,16 +388,16 @@ struct FoodReviewView: View {
             addedIngredientID = nil
             expandedIngredients.removeAll()
             keepThumbnail = false
+            photoSwap = nil
             savedMessage = nil
             review = updated
         })
     }
 
     private var mealNameField: some View {
-        let proposed = review.reviewedMeal()?.name ??
-            (review.lines.count == 1 ? review.lines.first?.pieceGuide?.title : nil)
+        let proposed = review.reviewedMeal()?.name ?? review.photoHeading
         return TextField("Navn på måltidet", text: $review.title,
-                         prompt: Text(proposed ?? "Navn på måltidet (valgfrit)")
+                         prompt: Text(proposed ?? "Navn (valgfrit)")
                             .foregroundColor(proposed == nil ? .secondary : .primary), axis: .vertical)
             .font(.title3.bold()).lineLimit(1...3).frame(minHeight: 44)
             .accessibilityLabel("Navn på måltidet")
@@ -428,7 +439,9 @@ struct FoodReviewView: View {
                     } else {
                         mealNameField
                     }
-                    if preview != nil, let assistant {
+                    if preview != nil, !review.fromPhoto, review.original != nil, !review.isPackage {
+                        Label("Fra Min mad", systemImage: "star").font(.subheadline).foregroundStyle(.secondary)
+                    } else if preview != nil, let assistant {
                         assistant(assistantDraft).buttonStyle(.borderless)
                     }
                 }
@@ -467,6 +480,9 @@ struct FoodReviewView: View {
                     } header: { Text("Er det én samlet madvare?") }
                 }
                 if !review.unresolved && !review.needsConfirmationOfCode {
+                    if retake != nil, preview != nil, !addingFromCamera, !review.isPackage {
+                        photoDishShortcuts
+                    }
                     if let prior = review.previousGrams, let calculated = review.portion?.calculatedGrams {
                         Section("Sidst rettede du totalen") {
                             Button("Brug rettelsen · " + PenDoseDisplayFormatter.carbs(prior) + " g") {
@@ -515,7 +531,8 @@ struct FoodReviewView: View {
                 }
                 addedIngredientID = nil
                 reader.scrollTo(id, anchor: .center)
-                requestedPortion = id
+                if let line = review.lines.first(where: { $0.id == id }), line.part == nil,
+                   !line.hasPortionShortcut { requestedPortion = id }
             }) { line in
                 let adding = !review.lines.contains { $0.id == line.id }
                 FoodSearchSheet(line: line, suggestions: adding ? FoodLibrary.starters : options(for: line),
@@ -542,7 +559,11 @@ struct FoodReviewView: View {
                         let ingredient = FoodLine(ingredient: reference)
                         review.addIngredient(ingredient)
                         addedIngredientID = ingredient.id
-                    } else { selectFood(reference, for: line.id) }
+                    } else {
+                        selectFood(reference, for: line.id)
+                        addedIngredientID = review.lines.first(where: { $0.id == line.id })?.id ??
+                            (review.lines.count == 1 ? review.lines.first?.id : nil)
+                    }
                     selectingFood = nil
                 }
             }
@@ -691,24 +712,53 @@ struct FoodReviewView: View {
                 .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 16))
             }
         } else if let missing = review.pendingPhotoInput {
-            Button {
-                if missing.needsFoodChoice {
-                    openFood(missing)
-                } else {
-                    requestedPortion = missing.id
-                    reader.scrollTo(missing.id, anchor: .center)
+            let choices = showsPhotoChoices(missing) ? options(for: missing) : []
+            let bread = showsPhotoChoices(missing) && !review.breadOptions(for: missing).isEmpty
+            if !bread, choices.count == 1, let choice = choices.first {
+                Button { selectFood(choice, for: missing.id) } label: {
+                    Text("Brug " + choice.name).font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 34)
                 }
-            } label: {
-                VStack(spacing: 2) {
-                    Label(missing.photoInputTitle, systemImage: missing.needsFoodChoice ? "magnifyingglass" : "pencil")
-                        .font(.headline)
-                    if review.lines.count > 1, !missing.name.isEmpty, missing.name != "Vælg madvare" {
-                        Text(missing.name).font(.subheadline)
+                .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 16))
+            } else if bread || !choices.isEmpty {
+                Button {
+                    editing = false
+                    withAnimation { reader.scrollTo(missing.id, anchor: .center) }
+                } label: {
+                    let remaining = review.lines.filter { $0.part == nil }.count
+                    HStack {
+                        if review.lines.count > 1 {
+                            Text("\(remaining) af \(review.lines.count) mangler").foregroundStyle(Color(uiColor: .secondaryLabel))
+                            Spacer(minLength: 4)
+                        }
+                        Label(bread ? "Vælg antal skiver" : "Vælg " + missing.name.lowercased(),
+                              systemImage: "list.bullet")
                     }
+                    .frame(minHeight: 44).font(.subheadline)
                 }
-                .frame(maxWidth: .infinity, minHeight: 34)
+                .buttonStyle(.borderless)
+                .accessibilityHint("Gå til valgene i måltidet")
+            } else {
+                Button {
+                    if missing.needsFoodChoice {
+                        openFood(missing)
+                    } else {
+                        requestedPortion = missing.id
+                        reader.scrollTo(missing.id, anchor: .center)
+                    }
+                } label: {
+                    VStack(spacing: 2) {
+                        Label(missing.citrusChoices.isEmpty ? missing.photoInputTitle : "Skriv præcis vægt",
+                              systemImage: missing.needsFoodChoice ? "magnifyingglass" : "pencil")
+                            .font(.headline)
+                        if review.lines.count > 1, !missing.name.isEmpty, missing.name != "Vælg madvare" {
+                            Text(missing.name).font(.subheadline)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 34)
+                }
+                .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 16))
             }
-            .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 16))
         } else {
             Text(review.nextStep)
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -782,9 +832,11 @@ struct FoodReviewView: View {
                     partFields($line, expanded: false)
                 } else if line.savedBasis && !expandedIngredients.contains(line.id) {
                     compactIngredient($line)
+                } else if showsPhotoChoices(line) {
+                    photoChoices(line).id(line.id)
                 } else {
                     foodHeading(line).id(line.id)
-                    if !line.savedBasis { choices(for: line) }
+                    if !line.savedBasis && manualLineID != line.id { choices(for: line) }
                     partFields($line, expanded: library || manualLineID == line.id || expandedIngredients.contains(line.id))
                     if line.savedBasis && expandedIngredients.contains(line.id) {
                         Button("Skjul detaljer") {
@@ -816,6 +868,20 @@ struct FoodReviewView: View {
             replace: { openFood(line.wrappedValue) }, edit: { expandedIngredients.insert(id) },
             remove: review.lines.count > 1 ? { review.removeIngredient(id) } : nil)
             .id(id)
+    }
+
+    private func showsPhotoChoices(_ line: FoodLine) -> Bool {
+        review.fromPhoto && line.needsFoodChoice && manualLineID != line.id &&
+            !expandedIngredients.contains(line.id)
+    }
+
+    private func photoChoices(_ line: FoodLine) -> some View {
+        PhotoIngredientChoices(line: line, references: options(for: line), breads: review.breadOptions(for: line),
+            select: { ref in selectFood(ref, for: line.id) },
+            chooseBread: { bread, slices in review.chooseBread(lineID: line.id, reference: bread, slices: slices) },
+            search: { openFood(line) },
+            manual: { manualLineID = line.id },
+            remove: review.lines.count > 1 ? { review.removeIngredient(line.id) } : nil)
     }
 
     private func partFields(_ line: Binding<FoodLine>, expanded: Bool) -> some View {
@@ -922,10 +988,10 @@ struct FoodReviewView: View {
                 }
                 if !addingFromCamera { ingredientSaveMenu }
                 if preview != nil && !review.isPackage && !addingFromCamera {
+                    if retake != nil { savedDishes }
                     DisclosureGroup("Flere valg") {
                         Toggle("Gem foto i maddagbogen ved Log nu", isOn: $keepThumbnail)
                             .accessibilityHint("Kun på denne iPhone, når du logger mad nu.")
-                        if retake != nil { savedDishes }
                         if review.lines.contains(where: { $0.usesReference }) { FoodReferenceCredit() }
                     }
                     .font(.subheadline)
@@ -1046,15 +1112,21 @@ struct FoodReviewView: View {
     private func options(for line: FoodLine) -> [FoodReference] {
         let whole = review.lines.count == 1 ? review.photoAlternatives : []
         let exact = FoodReference.lookup(line.name).map { [$0] } ?? []
-        return FoodReview.rankedChoices(line.visualChoices + whole + exact + FoodReference.ingredientChoices(line.name),
-                                        label: line.photoLabel, dishes: dishes)
+        let matches = line.visualChoices + whole + exact + FoodReference.ingredientChoices(line.name)
+        let fallback = matches.isEmpty && !line.photoSearchTerm.isEmpty
+            ? FoodLibrary.references(line.photoSearchTerm) : []
+        return FoodReview.rankedChoices(matches + fallback, label: line.photoLabel, dishes: dishes)
     }
 
     private func selectFood(_ ref: FoodReference, for id: UUID) {
-        if review.lines.count == 1, review.lines.first?.id == id, review.photoAlternatives.contains(ref) {
-            review.choosePhotoAlternative(ref, meals: dishes)
-        } else {
-            review.replaceFood(lineID: id, with: ref)
+        editing = false
+        if manualLineID == id { manualLineID = nil }
+        expandedIngredients.remove(id)
+        review.selectFood(ref, lineID: id, meals: dishes)
+        if selectingFood == nil,
+           let line = review.lines.first(where: { $0.id == id }) ?? (review.lines.count == 1 ? review.lines.first : nil),
+           line.savedBasis, line.part == nil, !line.hasPortionShortcut {
+            requestedPortion = line.id
         }
     }
 
@@ -1081,19 +1153,151 @@ struct FoodReviewView: View {
             .accessibilityLabel("Vælg en anden madvare")
     }
 
-    @ViewBuilder private var savedDishes: some View {
-        ForEach(dishes.filter { review.suggestions.contains($0.id) }) { dish in
-            Button("Hent " + dish.name + " · " + dish.gramsInput + " g kulhydrat") {
-                replacement = dish
+    private func useSavedDish(_ dish: PenFavoriteMeal) {
+        if let swap = FoodReview.PhotoSwap(photo: review, dish: dish) {
+            assistantDraft.wrappedValue = swap.saved
+            photoSwap = swap
+        } else {
+            replacement = dish
+        }
+    }
+
+    @ViewBuilder private var photoDishShortcuts: some View {
+        if let photo = photoSwap?.undo(from: review) {
+            Button { assistantDraft.wrappedValue = photo } label: {
+                Label("Fortryd · tilbage til madfoto", systemImage: "arrow.uturn.backward")
+            }
+        } else if review.untouchedPhoto {
+            let suggested = dishes.filter { dish in
+                dish.food?.barcode == nil && (review.suggestions.contains(dish.id) ||
+                    (dish.id == review.original?.id && review.pendingPhotoInput != nil))
+            }
+            if !suggested.isEmpty {
+                Section("Fra Min mad") {
+                    ForEach(suggested.prefix(2)) { dish in
+                        Button { useSavedDish(dish) } label: {
+                            Label("Brug " + dish.name + " · " + dish.gramsInput + " g kulhydrat", systemImage: "star")
+                                .frame(minHeight: 44)
+                        }
+                    }
+                }
             }
         }
+    }
+
+    @ViewBuilder private var savedDishes: some View {
         let saved = dishes.filter { $0.food?.barcode == nil }
         if !saved.isEmpty {
             Menu {
                 ForEach(saved) { dish in
-                    Button(dish.name + " · " + dish.gramsInput + " g kulhydrat") { replacement = dish }
+                    Button(dish.name + " · " + dish.gramsInput + " g kulhydrat") { useSavedDish(dish) }
                 }
             } label: { Label("Erstat med en gemt ret", systemImage: "arrow.triangle.2.circlepath") }
+        }
+    }
+}
+
+/// Resolve the photographed item in place. Only searching for a different
+/// product needs a sheet. A choice applies to exactly one line.
+private struct PhotoIngredientChoices: View {
+    let line: FoodLine
+    let references: [FoodReference]
+    let breads: [FoodReference]
+    let select: (FoodReference) -> Void
+    let chooseBread: (FoodReference, Int) -> Void
+    let search: () -> Void
+    let manual: () -> Void
+    let remove: (() -> Void)?
+    @State private var selectedBreadID: Int?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if let data = line.thumbnail, let image = UIImage(data: data) {
+                    Image(uiImage: image).resizable().scaledToFill().frame(width: 40, height: 40)
+                        .clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(line.name == "Vælg madvare" || line.name.isEmpty ? "Hvad er det?" :
+                         line.name.prefix(1).uppercased() + line.name.dropFirst())
+                        .font(.headline)
+                    if let source = line.portionSource, line.unit == .g, !line.quantity.isEmpty {
+                        Text(source.rawValue + " · ca. " + line.quantity + " g i alt")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Menu {
+                    Button(action: search) { Label("Søg efter en anden vare", systemImage: "magnifyingglass") }
+                    Button(action: manual) { Label("Indtast selv", systemImage: "pencil") }
+                    if let remove {
+                        Button(role: .destructive, action: remove) { Label("Fjern ingrediens", systemImage: "trash") }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Ret " + line.name)
+            }
+            if let bread = breads.first(where: { $0.foodID == selectedBreadID }) ?? breads.first {
+                breadChoices(bread)
+            } else if references.isEmpty {
+                Text("Mangler næringsindhold. Søg efter en ingrediens, eller indtast selv.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Button(action: search) { Label("Find ingrediens", systemImage: "magnifyingglass").frame(minHeight: 44) }
+                Button("Indtast selv", action: manual).frame(minHeight: 44)
+            } else {
+                ForEach(references.prefix(3), id: \.foodID) { ref in
+                    Button { select(ref) } label: {
+                        HStack(spacing: 8) {
+                            Text(FoodPieceGuide.guide(for: ref.foodID)?.title ?? ref.name)
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                            if let amount = FoodLine.number(line.quantity), line.unit == .g,
+                               line.acceptsPhotoWeight(for: ref), !line.weightConflict, !line.isPartialFruit {
+                                Text(FoodReviewView.estimatedCarbsText(amount * ref.carbsPer100g / 100) + " kulhydrat")
+                                    .font(.footnote).foregroundStyle(Color(uiColor: .secondaryLabel)).multilineTextAlignment(.trailing)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .accessibilityIdentifier("food.photoChoice.\(ref.foodID)")
+                }
+                if references.count > 3 { Button("Flere varianter", action: search).frame(minHeight: 44) }
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+
+    @ViewBuilder private func breadChoices(_ bread: FoodReference) -> some View {
+        Text("Vælg brødet her. Husk at tjekke pålægget.")
+            .font(.subheadline).foregroundStyle(.secondary)
+        Menu {
+            ForEach(breads, id: \.foodID) { ref in
+                Button(ref.name) { selectedBreadID = ref.foodID }
+            }
+        } label: {
+            HStack { Text(bread.name); Image(systemName: "chevron.down").font(.caption.bold()) }
+                .frame(minHeight: 44)
+        }.accessibilityLabel("Skift brød, " + bread.name)
+        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            ForEach(1...2, id: \.self) { count in
+                if let serving = bread.breadComparison(count) {
+                    Button { chooseBread(bread, count) } label: {
+                        VStack(spacing: 3) {
+                            Text(serving.label).font(.subheadline.weight(.semibold))
+                            Text("Ca. " + PenDoseDisplayFormatter.carbs(serving.grams) + " g brød")
+                                .font(.footnote).foregroundStyle(Color(uiColor: .secondaryLabel))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 54)
+                        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .accessibilityIdentifier("food.breadSlices.\(count)")
+                }
+            }
         }
     }
 }
@@ -1101,7 +1305,6 @@ struct FoodReviewView: View {
 struct FoodSearchField: View {
     @Binding var query: String
     let placeholder: String
-    var focusOnAppear = false
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -1109,12 +1312,11 @@ struct FoodSearchField: View {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField(placeholder, text: $query).focused($searching).autocorrectionDisabled().submitLabel(.search)
             if !query.isEmpty {
-                Button { query = "" } label: { Image(systemName: "xmark.circle.fill").frame(minWidth: 32, minHeight: 44) }
+                Button { query = ""; searching = true } label: { Image(systemName: "xmark.circle.fill").frame(minWidth: 32, minHeight: 44) }
                     .buttonStyle(.borderless).accessibilityLabel("Ryd søgning")
             }
         }
         .frame(minHeight: 44)
-        .onAppear { if focusOnAppear { searching = true } }
     }
 }
 
@@ -1135,16 +1337,20 @@ struct FoodSearchSheet: View {
     let addManually: ((String) -> Void)?
     let select: (FoodReference) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
+    @State private var editedQuery: String?
+
+    // Keep a deliberate clear distinct from the very first presentation.
+    private var query: String { editedQuery ?? line.photoSearchTerm }
 
     var body: some View {
         NavigationStack {
             List {
-                FoodSearchField(query: $query, placeholder: "Søg efter en vare",
-                                focusOnAppear: line.savedBasis || suggestions.isEmpty)
+                // Present choices first. Never start the keyboard during the sheet transition.
+                FoodSearchField(query: Binding(get: { query }, set: { editedQuery = $0 }),
+                                placeholder: "Søg efter en vare")
                     .accessibilityIdentifier("food.ingredientSearch")
                 let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                let results = term.isEmpty ? suggestions.filter { !companions.contains($0) } : FoodLibrary.references(term)
+                let results = line.searchResults(term, suggestions: suggestions, companions: companions)
                 let matches = FoodLibrary.products(products, matching: term)
                 if let addManually, results.isEmpty && matches.isEmpty {
                     Button { addManually(term) } label: {
@@ -1181,7 +1387,8 @@ struct FoodSearchSheet: View {
                     } header: { Text(term.isEmpty ? "Forslag" : "Fra Frida") }
                       footer: { FoodReferenceCredit() }
                 } else if !term.isEmpty && matches.isEmpty && addManually == nil {
-                    Text("Ingen madvarer fundet").foregroundStyle(.secondary)
+                    Text("Ingen præcis vare. Prøv en ingrediens eller et kortere navn.")
+                        .foregroundStyle(.secondary)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -1229,6 +1436,14 @@ private extension FoodBasis {
 extension FoodReview {
     fileprivate var hasEstimate: Bool { lines.contains { $0.portionSource != nil } }
 
+    var photoHeading: String? {
+        guard fromPhoto, let first = lines.first, !first.name.isEmpty, first.name != "Vælg madvare" else { return nil }
+        let name = first.servingName
+        let heading = name.prefix(1).uppercased() + name.dropFirst()
+        return lines.count == 1 || !FoodReference.baseChoices(for: name).isEmpty
+            ? heading : heading + " + " + String(lines.count - 1)
+    }
+
     var nextStep: String {
         if needsConfirmationOfCode { return "Bekræft stregkoden og etiketten" }
         if unresolved { return "Vælg deklaration for varen" }
@@ -1253,6 +1468,19 @@ extension FoodReview {
 }
 
 extension FoodLine {
+    func searchResults(_ term: String, suggestions: [FoodReference], companions: [FoodReference]) -> [FoodReference] {
+        if term.isEmpty { return suggestions.filter { !companions.contains($0) } }
+        let matches = FoodLibrary.references(term)
+        guard term == photoSearchTerm else { return matches }
+        let ids = Set(suggestions.map(\.foodID))
+        return suggestions + matches.filter { !ids.contains($0.foodID) }
+    }
+
+    var hasPortionShortcut: Bool {
+        scaleGrams != nil || proposal != nil || history?.typical != nil || pieceGuide != nil ||
+            !citrusChoices.isEmpty || !servingChoices.isEmpty
+    }
+
     // A user can edit the declaration after matching a reference.
     fileprivate var nutritionSummary: String? {
         guard let basisText else { return nil }
@@ -1350,7 +1578,7 @@ private struct FoodWeightReview: View {
             }
             if let proposal = line.proposal,
                [.photo, .vision, .depth].contains(proposal.source),
-               line.pieceGuide != nil || line.weightConflict || line.isPartialFruit || line.scaleGrams != nil {
+               line.possibleExtra || line.pieceGuide != nil || line.weightConflict || line.isPartialFruit || line.scaleGrams != nil {
                 Button {
                     line.chooseFraction(1)
                     done()
@@ -1451,6 +1679,8 @@ private struct MealIngredientRow: View {
                         Text(source.rawValue).font(.footnote).foregroundStyle(.secondary)
                         if let count = line.visibleCount, source == .vision {
                             Text("Foto · \(count) stk. i alt").font(.footnote).foregroundStyle(.secondary)
+                        } else if let count = line.visibleCount, count > 1, source == .standard || source == .previous {
+                            Text("Tjek samlet vægt for \(count) stk.").font(.footnote).foregroundStyle(.secondary)
                         }
                         if let pieces = line.pieceLabel, source == .photo,
                            FoodLine.number(line.quantity) == line.proposal?.fullGrams {
@@ -1463,7 +1693,7 @@ private struct MealIngredientRow: View {
                              (line.unit == .portion ? "Angiv antal" : "Angiv mængde"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    if line.unit == .g && FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true {
+                    if line.unit == .g && line.citrusChoices.isEmpty && FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true {
                         Text("Uden skræl").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -1505,7 +1735,47 @@ private struct MealIngredientRow: View {
         .task(id: requestedPortion) {
             if requestedPortion == line.id { focused = true; requestedPortion = nil }
         }
+        if line.possibleExtra, line.quantity.isEmpty, let remove {
+            HStack {
+                Text("Er den også med?").font(.subheadline)
+                Spacer()
+                Button("Nej, fjern", action: remove)
+                    .frame(minHeight: 44)
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Fjern " + line.name)
+            }
+        }
         FoodWeightReview(line: $line) { focused = false }
+        if line.quantity.isEmpty, !line.citrusChoices.isEmpty || !line.servingChoices.isEmpty {
+            let citrus = !line.citrusChoices.isEmpty
+            let options = citrus ? line.citrusChoices : line.servingChoices
+            VStack(alignment: .leading, spacing: 8) {
+                if citrus {
+                    Text("Uden skræl · typiske størrelser fra DTU")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+                layout {
+                    ForEach(options, id: \.0) { choice in
+                        Button {
+                            line.chooseServing(choice.1)
+                            focused = false
+                        } label: {
+                            VStack(spacing: 2) {
+                                Text(choice.0).font(.subheadline.weight(.semibold))
+                                if line.unit == .g {
+                                    Text("Ca. " + PenDoseDisplayFormatter.carbs(choice.1) + " g")
+                                        .font(.footnote).foregroundStyle(Color(uiColor: .secondaryLabel))
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+        }
         if line.quantity.isEmpty, !line.isPartialFruit, line.scaleGrams == nil {
             if line.comparisonIsPrior, let weight = line.comparison, line.history?.typical == nil {
                 portionAlternative(weight)

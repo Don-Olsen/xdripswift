@@ -350,7 +350,7 @@ extension LiveActivityManager {
         
         let updatedContentState = LiveActivityRefresh.timed(contentState, start: now, now: now)
         
-        let content = ActivityContent(state: updatedContentState, staleDate: updatedContentState.penAction?.validUntil, relevanceScore: 1.0)
+        let content = ActivityContent(state: updatedContentState, staleDate: updatedContentState.nextStaleDate(at: now), relevanceScore: 1.0)
         
         do {
             // Capture only existing activities. A later request may arrive while end() suspends.
@@ -396,7 +396,7 @@ extension LiveActivityManager {
         guard !alreadyDisplayed(next, now: now) else { return }
         if persistentContentState != next { persistentContentState = next }
         lastPublication = (next, now)
-        await activity.update(ActivityContent(state: next, staleDate: next.penAction?.validUntil))
+        await activity.update(ActivityContent(state: next, staleDate: next.nextStaleDate(at: now)))
         trace("in updateActivity, live activity updated", log: log, category: ConstantsLog.categoryLiveActivityManager, type: .debug, troubleshooting: .detailed(.integration(name: .liveActivity, activity: .succeeded(itemCount: nil))))
     }
 }

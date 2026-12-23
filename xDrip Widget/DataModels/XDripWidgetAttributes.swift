@@ -128,6 +128,26 @@ struct XDripWidgetAttributes: ActivityAttributes {
             secondsSinceFirstDate.first.map { Date(timeInterval: Double($0), since: firstDate) }
         }
 
+        /// ActivityKit has one stale date per publication. Anchor it to the reading, not
+        /// the app refresh, and let an earlier pen action expire on its own schedule.
+        func nextStaleDate(at now: Date) -> Date? {
+            let penDeadline = penAction?.validUntil
+            guard let reading = bgReadingDate else { return penDeadline }
+            let stale = reading.addingTimeInterval(ConstantsWidgetExtension.bgReadingDateStaleInMinutes)
+            let expired = reading.addingTimeInterval(ConstantsWidgetExtension.bgReadingDateVeryStaleInMinutes)
+            let deadline = now < stale ? stale : expired
+            guard now < deadline else { return penDeadline }
+            return min(deadline, penDeadline ?? deadline)
+        }
+
+        /// The system may render the stale presentation in advance. A short-lived
+        /// pen action expiring before the glucose deadline does not age the reading.
+        private func freshGlucose(at now: Date, isStale: Bool) -> Bool {
+            guard let reading = bgReadingDate else { return false }
+            let deadline = reading.addingTimeInterval(ConstantsWidgetExtension.bgReadingDateStaleInMinutes)
+            return now < deadline && (!isStale || (penAction?.validUntil ?? .distantFuture) < deadline)
+        }
+
         init(bgReadingValues: [Double], bgReadingDates: [Date], isMgDl: Bool, slopeOrdinal: Int, deltaValueInUserUnit: Double?, urgentLowLimitInMgDl: Double, lowLimitInMgDl: Double, highLimitInMgDl: Double, urgentHighLimitInMgDl: Double, liveActivityType: LiveActivityType, carPlayLiveActivityType: CarPlayLiveActivityType? = nil, dataSourceDescription: String? = "", followerPatientName: String? = nil, sensorNoiseStateRawValue: Int? = nil, aidStatus: AIDStatus?, therapyMetrics: TherapyMetricsSnapshot? = nil) {
             let readings = Array(zip(bgReadingValues, bgReadingDates))
             self.bgReadingFloats = readings.map { Float16($0.0) }
@@ -235,28 +255,22 @@ struct XDripWidgetAttributes: ActivityAttributes {
         
         /// Blood glucose color dependant on the user defined limit values and based upon the time since the last reading
         /// - Returns: a Color object either red, yellow or green
-        func bgTextColor() -> Color {
-            if let bgReadingDate = bgReadingDate, let bgValueInMgDl = bgValueInMgDl {
-                if bgReadingDate > Date().addingTimeInterval(-ConstantsWidgetExtension.bgReadingDateStaleInMinutes) {
-                    if bgValueInMgDl >= urgentHighLimitInMgDl || bgValueInMgDl <= urgentLowLimitInMgDl {
-                        return .red
-                    } else if bgValueInMgDl >= highLimitInMgDl || bgValueInMgDl <= lowLimitInMgDl {
-                        return .yellow
-                    } else {
-                        return .green
-                    }
-                } else {
-                    return Color(white: colorTertiaryWhiteValue)
-                }
-            } else {
+        func bgTextColor(isStale: Bool = false, at now: Date = .now) -> Color {
+            guard let bgValueInMgDl, freshGlucose(at: now, isStale: isStale) else {
                 return Color(white: colorTertiaryWhiteValue)
             }
+            if bgValueInMgDl >= urgentHighLimitInMgDl || bgValueInMgDl <= urgentLowLimitInMgDl {
+                return .red
+            } else if bgValueInMgDl >= highLimitInMgDl || bgValueInMgDl <= lowLimitInMgDl {
+                return .yellow
+            }
+            return .green
         }
         
         /// Delta text color dependant on the time since the last reading
         /// - Returns: a Color either white(ish) or gray
-        func deltaChangeTextColor() -> Color {
-            if let bgReadingDate = bgReadingDate, bgReadingDate > Date().addingTimeInterval(-ConstantsWidgetExtension.bgReadingDateStaleInMinutes) {
+        func deltaChangeTextColor(isStale: Bool = false, at now: Date = .now) -> Color {
+            if freshGlucose(at: now, isStale: isStale) {
                 return Color(white: colorPrimaryWhiteValue)
             } else {
                 return Color(white: colorTertiaryWhiteValue)

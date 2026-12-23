@@ -127,6 +127,9 @@ import CoreData
 /// .uploaded tells if entry has been uploaded for Nighscout or not.
 public class TreatmentEntry: NSManagedObject, Comparable {
 
+    // This local Watch annotation is not part of a Nightscout bolus document.
+    static let manualWatchBolusNote = "Manuelt logget uden aktuelt kontrolleret forslag"
+
     /// initializer with id default empty, uploaded default false
     /// - parameters:
     ///     -     nightscoutEventType : if it's a treatmentEntry that was downloaded from Nightscout, then this is the eventType as it was received form Nightscout. nil if not known or if it's a treatmentType that was not downloaded from Nightscout

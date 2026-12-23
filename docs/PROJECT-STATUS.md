@@ -1,3 +1,98 @@
+### 23. december 2026 · Stabilitet i hele appen, lokalt efter 4410
+
+**Kontrol af den installerede version**
+
+- iPhone kørte 7.1.1 (4410). Den eksisterende server svarede som sund, og
+  serverfilerne matchede udgaven ved 4410. Ingen udskiftning af appen, live
+  billedanalyse, ændring af brugerens data eller ændring på serveren.
+- Rapport fra 4410 viste en systemlukning efter ti sekunder under et sceneskift.
+  Hovedtråden var i iOS' tastatur og ordforslag. Dette er et øjebliksbillede,
+  ikke bevis for årsagen til hele ventetiden. Søgning efter mad viser valg først
+  og åbner først tastaturet ved tryk i feltet. Når en synlig vægt er på vej,
+  kan en standardportion fra telefonen ikke afbryde opslaget efter seks sekunder.
+- En rapport fra 4409 viste et fatalError ved åbning af databasen før første
+  oplåsning. Begge rapporter blev kontrolleret mod de tilhørende arkivers symboler.
+  Ved åbningsfejl kan appen nu prøve igen ved oplåsning eller aktivering. Hvis det
+  stadig fejler, viser appen, at målinger og alarmer ikke er klar, med en manuel
+  mulighed for at prøve igen. Den bruger hverken en tom erstatningsdatabase
+  eller en nulstilling. En Siri-forespørgsel erstatter ikke appens gemmefunktioner.
+
+**Øvrige ændringer**
+
+- Libre kræver alle blokke og en vellykket bekræftelse af streaming inden
+  skift af sensor. Ingen ændring af den løbende behandling af sensormålinger.
+- Ved manglende målinger tages højde for profilskift, midnat, redigering af
+  profiler og individuelle pauser. »Udsæt alle« afføder en enkelt kontrol ved
+  udløb. Er appen suspenderet, kan kontrollen først køre, når iOS vækker den.
+- Hjem opdaterer skærmen med korrekt timerkald og starter ikke en gentagende
+  visningstimer ved opstart i baggrunden. Liveaktivitet får en frist baseret på
+  målingens alder og en eventuel tidligere udløbstid for penhandlingen.
+- Beregneren viser en ny uafklaret lagring og beskytter nye registreringer mod
+  kvittering fra en gammel visning. En gåtur ændrer teksten ved forventet høj
+  glukose, mens selve varslet bevares. Ingen ændring af dosisformler.
+- Dubletter i Sundhedsimporten stopper den berørte import uden sletning eller
+  fremrykning af synkroniseringen. Ingen ændringer i adgang eller valgte kilder.
+  Nightscout bruger samme enhedsfortolkning ved import og løbende synkronisering.
+  Entydige kvitteringer behandles inden oprettelse af nye poster. Lokale noter
+  om manuelle urregistreringer og hurtige kulhydrater bevares.
+- Ved fejl under åbning af databasen afsluttes iOS' ventende notifikationskald.
+  En udsættelse af en høj alarm i den kørende app bevarer det første tryks
+  tidspunkt, så en senere genåbning ikke forlænger perioden.
+- Ved lagring og gendannelse af tilbehørets batterihistorik slås datatypen
+  op i den aktuelle database. Den tidligere tvetydighed ved flere åbne modeller
+  fremgik af loggen, selv om begge gendannelsestest bestod.
+- Hvis alle serverens varer genfindes entydigt lokalt, og telefonen desuden
+  finder en ekstra entydig vare, kan den medtages eller fjernes direkte.
+  Dens vægt er tom indtil valg. Flere citrusfrugter uden samlet vægt får
+  heller ikke én standardportion, når genkendelsen kun er lokal.
+  Andre lokale standardportioner gælder fortsat hele portionen. Ved flere
+  stykker opfordrer appen til at tjekke den samlede vægt.
+
+**Lokal kontrol**
+
+- Automatisk syntakskontrol af 656 Swift-filer i app, udvidelser og test samt
+  det selvstændige Swift-script. 404 strengefiler, plist-filer og
+  rettighedsfiler bestod formatkontrol. De 122 lydfiler kunne åbnes. Udvalgte
+  kritiske forløb blev desuden gennemgået i koden.
+- Alle 2.457 XCTest bestod, herunder de 41 tilføjede test siden 4410.
+  Det omfatter fejl ved databaseåbning, genforsøg, alarmtryk, mistet
+  kvittering, pauser, delvise sensordata, historik, behandlinger og måltider.
+  Fejlmeddelelser fra Core Data i sidste kørsel kom kun fra testen, der
+  bevidst bruger en utilgængelig databasesti. De 22 lokale servertest
+  bestod med simulerede svar.
+- Xcodes resultatfil viser 0 oversprungne test. I en særskilt optimeret
+  kørsel med 1 MiB hovedstak bestod alle 799 udvalgte test. Både iPhone og
+  Watch blev bygget til simulator, og alle 285 Python-kontroller bestod.
+  Kode og test var uændrede gennem disse kørsler. Projektet har fortsat
+  advarsler om blandt andet trådsikkerhed ved overgang til Swift 6.
+  Lokale kørsler den 23. december (UTC) startede kl. 18.30.44 for alle test,
+  18.37.27 for simulatorbyg og 18.37.53 for Python-kontrollerne.
+- Tidligere forsøg afslørede et forkert enhedsvalg i en alarmtest og en
+  ufuldstændig kompilering under ændring af test. Fire madtest viste, at
+  ændringen for flere stykker ramte for bredt, og at et ekstra madforslag
+  skulle kontrolleres særskilt. Reglen er afgrænset, og der er nu kontrol af
+  både det uændrede første forslag og den ekstra vares tomme mængde.
+- Mangler fysisk kontrol af opstart før oplåsning, tastaturet i den nye
+  version, kamera og dybde, ny sensor, reel alarmlevering efter en pause
+  under dvale, ur og batteriforbrug over tid. Ingen ny udgivelse.
+
+### 23. december 2026 · Automatisk fotokladde, lokalt efter 4410
+
+- Med **OpenAI · Auto** kan et komplet serversvar med gram for alle varerne åbne kladden efter seks sekunders sammenligningsfrist, selv om iPhonen stadig analyserer. Et hurtigt svar fra begge behandles med det samme. En ufuldstændig lokal portion afslutter ikke længere ventetiden på serveren. Sene svar kan ikke overskrive kladden.
+- En tom lokal pladsholder uden modstridende oplysninger blokerer ikke et brugbart forslag. To entydige observationer af samme vare på billedet kan afklare en variant af rugbrød, bolle, citrus eller peberfrugt. Nye fotonavne og samme Frida-id på tværs af navne mindsker gentagne opslag. En hel citrusfrugt kan få en mærket standardportion som beskrevet i [Min mad](MIN-MAD.md).
+- Mad, vægt og kulhydrat bliver i kladden. Logning og beregner kræver fortsat brugerens valg. Ingen ændring af insulin, Sundhed eller tilvalg til deling.
+- Alle 2.431 XCTest bestod efter rettelse af en test, der kontrollerede vægtkonflikten inden den endelige sammenligning i madkladden. Automatisk udfyldning af en blandet tallerken og hel frugt er testet med simulerede modelsvar. Den færdige mandarinvisning er gennemgået i simulatoren.
+- Serverinstruktionerne adskiller almindelige skiver og tilbehør fra afskåret mad og ufuldstændig frugt. Alle 22 lokale servertest med simulerede svar bestod. Ingen driftssætning, ny TestFlight-upload eller live kameratest.
+
+### 23. december 2026 · Færre valg efter Madfoto, lokalt efter 4410
+
+- Varianter vælges i måltidet. Søgning efter en uafklaret vare starter med navnet på billedet. En præcisering af samme vare beholder dens brugbare gramforslag. Modstridende skøn kræver fortsat stillingtagen.
+- Smørrebrød har valg af brød og antal skiver. Rettens samlede gram bruges aldrig som brødvægt. Tjek fortsat pålæg og eventuelle manglende ingredienser. Ved manglende fotoskøn kan en portion mandarin, appelsin eller grapefrugt vælges uden skræl.
+- Et gemt måltid kan erstatte en urørt fotokladde med ét tryk og fortrydes inden næste rettelse. Ved redigering bevares bekræftelsen. Valg af vare eller portion logger intet.
+- Alle 2.424 XCTest og projektets Python-kontroller bestod lokalt. Alle 797 test med 1 MiB hovedtrådsstak bestod også, inklusive åbning af Min mad og beregneren fra Hjem. Skærmbilleder med syntetiske eksempler er gennemgået i simulatoren, også med stor tekst.
+- Serverens 20 lokale test bestod med simulerede svar. De ændrede instruktioner om brød, pålæg og hel frugt er endnu ikke på serveren.
+- Ingen ny upload. Fysisk test af kamera og genkendelse på iPhone med nye fotos og vejede portioner udestår.
+
 <!-- testflight-7.1.1-4410:start -->
 ### TestFlight 7.1.1 (4410)
 

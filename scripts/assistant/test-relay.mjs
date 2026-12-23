@@ -58,6 +58,7 @@ test("meal prompt separates sides without counting the same food twice", async (
   assert.deepEqual(await send({ image }), dinner);
   const { instructions } = JSON.parse(calls[0].options.body);
   assert.match(instructions, /side dishes/);
+  assert.match(instructions, /smørrebrød.*bread and toppings separately/);
   assert.match(instructions, /Never list both a dish and its components/);
   assert.match(instructions, /No amounts, nutrition, brand guesses or hidden ingredients/);
 });
@@ -73,6 +74,8 @@ test("portion mode asks for one total per food in the same JPEG call and adds it
   assert.equal(store, false);
   assert.deepEqual(input, [{ role: "user", content: [{ type: "input_image", image_url: "data:image/jpeg;base64," + image }] }]);
   assert.match(instructions, /TOTAL edible mass/);
+  assert.match(instructions, /bread weight excludes all toppings/);
+  assert.match(instructions, /single intact mandarin use 1/);
   assert.doesNotMatch(instructions, /No amounts/);
   assert.match(instructions, /Ignore text, package weights and scale displays/);
   assert.equal(text.format.strict, true);
@@ -84,6 +87,44 @@ test("portion mode asks for one total per food in the same JPEG call and adds it
   for (const [field, maximum] of [["visibleGrams", 1000], ["pieces", 99]]) {
     assert.deepEqual(item.properties[field].anyOf, [{ type: "integer", minimum: 1, maximum }, { type: "null" }]);
   }
+});
+
+test("one photo can supply known family weights, combined toppings and a separate uncertain food", async () => {
+  const foods = [
+    { ...biscuit, name: "rugbroed", visibleGrams: 92, pieces: 2 },
+    { ...biscuit, name: "agurk", visibleGrams: 45, pieces: null },
+    { ...biscuit, name: "roed peberfrugt", visibleGrams: 15, pieces: null },
+    { ...biscuit, name: "syrnet maelk", uncertain: true }
+  ];
+  response = completed({ foods, isolated: false });
+  const result = await send({ image }, 200, {}, portions);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(result.foods, [
+    { ...foods[0], name: "rugbrød" }, foods[1], { ...foods[2], name: "rød peberfrugt" },
+    { ...foods[3], name: "syrnet mælk", visibleGrams: null, pieces: null }
+  ]);
+  const { instructions } = JSON.parse(calls[0].options.body);
+  assert.match(instructions, /Combine repeated toppings.*one entry/);
+  assert.match(instructions, /known family name.*uncertain=false/);
+  assert.match(instructions, /doubtful identity use uncertain=true/);
+  assert.match(instructions, /cucumber slices, toppings, cooked food or whole bread slices has partial=false/);
+  assert.match(instructions, /partial=true for food cut off by the frame, fragments, incomplete fruit/);
+});
+
+test("count and total remain independent and a cut fruit cannot become an intact serving", async () => {
+  const foods = [
+    { ...biscuit, name: "rugbroed med kerner", visibleGrams: null },
+    { ...biscuit, name: "peberfrugt", pieces: null },
+    { ...biscuit, name: "mandarinbaade", partial: true, visibleGrams: 27 }
+  ];
+  response = completed({ foods, isolated: true });
+  assert.deepEqual(await send({ image }, 200, {}, portions), {
+    foods: [{ ...foods[0], name: "rugbrød med kerner" }, foods[1],
+      { ...foods[2], name: "mandarinbåde", pieces: null }],
+    isolated: false, portionVersion: 1
+  });
+  response = completed({ foods: [foods[0], { ...foods[0], name: "Rugbrød med kerner" }], isolated: false });
+  await send({ image }, 502, {}, portions);
 });
 
 test("partial and uncertain foods cannot gain whole-piece counts, missing values stay null", async () => {

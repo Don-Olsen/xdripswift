@@ -2,6 +2,47 @@ import XCTest
 @testable import xdrip
 
 final class FoodReferenceCatalogTests: XCTestCase {
+    func testPhotoWordingOnlyResolvesCompleteEquivalentNames() throws {
+        let cases: [(String, Int)] = [
+            ("Skiver af agurk", 388), ("agurk i skiver", 388), ("tomat i skiver", 52),
+            ("skiver af mørkt rugbrød", 1670), ("skive af kernerugbrød", 646),
+            ("  Rød peberfrugt  i strimler ", 38), ("strimler af gul peberfrugt", 1721),
+            ("hel mandarin", 560), ("en hel appelsin", 70), ("ristede løg", 114),
+            ("icebergsalat", 479), ("frisk dild", 22), ("frisk purløg", 930), ("makrel i tomat", 960)
+        ]
+        for (label, id) in cases {
+            XCTAssertNil(FoodReference.lookup(label), label)
+            let ref = try XCTUnwrap(FoodReference.photoEquivalent(label), label)
+            XCTAssertEqual(ref.foodID, id, label)
+            XCTAssertEqual(FoodReference.lookup(ref.name), ref)
+        }
+        for label in ["agurk", "mandarinbåde", "skiver af æble", "mandarin i skiver", "halv mandarin",
+                      "hel klementin", "skiver af rugbrød", "peberfrugt i strimler", "agurk i skiver med salt",
+                      "syltet agurk i skiver", "2 skiver af mørkt rugbrød", "45 g agurk", "løg", "dild", "makrel"] {
+            XCTAssertNil(FoodReference.photoEquivalent(label), label)
+        }
+    }
+
+    func testOpenSandwichOffersBreadSeparatelyFromWholeDish() {
+        for name in ["smørrebrød", " SMØRREBRØD  med æg og rejer ", "håndmad", "håndmadder",
+                     "rugbrødsmad med ost", "rugbrødsmadder", "rugbrød med pålæg"] {
+            XCTAssertNil(FoodReference.lookup(name), name)
+            XCTAssertTrue(FoodReference.ingredientChoices(name).isEmpty, name)
+            XCTAssertTrue(FoodReference.search(name).isEmpty, name)
+            let bread = FoodReference.baseChoices(for: name)
+            XCTAssertEqual(bread.map(\.foodID), [646, 1670, 1671, 413], name)
+            for ref in bread {
+                XCTAssertEqual(FoodReference.lookup(ref.name), ref)
+                XCTAssertEqual(ref.breadComparison(1)?.grams, 50)
+                XCTAssertEqual(ref.breadComparison(2)?.grams, 100)
+            }
+        }
+        for name in ["smørrebrødssalat", "smørrebrødsbrød", "smørrebrødscreme", "rugbrød", "rugbrød med frø",
+                     "sandwich", "pizza", "tomat", ""] {
+            XCTAssertTrue(FoodReference.baseChoices(for: name).isEmpty, name)
+        }
+    }
+
     func testBiscuitLabelsResolveTheCanonicalFridaRowInSearchAndPhotos() throws {
         let cases: [(Int, [String])] = [
             (1173, ["Småkage", "småkager", "smaakage", "SMAAKAGER"]),

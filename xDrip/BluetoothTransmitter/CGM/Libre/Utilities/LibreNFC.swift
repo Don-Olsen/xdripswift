@@ -86,6 +86,32 @@ private final class NFCISO15693TagWrapper: @unchecked Sendable {
     init(_ tag: NFCISO15693Tag) { self.tag = tag }
 }
 
+/// One Libre 2 scan needs 43 complete eight-byte blocks. Keep these provisional
+/// until streaming succeeds, since publishing the UID can retire the active sensor.
+struct LibreNFCScanRead {
+    private var blocks = [Data]()
+
+    var nextRange: NSRange? {
+        guard blocks.count < 43 else { return nil }
+        return NSRange(location: blocks.count, length: min(3, 43 - blocks.count))
+    }
+
+    mutating func append(_ response: [Data], for range: NSRange) -> Bool {
+        guard nextRange == range, response.count == range.length,
+              response.allSatisfy({ $0.count == 8 }) else { return false }
+        blocks.append(contentsOf: response)
+        return true
+    }
+
+    func publish(sensorUID: Data, patchInfo: Data, streamingEnabled: Bool, to delegate: LibreNFCDelegate?) -> Bool {
+        guard streamingEnabled, nextRange == nil, let delegate else { return false }
+        delegate.received(sensorUID: sensorUID, patchInfo: patchInfo)
+        delegate.received(fram: Data(blocks.joined()))
+        delegate.streamingEnabled(successful: true)
+        return true
+    }
+}
+
 class LibreNFC: NSObject, NFCTagReaderSessionDelegate {
     // MARK: - properties
     
@@ -100,6 +126,7 @@ class LibreNFC: NSObject, NFCTagReaderSessionDelegate {
     
     /// use to keep track of if a successful NFC scan has happened
     private var nfcScanSuccessful: Bool = false
+    private weak var activeSession: NFCTagReaderSession?
     
     /// use to keep track of the sensor serial number so that we can pass it back to the delegate
     private var serialNumber: String = ""
@@ -125,6 +152,7 @@ class LibreNFC: NSObject, NFCTagReaderSessionDelegate {
         if let tagSession = NFCTagReaderSession(pollingOption: [.iso15693], delegate: self, queue: .main) {
             // make sure the this is (re)set to false before we start scanning
             self.nfcScanSuccessful = false
+            activeSession = tagSession
             
             tagSession.alertMessage = TextsLibreNFC.holdTopOfIphoneNearSensor
             
@@ -139,6 +167,8 @@ class LibreNFC: NSObject, NFCTagReaderSessionDelegate {
     }
     
     func tagReaderSession(_ session: NFCTagReaderSession, didInvalidateWithError error: Error) {
+        guard activeSession === session else { return }
+        activeSession = nil
         if let readerError = error as? NFCReaderError {
             let unsuccessfulResult: LibreNFCScanResult
             switch readerError.code {
@@ -196,11 +226,7 @@ class LibreNFC: NSObject, NFCTagReaderSessionDelegate {
         guard case .iso15693(let tag) = firstTag else { return }
 
         Task { @MainActor in
-            let blocks = 43
-            let requestBlocks = 3
-            let requests = Int(ceil(Double(blocks) / Double(requestBlocks)))
-            let remainder = blocks % requestBlocks
-            var dataArray = [Data](repeating: Data(), count: blocks)
+            guard self.activeSession === session else { return }
 
             var patchInfo = Data()
             var systemInfo: NFCISO15693SystemInfo!
@@ -291,36 +317,27 @@ class LibreNFC: NSObject, NFCTagReaderSessionDelegate {
 
             xdrip.trace("NFC:     systemInfo and patchInfo retrieved. Let's try and process them.", log: self.log, category: ConstantsLog.categoryLibreNFC, type: .info)
 
-            // Read FRAM blocks
-            for i in 0 ..< requests {
-                let start = UInt8(i * requestBlocks)
-                let end = UInt8(i * requestBlocks + (i == requests - 1 ? (remainder == 0 ? requestBlocks : remainder) : requestBlocks) - (requestBlocks > 1 ? 1 : 0))
+            var scan = LibreNFCScanRead()
+            while let range = scan.nextRange {
+                guard self.activeSession === session else { return }
                 do {
-                    let blocks = try await readMultipleBlocksAsync(tag: tag, blockRange: NSRange(start ... end))
-                    for j in 0 ..< blocks.count {
-                        dataArray[i * requestBlocks + j] = blocks[j]
+                    let response = try await readMultipleBlocksAsync(tag: tag, blockRange: range)
+                    guard scan.append(response, for: range) else {
+                        xdrip.trace("NFC: incomplete or unexpected block response at %{public}@", log: self.log,
+                                    category: ConstantsLog.categoryLibreNFC, type: .error, range.location.description)
+                        session.invalidate(errorMessage: TextsLibreNFC.nfcErrorMessageScanFailed)
+                        return
                     }
                 } catch {
-                    let debugInfo = "NFC: error while reading multiple blocks (#\(i * requestBlocks) - #\(i * requestBlocks + (i == requests - 1 ? (remainder == 0 ? requestBlocks : remainder) : requestBlocks) - (requestBlocks > 1 ? 1 : 0))): " + error.localizedDescription
-                    xdrip.trace("%{public}@", log: self.log, category: ConstantsLog.categoryLibreNFC, type: .info, debugInfo)
-
+                    xdrip.trace("NFC: block read failed at %{public}@: %{public}@", log: self.log,
+                                category: ConstantsLog.categoryLibreNFC, type: .info,
+                                range.location.description, error.localizedDescription)
                     session.invalidate(errorMessage: TextsLibreNFC.nfcErrorMessageScanFailed)
-                    if i != requests - 1 { return }
+                    return
                 }
             }
 
-            var fram = Data()
-            var msg = ""
-            for (n, data) in dataArray.enumerated() {
-                if data.count > 0 {
-                    fram.append(data)
-                    msg += "NFC: block #\(String(format: "%02d", n))  \(data.reduce("") { $0 + String(format: "%02X", $1) + " " }.dropLast())\n"
-                }
-            }
-            if !msg.isEmpty {
-                xdrip.trace("%{public}@", log: self.log, category: ConstantsLog.categoryLibreNFC, type: .info, String(msg.dropLast()))
-            }
-
+            guard self.activeSession === session else { return }
             self.traceICIdentifier(tag: tag)
             self.traceICManufacturer(tag: tag)
             self.traceICSerialNumber(tag: tag)
@@ -338,10 +355,8 @@ class LibreNFC: NSObject, NFCTagReaderSessionDelegate {
                 return
             }
 
-            self.libreNFCDelegate?.received(sensorUID: sensorUID, patchInfo: patchInfo)
             self.traceSensorUID(sensorUID: sensorUID)
             self.tracePatchInfo(patchInfo: patchInfo)
-            self.libreNFCDelegate?.received(fram: fram)
 
             // Enable streaming
             let subCmd: Subcommand = .enableStreaming
@@ -354,7 +369,11 @@ class LibreNFC: NSObject, NFCTagReaderSessionDelegate {
                 let respLog = "NFC: '" + subCmd.description + " command response " + response.count.description + " bytes : 0x" + response.hexEncodedString() + ", error: nil"
                 xdrip.trace("%{public}@", log: self.log, category: ConstantsLog.categoryLibreNFC, type: .info, respLog)
 
-                if subCmd == .enableStreaming && response.count == 6 {
+                // A completion queued after cancellation must never replace a sensor.
+                guard self.activeSession === session else { return }
+                if scan.publish(sensorUID: sensorUID, patchInfo: patchInfo,
+                                streamingEnabled: subCmd == .enableStreaming && response.count == 6,
+                                to: self.libreNFCDelegate) {
                     self.serialNumber = LibreSensorSerialNumber(withUID: sensorUID, with: LibreSensorType.type(patchInfo: patchInfo.hexEncodedString()))?.serialNumber ?? "unknown"
                     self.macAddress = Data(response.reversed()).hexEncodedString().uppercased()
 
@@ -363,7 +382,6 @@ class LibreNFC: NSObject, NFCTagReaderSessionDelegate {
 
                     session.alertMessage = TextsLibreNFC.scanComplete
                     self.nfcScanSuccessful = true
-                    self.libreNFCDelegate?.streamingEnabled(successful: true)
                 } else {
                     self.libreNFCDelegate?.streamingEnabled(successful: false)
                 }

@@ -9,6 +9,57 @@
 import XCTest
 @testable import xdrip
 
+final class LibreNFCScanReadTests: XCTestCase {
+    private final class Receiver: LibreNFCDelegate {
+        var events = [String]()
+        var frame: Data?
+        func received(sensorUID: Data, patchInfo: Data) { events.append("identity") }
+        func received(fram: Data) { frame = fram; events.append("data") }
+        func streamingEnabled(successful: Bool) { events.append(successful ? "ready" : "failed") }
+        func nfcScanResult(_ result: LibreNFCScanResult) {}
+        func startBLEScanning() {}
+        func nfcScanExpectedDevice(serialNumber: String, macAddress: String) {}
+    }
+
+    private let uid = Data(repeating: 1, count: 8)
+    private let patch = Data(repeating: 2, count: 6)
+    private let blocks = (0..<43).map { Data(repeating: UInt8($0), count: 8) }
+
+    func testMissingOrMalformedLastBlockNeverReplacesTheSensor() throws {
+        var scan = LibreNFCScanRead()
+        let receiver = Receiver()
+        for start in stride(from: 0, to: 42, by: 3) {
+            let range = try XCTUnwrap(scan.nextRange)
+            XCTAssertEqual(range, NSRange(location: start, length: 3))
+            XCTAssertTrue(scan.append(Array(blocks[start..<(start + 3)]), for: range))
+        }
+        let last = try XCTUnwrap(scan.nextRange)
+        XCTAssertEqual(last, NSRange(location: 42, length: 1))
+        for batch in [[], [Data(repeating: 0, count: 7)], [blocks[42], blocks[42]]] {
+            XCTAssertFalse(scan.append(batch, for: last))
+            XCTAssertFalse(scan.publish(sensorUID: uid, patchInfo: patch, streamingEnabled: true, to: receiver))
+        }
+        XCTAssertTrue(receiver.events.isEmpty)
+    }
+
+    func testCompleteReadWaitsForStreamingAndKeepsSameSensorRescanOrder() throws {
+        let receiver = Receiver()
+        for _ in 0..<2 {
+            var scan = LibreNFCScanRead()
+            while let range = scan.nextRange {
+                let batch = Array(blocks[range.location..<NSMaxRange(range)])
+                guard scan.append(batch, for: range) else { return XCTFail("Unexpected request") }
+            }
+            XCTAssertFalse(scan.publish(sensorUID: uid, patchInfo: patch, streamingEnabled: false, to: receiver))
+            XCTAssertTrue(receiver.events.isEmpty)
+            XCTAssertTrue(scan.publish(sensorUID: uid, patchInfo: patch, streamingEnabled: true, to: receiver))
+            XCTAssertEqual(receiver.events, ["identity", "data", "ready"])
+            XCTAssertEqual(receiver.frame, Data(blocks.joined()))
+            receiver.events.removeAll()
+        }
+    }
+}
+
 final class Libre2FrameAssemblerTests: XCTestCase {
     func testConsecutiveFramesCompleteWithoutWaitingForTimeout() {
         var assembler = Libre2FrameAssembler(expectedByteCount: 6)

@@ -13,11 +13,11 @@ import WidgetKit
 // correctly show the view in Smart Stack and CarPlay if possible (>=iOS26)
 @available(iOS 18.0, *)
 struct LiveActivityViewContentActivityFamilies: View {
-    @State var context: ActivityViewContext<XDripWidgetAttributes>
+    let context: ActivityViewContext<XDripWidgetAttributes>
 
     var body: some View {
         LiveActivityViewContentActivityFamiliesState(
-            state: context.state
+            state: context.state, isStale: context.isStale
         )
     }
 }
@@ -26,6 +26,7 @@ struct LiveActivityViewContentActivityFamilies: View {
 @available(iOS 18.0, *)
 struct LiveActivityViewContentActivityFamiliesState: View {
     let state: XDripWidgetAttributes.ContentState
+    var isStale = false
 
     private var carPlayLiveActivityType: CarPlayLiveActivityType {
         state.carPlayLiveActivityType ?? .chart
@@ -63,11 +64,11 @@ struct LiveActivityViewContentActivityFamiliesState: View {
                 HStack(alignment: .center, spacing: 3) {
                     Text("\(state.bgValueStringInUserChosenUnit())\(state.trendArrow()) ")
                         .font(.headline)
-                        .foregroundStyle(state.bgTextColor())
+                        .foregroundStyle(state.bgTextColor(isStale: isStale))
 
                     Text(state.deltaChangeStringInUserChosenUnit())
                         .font(.subheadline)
-                        .foregroundStyle(state.deltaChangeTextColor())
+                        .foregroundStyle(state.deltaChangeTextColor(isStale: isStale))
                         .lineLimit(1)
                 }
                 .padding(.leading, 10)
@@ -139,9 +140,9 @@ struct LiveActivityViewContentActivityFamiliesState: View {
 
     private var basicReadingText: Text {
         Text("\(state.bgValueStringInUserChosenUnit()) \(state.trendArrow())")
-            .foregroundColor(state.bgTextColor())
+            .foregroundColor(state.bgTextColor(isStale: isStale))
             + Text("\u{2003}\(state.deltaChangeStringInUserChosenUnit())")
-            .foregroundColor(state.deltaChangeTextColor())
+            .foregroundColor(state.deltaChangeTextColor(isStale: isStale))
     }
 
     @ViewBuilder

@@ -714,7 +714,7 @@ final class BackupService: @unchecked Sendable {
                     ? BatteryHistoryManager.utcHourStart(for: record.observedAt) : nil
                 guard !ids.contains(record.id), !timestamps.contains(record.observedAt),
                       hour.map({ !percentageHours.contains($0) }) ?? true else { continue }
-                let sample = BatteryHistorySample(context: context)
+                let sample = try BatteryHistorySample(insertingInto: context)
                 sample.id = record.id
                 sample.peripheralAddress = address
                 sample.blePeripheral = peripheral

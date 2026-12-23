@@ -35,7 +35,7 @@ struct LiveActivityViewWithActivityFamily: View {
             case .medium:
                 LiveActivityViewContent(context: context)
             @unknown default:
-                LiveActivityViewContentState(state: context.state)
+                LiveActivityViewContentState(state: context.state, isStale: context.isStale)
             }
         }
     }

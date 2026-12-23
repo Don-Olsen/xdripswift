@@ -47,6 +47,7 @@ import UserNotifications
     private let originalTreatment: TreatmentEntry?
     private let initialTreatmentState: TreatmentEditorInitialState?
     private let localSaveJournal: PenDoseLogJournal
+    private let originalMarker: PenDoseLogJournal.RecoveryMarker?
     private let mealMetadataStore: MealPlanMetadataStore
     private let localSaveOperation = PenDoseLogOperation()
     private let localSaveStartedAt = Date()
@@ -76,6 +77,7 @@ import UserNotifications
             && !UserDefaults.standard.lastBasalInjectionInsulinDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         self.coreDataManager = coreDataManager
         self.localSaveJournal = localSaveJournal
+        self.originalMarker = localSaveJournal.recoveryMarker
         self.mealMetadataStore = mealMetadataStore ?? .shared
         self.localSaveOverride = localSaveOverride
         self.considerMealQuiet = considerMealQuiet
@@ -714,9 +716,10 @@ import UserNotifications
         guard localSaveGateState == .foundPriorEntry ||
                 localSaveGateState == .noLocalEntryHealthUncertain ||
                 localSaveGateState == .uncertainMutationAfterRestart else { return }
-        let completed = localSaveJournal.complete()
-        localSaveGateState = completed ? .ready : .partialOrUnreadable
-        if completed { HealthKitLocalTherapyWriter.shared.retryPending() }
+        guard let coreDataManager else { return }
+        localSaveGateState = localSaveJournal.acknowledge(localSaveGateState, marker: originalMarker,
+                                                          coreDataManager: coreDataManager)
+        if localSaveGateState == .ready { HealthKitLocalTherapyWriter.shared.retryPending() }
     }
 
     private var wouldChangeHealthSyncedTreatmentType: Bool {
@@ -1205,6 +1208,7 @@ struct PenDoseScenarioForecast {
     private let coreDataManager: CoreDataManager
     private let glucoseStore: ManualDoseGlucoseStore
     private let logJournal: PenDoseLogJournal
+    private let originalMarker: PenDoseLogJournal.RecoveryMarker?
     private let metadataStore: MealPlanMetadataStore
     private let profileProvider: () -> PenDoseProfile
     private let sourceReadyOverride: (() -> Bool)?
@@ -1317,6 +1321,7 @@ struct PenDoseScenarioForecast {
         self.reminderMealUUID = reminderMealUUID
         self.glucoseStore = glucoseStore
         self.logJournal = logJournal
+        self.originalMarker = logJournal.recoveryMarker
         self.metadataStore = metadataStore ?? .shared
         self.profileProvider = profileProvider
         self.sourceReadyOverride = sourceReadyOverride
@@ -1464,11 +1469,11 @@ struct PenDoseScenarioForecast {
     }
 
     var logValidationMessage: String? {
-        if isSaving || confirmationDraft != nil { return "Registrerer…" }
-        guard storageGateState == .ready,
-              logJournal.recoveryState(coreDataManager: coreDataManager) == .ready else {
-            return storageGateState.message
-        }
+        if isSaving { return "Registrerer…" }
+        guard storageGateState == .ready else { return storageGateState.message }
+        let current = logJournal.recoveryState(coreDataManager: coreDataManager)
+        guard current == .ready else { return current.message }
+        if confirmationDraft != nil { return "Registrerer…" }
         guard localLoggingIsActive else { return "Lokal logning er ikke klar" }
         let settings = profile.settings
         guard settings.isValid else { return "Kontrollér pen-trin og maksimum" }
@@ -2513,9 +2518,10 @@ struct PenDoseScenarioForecast {
         guard storageGateState == .foundPriorEntry ||
                 storageGateState == .noLocalEntryHealthUncertain ||
                 storageGateState == .uncertainMutationAfterRestart else { return }
-        guard logJournal.complete() else { return }
-        storageGateState = .ready
-        statusMessage = "Den tidligere registrering blev fundet. Kontrollér historikken før en ny behandling."
+        storageGateState = logJournal.acknowledge(storageGateState, marker: originalMarker,
+                                                   coreDataManager: coreDataManager)
+        statusMessage = storageGateState == .ready
+            ? "Du har bekræftet, at du har kontrolleret xDrip og Sundhed." : storageGateState.message
     }
 
     private var parsedCarbs: Double? {
@@ -3055,6 +3061,32 @@ struct PenDoseLogIntent: Codable, Equatable {
         fileManager.fileExists(atPath: mutationFileURL.path) || fileManager.fileExists(atPath: fileURL.path)
     }
 
+    /// Two editors may present the same warning. An acknowledgement belongs
+    /// only to the operation shown when that editor opened.
+    fileprivate enum RecoveryMarker: Equatable {
+        case insertion(String, PenDoseLogOperation)
+        case mutation(String, String)
+    }
+
+    fileprivate var recoveryMarker: RecoveryMarker? {
+        if fileManager.fileExists(atPath: mutationFileURL.path) {
+            guard !fileManager.fileExists(atPath: fileURL.path),
+                  let pending = try? JSONDecoder().decode(PendingMutation.self,
+                      from: Data(contentsOf: mutationFileURL)) else { return nil }
+            return .mutation(pending.processToken, pending.objectURI)
+        }
+        guard fileManager.fileExists(atPath: fileURL.path), let pending = try? readPending() else { return nil }
+        return .insertion(pending.processToken, pending.operation)
+    }
+
+    fileprivate func acknowledge(_ displayed: RecoveryState, marker: RecoveryMarker?,
+                                 coreDataManager: CoreDataManager) -> RecoveryState {
+        let current = recoveryState(coreDataManager: coreDataManager)
+        guard current == displayed else { return current }
+        guard let marker, marker == recoveryMarker, complete() else { return .partialOrUnreadable }
+        return .ready
+    }
+
     func recoveryState(coreDataManager: CoreDataManager) -> RecoveryState {
         if fileManager.fileExists(atPath: mutationFileURL.path) {
             guard let pending = try? JSONDecoder().decode(PendingMutation.self,
@@ -3231,7 +3263,7 @@ struct PenDoseLogIntent: Codable, Equatable {
                 nsManagedObjectContext: context)
             bolus.localTreatmentUUID = operation.bolusUUID
             if manualWithoutCurrentSuggestion {
-                bolus.notes = "Manuelt logget uden aktuelt kontrolleret forslag"
+                bolus.notes = TreatmentEntry.manualWatchBolusNote
             }
             bolus.createdAt = knownAt
             bolus.modifiedAt = knownAt
