@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4407:start -->
+### TestFlight 7.1.1 (4407)
+
+- Kildecommit og tag: `219fad1aa003d483c3faf62b562d8c3d6ba34ef3` / `testflight-7.1.1-4407`.
+- Tests: 2338/2338 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-23T08:54:29.371267+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/51e09ab7-4561-4c9b-b6de-c6fb951d76e2).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4407:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Hjem, Mad og Insulin efter 4406
 
 På Hjem åbner Mad biblioteket, Kamera åbner Madfoto, og Insulin viser
