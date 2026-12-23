@@ -10,6 +10,8 @@ const question = "Hvad viser prognosen om en halv time?";
 const plate = { foods: [{ name: "Blåbær", partial: false, uncertain: false },
   { name: "Syrnet mælk", partial: false, uncertain: true }], isolated: false };
 const headers = { authorization: "Bearer " + env.RELAY_TOKEN, "content-type": "application/json" };
+const portions = { headers: { ...headers, "X-Meal-Portions": "1" } };
+const biscuit = { name: "småkage", partial: false, uncertain: false, visibleGrams: 18, pieces: 2 };
 const calls = [];
 let response;
 function completed(result) {
@@ -58,6 +60,80 @@ test("meal prompt separates sides without counting the same food twice", async (
   assert.match(instructions, /side dishes/);
   assert.match(instructions, /Never list both a dish and its components/);
   assert.match(instructions, /No amounts, nutrition, brand guesses or hidden ingredients/);
+});
+
+test("portion mode asks for one total per food in the same JPEG call and adds its own version", async () => {
+  response = completed({ foods: [{ ...biscuit, name: "smaakage" }], isolated: true });
+  assert.deepEqual(await send({ image }, 200, {}, portions),
+    { foods: [biscuit], isolated: false, portionVersion: 1 });
+  assert.equal(calls.length, 1);
+  const { options } = calls[0];
+  assert.equal(options.headers["x-meal-portions"], undefined);
+  const { input, instructions, text, store } = JSON.parse(options.body);
+  assert.equal(store, false);
+  assert.deepEqual(input, [{ role: "user", content: [{ type: "input_image", image_url: "data:image/jpeg;base64," + image }] }]);
+  assert.match(instructions, /TOTAL edible mass/);
+  assert.doesNotMatch(instructions, /No amounts/);
+  assert.match(instructions, /Ignore text, package weights and scale displays/);
+  assert.equal(text.format.strict, true);
+  const schema = text.format.schema;
+  assert.deepEqual(schema.required, ["foods", "isolated"]);
+  const item = schema.properties.foods.items;
+  assert.equal(item.additionalProperties, false);
+  assert.deepEqual(item.required, ["name", "partial", "uncertain", "visibleGrams", "pieces"]);
+  for (const [field, maximum] of [["visibleGrams", 1000], ["pieces", 99]]) {
+    assert.deepEqual(item.properties[field].anyOf, [{ type: "integer", minimum: 1, maximum }, { type: "null" }]);
+  }
+});
+
+test("partial and uncertain foods cannot gain whole-piece counts, missing values stay null", async () => {
+  for (const [input, expected, isolated] of [
+    [{ visibleGrams: 1, pieces: 1 }, { visibleGrams: 1, pieces: 1 }, true],
+    [{ visibleGrams: 1000, pieces: 99 }, { visibleGrams: 1000, pieces: 99 }, false],
+    [{ visibleGrams: null, pieces: null }, { visibleGrams: null, pieces: null }, true],
+    [{ partial: true }, { pieces: null }, false],
+    [{ uncertain: true }, { visibleGrams: null, pieces: null }, false]
+  ]) {
+    const food = { ...biscuit, ...input };
+    response = completed({ foods: [food], isolated: true });
+    assert.deepEqual(await send({ image }, 200, {}, portions),
+      { foods: [{ ...food, ...expected }], isolated, portionVersion: 1 });
+  }
+  response = completed({ foods: [], isolated: true });
+  assert.deepEqual(await send({ image }, 200, {}, portions), { foods: [], isolated: false, portionVersion: 1 });
+});
+
+test("versioned portions reject invalid numbers, missing fields, unexpected data and duplicate foods", async () => {
+  for (const field of ["visibleGrams", "pieces"]) {
+    for (const value of [0, -1, 1.5, "12", true, {}, [], undefined, field === "pieces" ? 100 : 1001]) {
+      response = completed({ foods: [{ ...biscuit, [field]: value }], isolated: false });
+      await send({ image }, 502, {}, portions);
+    }
+  }
+  for (const invalid of [
+    { foods: [biscuit], isolated: false, portionVersion: 1 },
+    { foods: [biscuit, { ...biscuit, name: "smaakage" }], isolated: false },
+    { foods: [{ ...biscuit, carbs: 10 }], isolated: false },
+    { foods: [{ ...biscuit, grams: 20 }], isolated: false },
+    plate
+  ]) {
+    response = completed(invalid);
+    await send({ image }, 502, {}, portions);
+  }
+});
+
+test("new fields are never accepted in legacy mode or for forecast requests", async () => {
+  for (const version of [undefined, "0", "1, 1", "2"]) {
+    const options = version ? { headers: { ...headers, "X-Meal-Portions": version } } : {};
+    response = completed({ foods: [biscuit], isolated: true });
+    await send({ image }, 502, {}, options);
+    response = completed(plate);
+    assert.deepEqual(await send({ image }, 200, {}, options), plate);
+  }
+  response = completed({ minutes: 30 });
+  assert.deepEqual(await send({ question }, 200, {}, portions), { minutes: 30 });
+  response = completed({ minutes: 30, portionVersion: 1 });
+  await send({ question }, 502, {}, portions);
 });
 
 test("only fixed endpoint and validated JPEG are forwarded, no user headers", async () => {

@@ -61,7 +61,8 @@ struct AutomaticMealPhoto {
     /// The user chose to type portions before the device finished. Do not
     /// prefill grams from defaults, prior portions or unchecked depth.
     static func manualPortions(for names: [FoodPlateItem]) -> FoodReview {
-        let items = FoodPlateRecognition.combiningAutomaticItems(names, local: [])
+        var items = FoodPlateRecognition.combiningAutomaticItems(names, local: [])
+        for index in items.indices { items[index].imagePortion = nil }
         var draft = FoodReview(label: .init(), meals: [], items: items)
         for i in draft.lines.indices { draft.lines[i].quantity = "" }
         return draft
@@ -382,7 +383,8 @@ struct FoodReviewView: View {
     }
 
     private var mealNameField: some View {
-        let proposed = review.reviewedMeal()?.name
+        let proposed = review.reviewedMeal()?.name ??
+            (review.lines.count == 1 ? review.lines.first?.pieceGuide?.title : nil)
         return TextField("Navn på måltidet", text: $review.title,
                          prompt: Text(proposed ?? "Navn på måltidet (valgfrit)")
                             .foregroundColor(proposed == nil ? .secondary : .primary), axis: .vertical)
@@ -476,6 +478,9 @@ struct FoodReviewView: View {
                         }
                     }
                     ingredientRows
+                    if editingFavorite == nil, !addingFromCamera, let original = review.original {
+                        Section { SimilarMealHistoryRow(meal: original).id(original.id) }
+                    }
                     if logFoodOnly != nil, editingFavorite == nil, !addingFromCamera,
                        let meal = review.reviewedMeal(forCalculator: true) {
                         insulinAction(meal)
@@ -787,6 +792,15 @@ struct FoodReviewView: View {
                             expandedIngredients.remove(line.id)
                         }
                     }
+                }
+                if !review.isPackage, let product = line.matchingProduct(in: dishes) {
+                    Button {
+                        review.choosePhotoProduct(lineID: line.id, in: dishes)
+                    } label: {
+                        Label("Brug varen fra Min mad · " + product.name, systemImage: "barcode")
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.borderless)
                 }
             }
             if editingFavorite == nil || !review.isPackage { addIngredientButton }
@@ -1192,7 +1206,12 @@ struct FoodChoiceLabel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(reference.name)
+            Text(FoodPieceGuide.guide(for: reference.foodID)?.title ?? reference.name)
+            if let guide = FoodPieceGuide.guide(for: reference.foodID) {
+                let sizes = guide.weights.map(String.init).joined(separator: " / ")
+                Text((guide.generalCookie ? "Småkage" : "1 stk.") + " · ca. " + sizes + " g")
+                    .font(.subheadline.weight(.medium))
+            }
             Text(PenDoseDisplayFormatter.carbs(reference.carbsPer100g) + " g kulhydrat pr. 100 g")
                 .font(.subheadline).foregroundStyle(Color(uiColor: .secondaryLabel))
         }
@@ -1256,6 +1275,126 @@ extension FoodLine {
     }
 }
 
+/// Piece examples are a one-tap alternative to entering the total weight.
+/// The stepper only edits a size selected by the user, never a photo total.
+private struct FoodPieceChoices: View {
+    @Binding var line: FoodLine
+    let guide: FoodPieceGuide
+    let selected: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+        VStack(alignment: .leading, spacing: 8) {
+            if guide.generalCookie || line.pieceSelection == nil {
+                Text(guide.generalCookie ? "Som en almindelig småkage · DTU" : "Vægt pr. stk. · DTU")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            layout {
+                ForEach(guide.weights, id: \.self) { grams in
+                    let active = line.pieceSelection?.grams == grams
+                    Button {
+                        line.choosePieces(grams: grams, count: line.pieceSelection?.count ?? 1)
+                        selected()
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text(guide.label(for: grams)).font(.subheadline.weight(.medium))
+                            Text("ca. \(grams) g").font(.footnote.monospacedDigit())
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(Color.accentColor.opacity(active ? 0.21 : 0.09), in: RoundedRectangle(cornerRadius: 12))
+                        .overlay {
+                            if active { RoundedRectangle(cornerRadius: 12).stroke(Color.accentColor) }
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .accessibilityIdentifier("food.piece.\(grams)")
+                }
+            }
+            if let piece = line.pieceSelection {
+                Stepper(value: Binding(get: { line.pieceSelection?.count ?? 1 }, set: {
+                    line.choosePieces(grams: piece.grams, count: $0)
+                }), in: 1...99) {
+                    Text("\(piece.count) stk. à ca. \(piece.grams) g")
+                        .font(.subheadline.monospacedDigit())
+                }
+                .accessibilityIdentifier("food.pieceCount")
+            }
+        }
+        .padding(.bottom, 6)
+    }
+}
+
+private struct FoodWeightReview: View {
+    @Binding var line: FoodLine
+    let done: () -> Void
+
+    var body: some View {
+        if line.quantity.isEmpty {
+            if let scale = line.scaleGrams {
+                Button {
+                    line.confirmScaleWeight()
+                    done()
+                } label: {
+                    Label("Ja, \(scale) g er kun maden", systemImage: "scalemass")
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                Text("Tjek vægtens display. Er skålen medregnet, så skriv madens vægt selv.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else if line.weightConflict {
+                Label("Tjek portionen. Skønnene er usikre.", systemImage: "exclamationmark.triangle")
+                    .font(.subheadline).foregroundStyle(.orange)
+            }
+            if let proposal = line.proposal,
+               [.photo, .vision, .depth].contains(proposal.source),
+               line.pieceGuide != nil || line.weightConflict || line.isPartialFruit || line.scaleGrams != nil {
+                Button {
+                    line.chooseFraction(1)
+                    done()
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Brug " + proposal.source.rawValue + " · ca. " +
+                             PenDoseDisplayFormatter.carbs(proposal.fullGrams) + " g i alt")
+                        if let carbs = line.declaration?.grams(for: proposal.fullGrams) {
+                            Text(FoodReviewView.estimatedCarbsText(carbs) + " kulhydrat")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+            }
+        } else if line.canConfirmWeight {
+            Button {
+                line.confirmTypedWeight()
+                done()
+            } label: {
+                Label("Jeg har vejet portionen", systemImage: "scalemass")
+                    .font(.subheadline).frame(minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+        }
+        if let history = line.history {
+            if let usual = history.typical, !line.confirmedWeight, line.scaleGrams == nil,
+               line.quantity.isEmpty || line.portionSource != nil, FoodLine.number(line.quantity) != usual {
+                Button("Brug din typiske portion · " + PenDoseDisplayFormatter.carbs(usual) + " g") {
+                    line.useTypicalPortion()
+                    done()
+                }
+                .buttonStyle(.borderless)
+            }
+            if let error = history.meanError {
+                Text("Gennemsnitlig afvigelse fra vægten · " + PenDoseDisplayFormatter.carbs((error * 10).rounded() / 10) +
+                     " g ved \(history.comparisons) sammenligninger")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 private struct MealIngredientRow: View {
     @Binding var line: FoodLine
     @Binding var requestedPortion: UUID?
@@ -1289,7 +1428,7 @@ private struct MealIngredientRow: View {
                 }
                 ForEach(line.servingChoices, id: \.0) { choice in
                     let amount = PenDoseDisplayFormatter.profileInput(choice.1)
-                    Button(choice.0 + (line.unit == .g ? " · ca. " + amount + " g" : "")) { line.quantity = amount }
+                    Button(choice.0 + (line.unit == .g ? " · ca. " + amount + " g" : "")) { line.chooseServing(choice.1) }
                 }
                 Button(action: replace) { Label("Skift vare", systemImage: "arrow.triangle.2.circlepath") }
                 Button(action: edit) { Label("Næringsindhold", systemImage: "info.circle") }
@@ -1303,19 +1442,25 @@ private struct MealIngredientRow: View {
                             Image(uiImage: image).resizable().scaledToFill().frame(width: 36, height: 36)
                                 .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
                         }
-                        Text(line.name.isEmpty ? "Vare" : line.name).font(.headline).foregroundStyle(.primary)
+                        Text(line.name.isEmpty ? "Vare" : line.servingName).font(.headline).foregroundStyle(.primary)
                         Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(Color.accentColor)
                     }
-                    if let source = line.portionSource {
+                    if line.confirmedWeight {
+                        Label("Vejet", systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary)
+                    } else if let source = line.portionSource {
                         Text(source.rawValue).font(.footnote).foregroundStyle(.secondary)
+                        if let count = line.visibleCount, source == .vision {
+                            Text("Foto · \(count) stk. i alt").font(.footnote).foregroundStyle(.secondary)
+                        }
                         if let pieces = line.pieceLabel, source == .photo,
                            FoodLine.number(line.quantity) == line.proposal?.fullGrams {
                             Text(pieces).font(.footnote).foregroundStyle(.secondary)
                         }
-                    } else if line.proposal != nil && line.part != nil {
+                    } else if (line.proposal != nil || line.pieceGuide != nil) && line.part != nil {
                         Text("Indtastet vægt").font(.footnote).foregroundStyle(.secondary)
                     } else if line.quantity.isEmpty {
-                        Text(line.unit == .portion ? "Angiv antal" : "Angiv mængde")
+                        Text(line.pieceGuide != nil ? "Vælg størrelse eller skriv gram" :
+                             (line.unit == .portion ? "Angiv antal" : "Angiv mængde"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if line.unit == .g && FoodReference.lookup(line.name)?.usesPeeledCitrusWeight == true {
@@ -1360,6 +1505,16 @@ private struct MealIngredientRow: View {
         .task(id: requestedPortion) {
             if requestedPortion == line.id { focused = true; requestedPortion = nil }
         }
+        FoodWeightReview(line: $line) { focused = false }
+        if line.quantity.isEmpty, !line.isPartialFruit, line.scaleGrams == nil {
+            if line.comparisonIsPrior, let weight = line.comparison, line.history?.typical == nil {
+                portionAlternative(weight)
+            }
+        }
+        if let guide = line.pieceGuide,
+           (line.quantity.isEmpty && line.scaleGrams == nil) || line.pieceSelection != nil {
+            FoodPieceChoices(line: $line, guide: guide) { focused = false }
+        }
         if let apple = line.wholeAppleEstimate {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Helt æble · LiDAR ca. " + PenDoseDisplayFormatter.carbs(apple.wholeGrams) + " g")
@@ -1383,6 +1538,7 @@ private struct MealIngredientRow: View {
             line.pieceLabel.map { "standard for " + $0 } ?? "standardportion"
         return Button("Brug " + PenDoseDisplayFormatter.carbs(weight) + " g · " + basis) {
             line.chooseComparedWeight()
+            focused = false
         }
         .buttonStyle(.borderless).font(.subheadline)
         .frame(minHeight: 44, alignment: .leading)

@@ -199,6 +199,9 @@ struct RootHomeForecastInformationView: View {
                     if let coreDataManager {
                         HomeForecastAccuracyPanel(manager: coreDataManager, unit: information.unit)
                     }
+                    HealthDayLink()
+                        .padding(.horizontal, 14).padding(.vertical, 6)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                     if isCurrent && information.isCurrent(at: Date()) {
                         ForecastQuestionView(answer: { minutes in
                             guard isCurrent else { return nil }

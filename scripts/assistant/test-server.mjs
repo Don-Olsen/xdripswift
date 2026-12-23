@@ -62,6 +62,24 @@ test("TLS proxy, fixed endpoint and bearer required, authenticated ping stays lo
   assert.equal(upstream.mock.callCount(), 0);
 });
 
+test("the HTTP adapter negotiates portions per photo and preserves legacy requests", async t => {
+  const { send, upstream } = await fixture(t);
+  const image = Buffer.from([255, 216, 255, 224, 0, 2, 255, 217]).toString("base64");
+  const food = { name: "småkage", partial: false, uncertain: false };
+  const serving = { ...food, visibleGrams: 9, pieces: 1 };
+  upstream.mock.mockImplementation(async (_, options) => {
+    const { text } = JSON.parse(options.body);
+    const foods = [text.format.name === "visible_portions" ? serving : food];
+    return Response.json({ status: "completed", output: [{ type: "message", role: "assistant",
+      content: [{ type: "output_text", text: JSON.stringify({ foods, isolated: true }) }] }] });
+  });
+  const photo = [JSON.stringify({ image })];
+  assert.deepEqual(await send(200, { headers: { ...headers, "X-Meal-Portions": "1" } }, photo),
+    { foods: [serving], isolated: true, portionVersion: 1 });
+  assert.deepEqual(await send(200, {}, photo), { foods: [food], isolated: true });
+  assert.equal(upstream.mock.callCount(), 2);
+});
+
 test("chunked and declared oversized bodies are rejected, rate limit spans clients", async t => {
   const { send, upstream } = await fixture(t);
   const large = Buffer.alloc(1_000_101, 32);

@@ -100,6 +100,155 @@ import SwiftUI
         XCTAssertTrue(try store.meals().isEmpty)
     }
 
+    func testWeighedSamplesNeedConfirmedNetAndSuccessfulUncorrectedLog() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PenFavoriteMealStore(defaults: defaults)
+        let item = FoodPlateItem(name: "småkage", imagePortion: .init(grams: 15, count: 1))
+        var first = FoodReview(label: .init(scaleGrams: 10), meals: [], items: [item])
+        XCTAssertNil(first.reviewedMeal())
+        first.lines[0].confirmScaleWeight()
+        XCTAssertEqual(first.lines[0].quantity, "10")
+        XCTAssertEqual(first.lines[0].weighing?.estimate, 15)
+        let recorded = try XCTUnwrap(first.reviewedMeal(forCalculator: true))
+        XCTAssertTrue(try store.meals().isEmpty)
+        try store.rememberFood(recorded, original: nil, loggedGrams: recorded.grams, loggedKind: .normal)
+        var next = FoodReview(label: .init(), meals: try store.meals(), items: [item])
+        XCTAssertNil(next.lines[0].history)
+        XCTAssertEqual(next.lines[0].quantity, "15")
+        XCTAssertFalse(next.lines[0].canConfirmWeight)
+        next.lines[0].quantity = "12"
+        XCTAssertNil(next.lines[0].weighing)
+        next.lines[0].confirmTypedWeight()
+        let second = try XCTUnwrap(next.reviewedMeal(forCalculator: true))
+        try store.rememberFood(second, original: next.original, loggedGrams: second.grams, loggedKind: .normal)
+        let dishes = try store.meals()
+        XCTAssertEqual(dishes.count, 1)
+        XCTAssertEqual(dishes[0].weighings?.count, 2)
+        var final = FoodReview(label: .init(), meals: dishes, items: [item])
+        XCTAssertEqual(final.lines[0].history?.meanError, 4)
+        XCTAssertEqual(final.lines[0].history?.typical, 11)
+        XCTAssertEqual(final.lines[0].quantity, "15")
+        final.lines[0].useTypicalPortion()
+        XCTAssertEqual(final.lines[0].quantity, "11")
+        XCTAssertNil(final.lines[0].weighing)
+        let pair = FoodPlateItem(name: "småkager", imagePortion: .init(grams: 22, count: 2))
+        let otherCount = FoodReview(label: .init(), meals: dishes, items: [pair])
+        XCTAssertNil(otherCount.lines[0].history)
+        next.lines[0].quantity = "22"
+        XCTAssertFalse(next.lines[0].confirmedWeight)
+        var wrong = FoodReview(label: .init(scaleGrams: 23), meals: dishes, items: [item, .init(name: "Æble")])
+        XCTAssertNil(wrong.lines[0].scaleGrams)
+        wrong.lines[0].quantity = "16"
+        wrong.lines[0].confirmTypedWeight()
+        let edited = try XCTUnwrap(wrong.reviewedMeal(forCalculator: true))
+        try store.rememberFood(edited, original: nil, loggedGrams: edited.grams + 1, loggedKind: .normal)
+        XCTAssertNil(try store.meals().last?.weighings)
+    }
+
+    func testSavedLabelIsExplicitAndKeepsOnlyVisibleAmount() throws {
+        let food = FoodPortion(barcode: "4006381333931", parts: [
+            .init(name: "Skyr", basis: .init(carbs: 4, amount: 100, unit: .g), quantity: 250)])
+        let product = PenFavoriteMeal(name: "Test Skyr", grams: 10, kind: .normal, food: food)
+        let photo = FoodPlateItem(name: "Skyr", imagePortion: .init(grams: 170, count: nil))
+        var draft = FoodReview(label: .init(), meals: [product], items: [photo])
+        let line = draft.lines[0]
+        XCTAssertEqual(line.matchingProduct(in: [product]), product)
+        XCTAssertNil(line.matchingProduct(in: [product, product]))
+        XCTAssertNil(draft.original)
+        draft.choosePhotoProduct(lineID: line.id, in: [product])
+        XCTAssertEqual(draft.lines[0].name, product.name)
+        XCTAssertEqual(draft.lines[0].quantity, "170")
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 6.8)
+        XCTAssertNil(draft.reviewedMeal()?.food?.barcode)
+    }
+
+    func testPieceWeightAlwaysNeedsAChoiceAndUsesSelectedNumberOnlyOnce() throws {
+        var draft = FoodReview(label: .init(), meals: [], items: [.init(name: "småkager", count: 6)])
+        XCTAssertEqual(draft.lines[0].pieceGuide?.weights, [3, 9, 15])
+        XCTAssertNil(draft.reviewedMeal())
+        XCTAssertEqual(draft.lines[0].quantity, "")
+        draft.lines[0].choosePieces(grams: 9, count: 1)
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 5.57)
+        XCTAssertEqual(draft.reviewedMeal()?.name, "Småkage")
+        XCTAssertEqual(draft.reviewedMeal()?.food?.parts.first?.name, "Småkage, uspec.")
+        XCTAssertEqual(draft.lines[0].portionSource, .piece)
+        draft.lines[0].choosePieces(grams: 9, count: 2)
+        XCTAssertEqual(draft.lines[0].quantity, "18")
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 11.14)
+        draft.lines[0].choosePieces(grams: 3, count: 2)
+        XCTAssertEqual(draft.lines[0].quantity, "6")
+        let before = draft.lines[0]
+        for (weight, count) in [(65, 1), (3, 0), (3, 100), (3, Int.max)] {
+            draft.lines[0].choosePieces(grams: weight, count: count)
+            XCTAssertEqual(draft.lines[0], before)
+        }
+        draft.lines[0].quantity = "12,5"
+        XCTAssertNil(draft.lines[0].pieceSelection)
+        XCTAssertNil(draft.lines[0].portionSource)
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 7.74)
+    }
+
+    func testSwappingCookieSizeOrFoodCannotRetainAnotherEstimate() throws {
+        var draft = FoodReview(label: .init(), meals: [], items: [.init(name: "småkage", estimatedGrams: 10)])
+        let cookie = try XCTUnwrap(FoodReference.lookup("cookie"))
+        draft.choosePhotoAlternative(cookie, meals: [])
+        XCTAssertNil(draft.lines[0].proposal)
+        XCTAssertNil(draft.reviewedMeal())
+        XCTAssertEqual(draft.lines[0].pieceGuide?.weights, [10, 20, 65])
+        draft.lines[0].choosePieces(grams: 20, count: 2)
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 23.36)
+        let id = draft.lines[0].id
+        draft.replaceFood(lineID: id, with: try XCTUnwrap(FoodReference.lookup("pebernød")))
+        XCTAssertEqual(draft.lines[0].quantity, "")
+        XCTAssertNil(draft.lines[0].pieceSelection)
+        draft.lines[0].choosePieces(grams: 2, count: 1)
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 1.34)
+        draft.lines[0].quantity = "18"
+        draft.replaceFood(lineID: id, with: cookie)
+        XCTAssertEqual(draft.lines[0].quantity, "18")
+        XCTAssertNil(draft.lines[0].portionSource)
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 10.51)
+    }
+
+    func testPieceGuideIsUnavailableForPartialFoodProductsAndCustomDeclarations() throws {
+        var item = FoodPlateItem(name: "cookie")
+        item.applyPhotoPortion(grams: nil, partialFruit: true)
+        var draft = FoodReview(label: .init(), meals: [], items: [item])
+        XCTAssertNil(draft.lines[0].pieceGuide)
+        draft.lines[0].choosePieces(grams: 20, count: 1)
+        XCTAssertNil(draft.reviewedMeal())
+        let cookie = try XCTUnwrap(FoodReference.lookup("cookie"))
+        var manual = FoodLine(ingredient: cookie)
+        XCTAssertTrue(manual.quantity.isEmpty)
+        XCTAssertEqual(manual.pieceGuide?.weights, [10, 20, 65])
+        manual.carbs = "70"
+        XCTAssertNil(manual.pieceGuide)
+        XCTAssertNil(FoodLine(name: cookie.name, basis: .init(carbs: 58.4, amount: 100, unit: .g)).pieceGuide)
+        var bread = FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("Rugbrød med frø og kerner")))
+        bread.chooseServing(50)
+        XCTAssertEqual(bread.portionSource, .standard)
+        XCTAssertNil(bread.pieceGuide)
+    }
+
+    func testSmallStoredPortionIsOptionalEvenWithoutAWeightFromTheNewPhoto() throws {
+        var draft = FoodReview(label: .init(), meals: [], items: [.init(name: "mariekiks"), .init(name: "Agurk")])
+        draft.lines[0].quantity = "4"
+        let meal = try XCTUnwrap(draft.reviewedMeal())
+        var fresh = FoodReview(label: .init(), meals: [meal], items: [.init(name: "mariekiks")])
+        XCTAssertTrue(fresh.lines[0].comparisonIsPrior)
+        XCTAssertEqual(fresh.lines[0].comparison, 4)
+        XCTAssertNil(fresh.reviewedMeal())
+        fresh.lines[0].chooseComparedWeight()
+        XCTAssertEqual(fresh.lines[0].portionSource, .previous)
+        XCTAssertEqual(fresh.reviewedMeal()?.grams, 2.90)
+        let saved = try XCTUnwrap(fresh.reviewedMeal())
+        let repeated = FoodReview(label: .init(), meals: [saved], items: [.init(name: "mariekiks")])
+        XCTAssertEqual(repeated.lines[0].proposal?.source, .previous)
+        XCTAssertNil(repeated.reviewedMeal())
+    }
+
     func testShownPortionSourceAndPrecisionFollowTheSelectedAmount() throws {
         var draft = FoodReview(label: .init(), meals: [], items: [.init(name: "Æble, råt", estimatedGrams: 150)])
         XCTAssertEqual(draft.lines[0].portionSource, .photo)
@@ -1212,6 +1361,17 @@ import SwiftUI
             }, cancel: {}, retake: { _ in }, select: { _, _ in XCTFail("Opening the photo review must not select a meal") })
         }
         try await capture(reviewScreen(draft), size: CGSize(width: 375, height: 812), name: "ToMadvarer")
+        let biscuits = FoodPlateItem(name: "småkager", imagePortion: .init(grams: 18, count: 2))
+        let automatic = FoodReview(label: .init(), meals: [], items: [biscuits])
+        try await capture(reviewScreen(automatic), size: CGSize(width: 375, height: 812), name: "AutoVaegt")
+        let net = FoodReview(label: .init(scaleGrams: 21), meals: [], items: [biscuits])
+        try await capture(reviewScreen(net), size: CGSize(width: 375, height: 812), name: "NettoVaegt")
+        var biscuit = FoodReview(label: .init(), meals: [], items: [.init(name: "småkage")])
+        try await capture(reviewScreen(biscuit), size: CGSize(width: 375, height: 812), name: "Smaakage")
+        biscuit.lines[0].choosePieces(grams: 9, count: 2)
+        try await capture(reviewScreen(biscuit), size: CGSize(width: 375, height: 812), name: "ToSmaakager")
+        try await capture(reviewScreen(biscuit).dynamicTypeSize(.accessibility2),
+                          size: CGSize(width: 320, height: 690), name: "SmaakageStor")
         let photo = FoodReviewView(review: draft, dishes: [], preview: crop, assistant: { binding in
             AnyView(Button("Få et ekstra forslag") { XCTFail("Photo review must not request analysis on its own") }
                 .onAppear {

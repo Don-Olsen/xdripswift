@@ -1,3 +1,26 @@
+### 23. december 2026 · Portionsskøn, køkkenvægt og forrige måltid
+
+- Madfoto kan nu modtage et skøn for hele den synlige spiselige mængde af hver vare og et eventuelt antal. Telefonen beregner stadig kulhydrat lokalt. En brugbar LiDAR-måling har forrang ved entydig matchning. Ved uenighed om vægten kræves et valg. Antal ganges aldrig på en anslået total.
+- Kameraet kan hjælpe med vinklen, afstanden og lyset. Et tydeligt display på en køkkenvægt kan foreslås ved én vare. Brugeren skal bekræfte nettovægten. Bekræftede vejninger kan efter logning bruges til sammenligning og forslag til egen portion. En entydigt genkendt gemt vare kan vælges. »Hvordan gik det sidst?« viser tidligere registrering og tilgængelig kurve og aktivitet for samme gemte ret. Dosisreglerne er uændrede.
+- Den private server er opdateret efter sikkerhedskopiering. Ældre appversioner får fortsat svar uden vægt. Alle 20 servertest bestod lokalt og på serveren. En rigtig forespørgsel gennem serveren med en syntetisk tegning af to småkager gav to styk og 30 g i alt på 2,1 sekunder. Det afprøver forbindelsen og svarformatet. Tegningen har ingen kendt vægt.
+- Foreløbig bestod alle 2.416 XCTest. Visninger for automatisk portionsskøn, nettovægt og delvis frugt er gennemgået i simulatoren. Der mangler afprøvning med mad af kendt vægt, fysiske vægtdisplays og kamera på iPhone.
+- Første udgivelsestest stoppede før upload. Testen af en midlertidig insulinændring sammenlignede to forskellige tidsvinduer. Afrunding til millisekunder kan placere en post uden for det første vindue. Testen bruger nu samme faste interval før og efter redigeringen og stiller fortsat samme krav til både journal og behandlingslager. Kun testen er rettet.
+
+### 23. december 2026 · Første lokale forsøg med portionsvalg efter build 4409
+
+- Madfoto og søgning genkender flere navne på småkager og kiks. Samme Frida-vare kan bevare telefonens fotoskøn ved forskel på ental og flertal. Når navnene kommer fra OpenAI, kræver et sådant skøn stadig en entydig matchning af hele tallerkenen på telefonen. Serveren leverer ingen vægt.
+- Ved de omfattede varer vælger brugeren et skøn for hele portionen, en størrelse med antal eller indtaster den samlede vægt. Antallet anvendes kun på en aktivt valgt stykvægt. Kilden til størrelser er [DTU's portionstabel](https://backend.orbit.dtu.dk/ws/portalfiles/portal/54035130/maal_vaegt_portionsstoerrelser_marts_13.pdf#page=47). Fridas 100 g er fortsat deklarationsgrundlaget. Varer i stykker og delvise portioner behandles forskelligt.
+- En entydigt gemt ingrediensvægt kan vælges ved manglende fotoskøn. Madfoto registrerer fortsat ikke et måltid automatisk. Ingen ændring af LiDAR, serveraftale eller dosisregler.
+- Lokalt bestod 2.404 af 2.404 XCTest, 285 Python-test, 15 servertest med simulerede svar og begge simulatorbuilds. Skærmbilleder af størrelsesvalg og antal er gennemgået i simulatoren, også med stor tekst. Et nyt foto på fysisk iPhone og et rigtigt OpenAI-svar er endnu ikke afprøvet med ændringen.
+
+### 23. december 2026 · Automatisk dagsoversigt i Apple Sundhed efter build 4409
+
+- Hjem → Gåtur → Apple Sundhed → Hent automatisk fra Sundhed. Oversigten findes også i indstillingerne og under Forklar kurven. Brugeren vælger læseadgang i iOS. På iOS 27 omfatter forespørgslen 42 måletyper samt søvn og træningspas. Ældre systemer får de understøttede typer.
+- Ved første tilslutning slås gåture til prognosekontrol også til, medmindre brugeren selv har valgt noget andet. Turenes start og slut gemmes lokalt i op til 90 dage. Den separate kontakt slår importen fra og fjerner de hentede ture. Medicinhistorik er fortsat et særskilt valg.
+- Dagsoversigten læser ingen insulindoser eller medicin og opretter ingen behandlinger. Insulin, kulhydrater, dosering, alarmer og prognosens beregning er uændrede. Dagsoversigtens målinger bliver i hukommelsen på telefonen. Ingen videresendelse til OpenAI eller Nightscout.
+- Mens xDrip er aktiv, samles ændringer fra Sundhed i op til fem minutter. En ny pulsmåling kan opdateres uden at genlæse gåhistorikken. Ved genåbning hentes dagens data automatisk. Ingen ny baggrundslevering eller GPS. Tidligere dage hentes efter valg. Ved dataskift følger oversigten telefonens lokale kalender.
+- Lokal kontrol 23. december med `local-build.sh release-test` bestod. 2.395 af 2.395 XCTest bestået inklusive 22 nye test og 64 eksisterende test af behandlingsimport. Ingen test blev sprunget over. Også 285 Python-test og begge simulatorbuilds bestod. iOS-tilladelser, opdatering fra et rigtigt ur, tilbagekaldt adgang og strømforbrug mangler afprøvning på fysisk telefon.
+
 <!-- testflight-7.1.1-4409:start -->
 ### TestFlight 7.1.1 (4409)
 

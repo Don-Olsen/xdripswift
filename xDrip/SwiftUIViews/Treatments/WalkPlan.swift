@@ -333,9 +333,7 @@ struct WalkEditor: View {
                     options
                 }
                 Section {
-                    NavigationLink { WalkHealthHistoryView() } label: {
-                        Label("Gåture og medicin", systemImage: "heart.text.square")
-                    }
+                    HealthDayLink()
                     let walks = store.diary.completed(at: Date())
                     if !walks.isEmpty {
                         DisclosureGroup("Seneste gåture") {

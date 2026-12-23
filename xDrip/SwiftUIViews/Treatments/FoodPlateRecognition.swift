@@ -19,6 +19,14 @@ struct FoodPlateItem: Hashable, Sendable {
     var needsIdentityChoice = false
     var thumbnail: Data? = nil
     var isPartialFruit = false
+    // Kept distinct from on-device estimates. Grams always cover all visible
+    // pieces together. A count is context, never a multiplier.
+    struct ImagePortion: Hashable, Sendable {
+        let grams: Int?
+        let count: Int?
+    }
+    var imagePortion: ImagePortion?
+    var portionDisagreement = false
 
     /// Keep a cut portion distinct even when the model uses the whole fruit's name.
     mutating func applyPhotoPortion(grams: Int?, partialFruit: Bool) {
@@ -91,10 +99,20 @@ enum FoodPlateRecognition {
         return remote.map { suggestion in
             var item = FoodPlateItem(name: suggestion.name, needsIdentityChoice: suggestion.needsIdentityChoice,
                                      isPartialFruit: suggestion.isPartialFruit)
+            item.imagePortion = suggestion.imagePortion
             guard let ref = FoodReference.lookup(item.name) else { return item }
             let matches = local.filter { FoodReference.lookup($0.name)?.foodID == ref.foodID }
             // Either model can veto a whole-fruit default, even on a mixed plate.
             item.isPartialFruit = item.isPartialFruit || matches.contains(where: \.isPartialFruit)
+            if item.isPartialFruit && !suggestion.isPartialFruit { item.imagePortion = nil }
+            if let portion = item.imagePortion {
+                // Two models may be looking at different parts of a mixed dish.
+                // Keep the visual estimate visible, require a choice on disagreement.
+                item.portionDisagreement = !local.isEmpty && (!sameFoods || matches.contains {
+                    $0.needsIdentityChoice || $0.isPartialFruit != suggestion.isPartialFruit ||
+                        (portion.count != nil && $0.count != nil && portion.count != $0.count)
+                })
+            }
             guard sameFoods, let source = matches.first, !source.needsIdentityChoice, !item.needsIdentityChoice,
                   source.isPartialFruit == suggestion.isPartialFruit else { return item }
             item.estimatedGrams = source.estimatedGrams

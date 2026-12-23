@@ -76,7 +76,7 @@ class SettingsViewHealthKitSettingsViewModel:SettingsViewModelProtocol {
             id: "healthKit.exportStatus", title: "Sundhed-status",
             control: .custom(content: { AnyView(HealthKitExportStatusRow()) }))
         let history = SettingsRow(
-            id: "healthKit.walkHistory", title: "Gåture og medicin",
+            id: "healthKit.walkHistory", title: "Apple Sundhed",
             control: .custom(content: {
                 AnyView(WalkHealthHistoryLink())
             }))
@@ -628,10 +628,6 @@ private struct HealthTherapyImportStatusRow: View {
 private struct WalkHealthHistoryLink: View {
     nonisolated init() {}
     var body: some View {
-        NavigationLink {
-            WalkHealthHistoryView()
-        } label: {
-            Label("Gåture og medicin", systemImage: "figure.walk")
-        }
+        HealthDayLink()
     }
 }

@@ -9,6 +9,8 @@ struct FoodLabelRead: Sendable {
     var ambiguous: Bool = false
     var packageAmount: Double? = nil
     var preventAutomaticSharing = false
+    // Transient OCR suggestion. Only a user can confirm tare and edible quantity.
+    var scaleGrams: Int? = nil
 }
 
 enum FoodLabelReader {
@@ -58,12 +60,15 @@ enum FoodLabelReader {
             try Task.checkCancellation()
             let fragments = (text.results ?? []).compactMap { row -> Fragment? in
                 guard let best = row.topCandidates(1).first else { return nil }
-                return Fragment(text: best.string, box: row.boundingBox)
+                return Fragment(text: best.string, box: row.boundingBox, confidence: best.confidence)
             }
             let rows = lines(from: fragments)
             var read = parse(lines: rows, barcodes: (codes.results ?? []).compactMap(\.payloadStringValue))
             // Text-heavy frames and even unreadable codes may be labels or private documents.
             read.preventAutomaticSharing = codes.results?.isEmpty != true || text.results == nil || rows.count >= 4
+            if codes.results?.isEmpty == true, !read.ambiguous, read.evidence == nil, read.barcode == nil {
+                read.scaleGrams = scaleReading(in: fragments)
+            }
             return read
         }
         return try await withTaskCancellationHandler(operation: { try await scan.value }, onCancel: { scan.cancel() })
@@ -72,6 +77,50 @@ enum FoodLabelReader {
     struct Fragment {
         let text: String
         let box: CGRect
+        var confidence: Float = 1
+    }
+
+    /// Only an unambiguous integer display in grams, with independent scale
+    /// markings. A capacity/resolution inscription never supplies the reading.
+    /// Keep separate unit glyphs close to the digit box. Never infer the unit.
+    static func scaleReading(in fragments: [Fragment]) -> Int? {
+        guard (2...18).contains(fragments.count) else { return nil }
+        let package = #"\b(?:netto\w*|indhold|net|portion\w*|serving|pr|per|kcal|kj|protein\w*|fedt|sukker\w*|kulhydrat\w*|carbohydrate\w*|næring\w*|nutrition\w*|ingredien\w*)\b|[℮%]"#
+        let marker = #"\b(?:tare|tara|tarer|køkkenvægt|kitchen scale)\b"#
+        let imperial = #"(?:max\.?\s*)?\d+\s*lbs?\s*[x×/]\s*\d+(?:[.,]\d+)?\s*oz"#
+        let capacity = #"^max\.?\s*:?\s*[1-9]\d?\s*kg\s*[x×/]\s*\d+(?:[.,]\d+)?\s*g"# +
+            #"(?:\s*[|/]?\s*"# + imperial + #")?$"#
+        var scale = false
+        var display: Fragment?
+        var unit: Fragment?
+        var inlineGram = false
+        for fragment in fragments {
+            let value = fragment.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard matches(package, value).isEmpty else { return nil }
+            if !matches(capacity, value).isEmpty {
+                scale = scale || fragment.confidence >= 0.6
+                continue
+            }
+            if !matches("^" + imperial + "$", value).isEmpty { continue }
+            if !matches(marker, value).isEmpty, fragment.confidence >= 0.6 { scale = true }
+            if value == "g" {
+                guard unit == nil, fragment.confidence >= 0.6 else { return nil }
+                unit = fragment
+            } else if value.contains(where: \.isNumber) {
+                guard display == nil, fragment.confidence >= 0.7, fragment.box.height >= 0.018,
+                      !matches(#"^[1-9][0-9]{0,3}\s*g?$"#, value).isEmpty else { return nil }
+                display = fragment
+                inlineGram = value.hasSuffix("g")
+            } else if !matches(#"^[+−–—.,-]$|\b(?:ml|kg|lb|lbs|oz|fl)\b"#, value).isEmpty {
+                return nil
+            }
+        }
+        guard scale, let display, let grams = Int(display.text.filter(\.isNumber)), grams <= 1000 else { return nil }
+        if inlineGram { return unit == nil ? grams : nil }
+        guard let unit, unit.box.midX >= display.box.midX,
+              unit.box.minX - display.box.maxX <= display.box.height,
+              abs(unit.box.midY - display.box.midY) <= display.box.height else { return nil }
+        return grams
     }
 
     /// Vision often returns the label, per-100 and serving values in three different boxes.

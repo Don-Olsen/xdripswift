@@ -312,6 +312,15 @@ final class TherapyMetricsManager {
         return treatmentPresentationRevision
     }
 
+    /// Resolve on demand so the camera never opens another persistent store.
+    @MainActor func previousMeal(for favoriteID: UUID) async throws -> MealCourseHistory.PreviousMeal? {
+        guard let coreDataManager, !hasUncommittedTreatmentChanges else { return nil }
+        let revision = treatmentChangeRevision
+        let meal = try await MealCourseHistory.previousMeal(for: favoriteID, coreDataManager: coreDataManager)
+        guard revision == treatmentChangeRevision, !hasUncommittedTreatmentChanges else { return nil }
+        return meal
+    }
+
     var nonHealthTreatmentChangeRevision: Int {
         lock.lock()
         defer { lock.unlock() }

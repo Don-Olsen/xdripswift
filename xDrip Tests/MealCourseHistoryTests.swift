@@ -331,6 +331,79 @@ import XCTest
         XCTAssertTrue(links([meal, bolus]).isEmpty)
     }
 
+    func testPreviousServingUsesCommittedDiaryAndOnlyWalkingTimeInTheFirstTwoHours() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let id = UUID()
+        try f.pizza(favoriteID: id)
+        var metadata = try XCTUnwrap(f.store.metadata(for: f.mealID))
+        metadata.mealName = "Frokost"
+        metadata.diary = .init(food: FoodPortion(parts: [
+            .init(name: "Pizza", basis: .init(carbs: 24, amount: 100, unit: .g), quantity: 250)
+        ]))
+        try f.store.replace(metadata)
+        f.reading(120, minute: 1)
+        func read(_ favoriteID: UUID) async throws -> MealCourseHistory.PreviousMeal? {
+            try await MealCourseHistory.previousMeal(for: favoriteID, coreDataManager: f.core, store: f.store,
+                                                     now: f.minute(180), log: f.log, defaults: f.defaults)
+        }
+        let staged = try await read(id)
+        XCTAssertNil(staged)
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let other = try await read(UUID())
+        XCTAssertNil(other)
+        let found = try await read(id)
+        let item = try XCTUnwrap(found)
+        XCTAssertEqual(item.name, "Frokost")
+        XCTAssertEqual(item.portion, "250 g Pizza")
+        XCTAssertEqual(item.history.glucoseSegments.first?.first?.glucoseMgdl, 120)
+        XCTAssertNil(item.priorIOB, "Recorded bolus units must never stand in for previous active insulin.")
+        XCTAssertNil(item.walkingMinutes([]))
+        XCTAssertEqual(item.walkingMinutes([
+            DateInterval(start: f.minute(110), end: f.minute(160)),
+            DateInterval(start: f.minute(-5), end: f.minute(10)),
+            DateInterval(start: f.minute(5), end: f.minute(20))
+        ]), 30)
+        metadata.diaryReferenceGrams = 60
+        try f.store.replace(metadata)
+        let edited = try await read(id)
+        XCTAssertNil(edited?.portion)
+    }
+
+    func testHistoricalActiveInsulinRequiresUniqueCurrentMealAndBolusPair() async throws {
+        let f = Fixture()
+        defer { f.cleanup() }
+        let id = UUID()
+        try f.pizza(favoriteID: id)
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let stamp = GlucoseForecastLogSnapshot.isoDate(f.mealDate)
+        let directory = f.root.appendingPathComponent("forecast")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(String(stamp.prefix(10)) + ".pen.jsonl")
+        func read(_ status: String, units: Double = 4, duplicate: Bool = false) async throws -> Double? {
+            let row: [String: Any] = [
+                "schemaVersion": 1, "recordType": "penObservation", "engineVersion": GlucoseForecastEngine.engineVersion,
+                "appBuild": "synthetic", "bolusUUID": f.bolusID, "mealUUID": f.mealID, "mealDate": stamp,
+                "loggedAt": stamp, "committedAt": stamp, "insulinUnits": units, "carbohydrateGrams": 60,
+                "mealKind": TreatmentMealKind.slow.rawValue, "referenceDate": stamp, "matchesSuggestion": false,
+                "iobUnits": 0.75, "status": status, "baseline": [Int](), "scenario": [Int]()
+            ]
+            let data = try JSONSerialization.data(withJSONObject: row) + Data([10])
+            try (duplicate ? data + data : data).write(to: file)
+            let result = try await MealCourseHistory.previousMeal(for: id, coreDataManager: f.core, store: f.store,
+                                                                 now: f.minute(180), log: f.log, defaults: f.defaults)
+            return result?.priorIOB
+        }
+        let valid = try await read("differentDose")
+        XCTAssertEqual(valid, 0.75)
+        let changed = try await read("differentDose", units: 2)
+        XCTAssertNil(changed)
+        let stale = try await read("stale")
+        XCTAssertNil(stale)
+        let conflict = try await read("differentDose", duplicate: true)
+        XCTAssertNil(conflict)
+    }
+
     func testAllRecordedFavoritesExtendMeasuredHistoryWithoutExtendingForecastOrReminder() async throws {
         let f = Fixture()
         defer { f.cleanup() }

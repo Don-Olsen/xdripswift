@@ -94,7 +94,7 @@
 	<key>NSContactsUsageDescription</key>
 	<string>To update the contact photo with an image showing the current BG values</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>xDrip læser blodsukkerhistorik til lokal træning af prognosen samt bolusinsulin og kulhydrater fra dine valgte kilder til IOB og COB. Du kan også vælge at se gåture med puls, skridt og distance samt medicinregistreringer fra Sundhed på telefonen. Prognosefunktionen sender ingen af oplysningerne ud af telefonen.</string>
+	<string>Dagsoversigten viser søvn, aktivitet, træning, puls, vejrtrækning, blodtryk, kropsmål, blodsukker, mad og drikke på telefonen. Du kan vælge gåture til prognosekontrol og måltidshistorik og se medicinhistorik separat. xDrip bruger også blodsukkerhistorik til lokal træning af prognosen og særskilt valgte kilder til insulin og kulhydrater.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>xDrip gemmer dine blodsukkermålinger og dine bekræftede insulin- og kulhydratregistreringer i Sundhed, når du har givet tilladelse.</string>
 	<key>NSSupportsLiveActivities</key>

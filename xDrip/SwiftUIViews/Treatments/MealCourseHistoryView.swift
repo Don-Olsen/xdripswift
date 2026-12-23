@@ -1,6 +1,87 @@
 import Charts
 import SwiftUI
 
+/// Read history only while this row is open. No dose action or transfer back to the draft.
+struct SimilarMealHistoryRow: View {
+    let meal: PenFavoriteMeal
+    @State private var expanded = false
+    @State private var previous: MealCourseHistory.PreviousMeal?
+    @State private var revision = TherapyMetricsManager.shared.treatmentChangeRevision
+    @State private var loaded: Request?
+    @State private var failed = false
+
+    private struct Request: Equatable {
+        let id: UUID
+        let revision: Int
+    }
+
+    var body: some View {
+        let request = Request(id: meal.id, revision: revision)
+        DisclosureGroup(isExpanded: $expanded) {
+            if expanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    if loaded != request {
+                        ProgressView("Henter sidste måltid…")
+                    } else if let previous {
+                        PreviousServingView(previous: previous)
+                    } else {
+                        Text(failed ? "Historikken kunne ikke læses." : "Ingen tidligere registrering af denne ret.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 6)
+                .task(id: request) {
+                    do {
+                        let result = try await TherapyMetricsManager.shared.previousMeal(for: request.id)
+                        guard !Task.isCancelled else { return }
+                        previous = result
+                        failed = false
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        previous = nil
+                        failed = true
+                    }
+                    loaded = request
+                }
+            }
+        } label: {
+            Label("Hvordan gik det sidst?", systemImage: "chart.xyaxis.line")
+                .frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("food.previousMeal")
+        .onReceive(NotificationCenter.default.publisher(for: TherapyMetricsManager.changed)) { _ in
+            revision = TherapyMetricsManager.shared.treatmentChangeRevision
+        }
+    }
+}
+
+private struct PreviousServingView: View {
+    let previous: MealCourseHistory.PreviousMeal
+    @ObservedObject private var walks = WalkPlanStore.shared
+    @AppStorage(WalkHealthHistory.walksKey) private var includeHealth = false
+
+    var body: some View {
+        let course = previous.history
+        VStack(alignment: .leading, spacing: 8) {
+            if let portion = previous.portion {
+                Text(portion).font(.subheadline.weight(.medium))
+            }
+            if let iob = previous.priorIOB {
+                Label("Aktiv insulin før bolus dengang · " + PenDoseDisplayFormatter.insulin(iob) + " E",
+                      systemImage: "clock")
+            }
+            if let minutes = previous.walkingMinutes(walks.diary.completed(at: .now, includeHealth: includeHealth)) {
+                Label("Gåtur · " + String(minutes) + " min. i de første 2 timer", systemImage: "figure.walk")
+            }
+            MealCourseHistoryChart(title: previous.name ?? "Sidste registrering", history: course,
+                                   usesMgdl: UserDefaults.standard.bloodGlucoseUnitIsMgDl)
+            Text("Historikken viser, hvad der skete dengang. Dagens portion og aktivitet kan være anderledes.")
+                .foregroundStyle(.secondary)
+        }
+        .font(.footnote)
+    }
+}
+
 struct MealCourseHistoryView: View {
     enum Source: Hashable {
         case reminder(String)

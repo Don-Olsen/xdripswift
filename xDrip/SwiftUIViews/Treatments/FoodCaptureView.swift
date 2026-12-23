@@ -38,6 +38,7 @@ import UIKit
     @State private var lidar: FoodDepthCamera?
     @State private var retryDepth = false
     @State private var retake = false
+    @State private var guide = FoodCameraGuide.neutral
     @State private var shutter = FoodCameraShutter()
     @State private var selection: PhotosPickerItem?
     @State private var takingPhoto = false
@@ -51,7 +52,11 @@ import UIKit
                 FoodDepthPreview(camera: lidar)
                     .task(id: ObjectIdentifier(lidar)) {
                         guard !Task.isCancelled, !finished, self.lidar === lidar else { return }
-                        let started = await lidar.start()
+                        let started = await lidar.start { [weak camera = lidar] hint in
+                            guard let camera, self.lidar === camera, !finished, !takingPhoto,
+                                  selection == nil, !showRecognitionSetup else { return }
+                            guide = hint
+                        }
                         guard !Task.isCancelled, !finished, self.lidar === lidar else { return }
                         if started { state = .ready }
                         else { recoverDepth() }
@@ -115,7 +120,7 @@ import UIKit
                 case .checking:
                     ProgressView()
                 case .ready:
-                    Text(retake ? "Tag billedet igen" : "Tag billedet lige oppefra")
+                    Text(retake && guide == .neutral ? "Tag billedet igen" : guide.rawValue)
                         .font(.subheadline.weight(.medium))
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 14))
@@ -205,6 +210,7 @@ import UIKit
     private func resetCamera() {
         lidar?.stop()
         lidar = nil
+        guide = .neutral
         takingPhoto = false
         retryDepth = false
         state = .checking
@@ -221,6 +227,7 @@ import UIKit
     private func useRegularCamera() {
         lidar?.stop()
         lidar = nil
+        guide = .neutral
         state = UIImagePickerController.isSourceTypeAvailable(.camera) ? .ready : .unavailable
     }
 
@@ -318,11 +325,76 @@ struct FoodDepthFormat {
     }
 }
 
-/// Only the still photo's own depth map is used. Nothing from the preview or
-/// another photo can be reused. The regular picker remains the fallback.
-final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
+/// Gentle framing hints only. Repeated readings prevent a single focus hunt
+/// or stray depth pixel from changing the instruction under the camera.
+enum FoodCameraGuide: String, Sendable {
+    case neutral = "Tag billedet lige oppefra"
+    case dark = "Giv maden lidt mere lys"
+    case bright = "Undgå direkte lys på maden"
+    case close = "Løft telefonen lidt"
+    case far = "Gå tættere på maden"
+    case tilt = "Hold telefonen parallelt med bordet"
+    case focus = "Hold stille, mens kameraet fokuserer"
+
+    struct Stability {
+        private var previous = FoodCameraGuide.neutral
+        private var shown = FoodCameraGuide.neutral
+
+        mutating func update(_ hint: FoodCameraGuide) -> FoodCameraGuide? {
+            defer { previous = hint }
+            guard hint == previous, hint != shown else { return nil }
+            shown = hint
+            return hint
+        }
+    }
+
+    // Sample a 5 × 5 grid. Opposite borders must show a consistent gradient
+    // before we ask for a different angle. Heights here never affect a meal.
+    static func assess(exposure: Float, focusing: Bool, depth: (Int, Int) -> Float) -> Self {
+        if exposure < -1 { return .dark }
+        if exposure > 1 { return .bright }
+        let grid = (0..<5).map { y in (0..<5).map { x in depth(x, y) } }
+        let distances = grid.flatMap { $0 }.filter { (0.05...2).contains($0) }.sorted()
+        guard distances.count >= 15 else { return focusing ? .focus : .neutral }
+        let median = distances[distances.count / 2]
+        if median < 0.24 { return .close }
+        if median > 0.70 { return .far }
+        if focusing { return .focus }
+        func steep(_ pairs: [(Float, Float)]) -> Bool {
+            var slope = 0
+            for (a, b) in pairs where (0.1...1.5).contains(a) && (0.1...1.5).contains(b) {
+                if abs(a - b) > median * 0.20 { slope += a > b ? 1 : -1 }
+            }
+            return abs(slope) >= 4
+        }
+        if steep(grid.map { ($0[0], $0[4]) }) || steep(Array(zip(grid[0], grid[4]))) { return .tilt }
+        return .neutral
+    }
+
+    static func preview(_ data: AVDepthData, device: AVCaptureDevice) -> Self {
+        guard data.depthDataAccuracy == .absolute else { return .neutral }
+        let map = data.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32).depthDataMap
+        let w = CVPixelBufferGetWidth(map), h = CVPixelBufferGetHeight(map)
+        guard w > 0, h > 0, CVPixelBufferLockBaseAddress(map, .readOnly) == kCVReturnSuccess else { return .neutral }
+        defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(map) else { return .neutral }
+        let stride = CVPixelBufferGetBytesPerRow(map)
+        return assess(exposure: device.exposureTargetOffset, focusing: device.isAdjustingFocus) { x, y in
+            let row = base.advanced(by: ((2 * y + 1) * h / 10) * stride).assumingMemoryBound(to: Float.self)
+            return row[(2 * x + 1) * w / 10]
+        }
+    }
+}
+
+/// Only the still photo's own depth map is used for volume. Nothing from the
+/// preview or another photo can be reused. The regular picker remains the fallback.
+final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureDepthDataOutputDelegate, @unchecked Sendable {
     let session = AVCaptureSession()
     private let output = AVCapturePhotoOutput()
+    private lazy var previewDepth = AVCaptureDepthDataOutput()
+    private var onGuide: (@MainActor (FoodCameraGuide) -> Void)?
+    private var hints = FoodCameraGuide.Stability()
+    private var nextGuideTime = 0.0
     private let queue = DispatchQueue(label: "xDrip.food.depth", qos: .userInitiated)
     private var completion: (@MainActor (Data?, FoodDepthMeasurement?) -> Void)?
     private var result: (Data?, FoodDepthMeasurement?) = (nil, nil)
@@ -375,7 +447,19 @@ final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked
             device.unlockForConfiguration()
             guard session.canAddOutput(camera.output) else { return nil }
             session.addOutput(camera.output)
+            if session.canAddOutput(camera.previewDepth) {
+                camera.previewDepth.isFilteringEnabled = false
+                camera.previewDepth.alwaysDiscardsLateDepthData = true
+                session.addOutput(camera.previewDepth)
+            }
         } catch { return nil }
+        // Never trade still-photo depth for an optional live hint.
+        if session.outputs.contains(camera.previewDepth),
+           !camera.output.isDepthDataDeliverySupported || !camera.output.availablePhotoCodecTypes.contains(.jpeg) {
+            session.beginConfiguration()
+            session.removeOutput(camera.previewDepth)
+            session.commitConfiguration()
+        }
         // Check the committed graph before enabling depth on the idle output.
         guard !Task.isCancelled, camera.output.isDepthDataDeliverySupported,
               camera.output.availablePhotoCodecTypes.contains(.jpeg) else { return nil }
@@ -385,14 +469,28 @@ final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked
 
     // The preview is attached before the blocking start. Serialize start, shutter
     // and stop so a dismissed view cannot restart its session.
-    func start() async -> Bool {
+    func start(onGuide: (@MainActor (FoodCameraGuide) -> Void)? = nil) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
                 guard !stopped else { continuation.resume(returning: false); return }
+                if let onGuide, session.outputs.contains(previewDepth) {
+                    self.onGuide = onGuide
+                    previewDepth.setDelegate(self, callbackQueue: queue)
+                }
                 if !session.isRunning { session.startRunning() }
                 continuation.resume(returning: session.isRunning && !session.isInterrupted && output.isDepthDataDeliveryEnabled)
             }
         }
+    }
+
+    func depthDataOutput(_ output: AVCaptureDepthDataOutput, didOutput data: AVDepthData,
+                         timestamp: CMTime, connection: AVCaptureConnection) {
+        guard !stopped, completion == nil, let onGuide,
+              timestamp.seconds.isFinite, timestamp.seconds >= nextGuideTime,
+              let input = session.inputs.first as? AVCaptureDeviceInput else { return }
+        nextGuideTime = timestamp.seconds + 0.30
+        guard let hint = hints.update(.preview(data, device: input.device)) else { return }
+        DispatchQueue.main.async { onGuide(hint) }
     }
 
     func capture(_ receive: @escaping @MainActor (Data?, FoodDepthMeasurement?) -> Void) {
@@ -433,6 +531,8 @@ final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, @unchecked
         queue.async { [self] in
             guard !stopped else { return }
             stopped = true
+            if onGuide != nil { previewDepth.setDelegate(nil, callbackQueue: nil) }
+            onGuide = nil
             completion = nil
             result = (nil, nil)
             session.stopRunning()

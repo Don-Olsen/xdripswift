@@ -41,7 +41,7 @@ struct FoodReference: Hashable, Sendable {
     /// or use an uncooked value for cooked starch, a sauce or a composite dish.
     static func lookup(_ name: String) -> FoodReference? {
         let k = key(name)
-        return catalog[k] ?? FoodReferenceCatalog.lookup(aliases[k] ?? name)
+        return catalog[k] ?? FoodReferenceCatalog.lookup(aliases[k] ?? biscuitName(k) ?? name)
     }
 
     static func search(_ query: String) -> [FoodReference] {
@@ -53,13 +53,15 @@ struct FoodReference: Hashable, Sendable {
             let tokens = entry.key.split(separator: " ")
             return words.allSatisfy { word in tokens.contains { $0.hasPrefix(word) } }
         }.values.sorted { ($0.name.count, $0.foodID) < ($1.name.count, $1.foodID) }
-        let catalogMatches = FoodReferenceCatalog.search(term).compactMap { row -> FoodReference? in
+        let catalogTerm = exact.first?.foodID == 1173 ? "småkage" : term
+        let catalogMatches = FoodReferenceCatalog.search(catalogTerm).compactMap { row -> FoodReference? in
             guard let reference = lookup(row.name), reference.foodID == row.foodID else { return nil }
             return reference
         }
         var seen = Set<Int>()
         var matches = [FoodReference]()
-        for ref in exact + shortNames + catalogMatches where seen.insert(ref.foodID).inserted {
+        let preferred = biscuitChoices(term, exact: exact.first)
+        for ref in exact + preferred + shortNames + catalogMatches where seen.insert(ref.foodID).inserted {
             matches.append(ref)
             if matches.count == 24 { break }
         }
@@ -83,6 +85,46 @@ struct FoodReference: Hashable, Sendable {
 
     private static func key(_ name: String) -> String {
         name.lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "," }).joined(separator: " ")
+    }
+
+    // Resolve only whole labels to the original Frida rows. Keep catalogOnly
+    // so the 100 g declaration never becomes a default serving.
+    private static func biscuitName(_ term: String) -> String? {
+        switch term {
+        case "småkage", "småkager", "smaakage", "smaakager":
+            return "Småkage, uspec."
+        case "cookie", "cookies", "amerikansk cookie", "amerikansk cookies", "amerikanske cookies":
+            return "Småkage, cookie (amerikansk type), industrifremstillet"
+        case "pebernød", "pebernødder": return "Småkage, pebernød, industrifremstillet"
+        case "brunkage", "brunkager": return "Småkage, brunkage, industrifremstillet"
+        case "klejne", "klejner": return "Småkage, klejne, industrifremstillet"
+        case "vaniljekrans", "vaniljekranse", "vanillekrans", "vanillekranse", "vanilekrans", "vanilekranse":
+            return "Småkage, vanillekranse"
+        case "finskbrød", "finsk brød": return "Småkage, finsk brød"
+        case "mariekiks", "marie kiks": return "Kiks, Marie"
+        case "digestivekiks", "digestive kiks": return "Kiks, 20-30% fuldkorn, digestivetype"
+        case "riskiks": return "Riskiks/riskage, poppede brune ris"
+        default: return nil
+        }
+    }
+
+    // A chocolate chip recipe has no exact row. Both photo review and manual
+    // search may offer an American cookie, but only the user can choose it.
+    private static func biscuitChoices(_ term: String, exact: FoodReference?) -> [FoodReference] {
+        switch term {
+        case "chocolate chip cookie", "chocolate chip cookies", "chokoladecookie", "chokoladecookies",
+             "chokolade cookie", "chokolade cookies",
+             "cookie med chokolade", "cookies med chokolade", "småkage med chokolade", "småkager med chokolade",
+             "chokoladesmåkage", "chokoladesmåkager", "småkage med chokoladestykker",
+             "småkager med chokoladestykker", "cookie med chokoladestykker", "cookies med chokoladestykker":
+            return ["cookie"].compactMap(lookup)
+        case "kiks":
+            let common = ["mariekiks", "digestivekiks"].compactMap(lookup)
+            return common + FoodReferenceCatalog.choices(term).filter { !common.contains($0) }.prefix(2)
+        default:
+            guard exact?.foodID == 1173 else { return [] }
+            return ["småkage", "cookie", "finskbrød", "vaniljekrans"].compactMap(lookup)
+        }
     }
 
     static func namesFruitPieces(_ name: String) -> Bool {
@@ -150,7 +192,10 @@ struct FoodReference: Hashable, Sendable {
             return common + FoodReferenceCatalog.choices("yoghurt").filter { !common.contains($0) }
         }
         if ["kartoffel", "kartofler"].contains(first) { return ["Kogte kartofler"].compactMap(lookup) }
-        guard lookup(first) == nil else { return [] }
+        let exact = lookup(first)
+        let biscuits = biscuitChoices(first, exact: exact)
+        if !biscuits.isEmpty { return biscuits }
+        guard exact == nil else { return [] }
         return FoodReferenceCatalog.choices(searchTerm(first))
     }
 

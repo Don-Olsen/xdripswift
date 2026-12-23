@@ -24,7 +24,8 @@ node --test test-relay.mjs test-server.mjs
    nøgler i Git, kommandolinjen, chat eller logs.
 2. Brug en HTTPS-proxy på samme maskine. Videresend kun den præcise
    sti `/v1/assist` til `http://127.0.0.1:8787/v1/assist`. Overskriv
-   `X-Forwarded-Proto` med `https` efter TLS. Bevar Authorization.
+   `X-Forwarded-Proto` med `https` efter TLS. Bevar `Authorization` og
+   den valgfrie `X-Meal-Portions` i forespørgslen.
    Slå cache, adgangslog og lagring af indhold fra. Begræns størrelsen
    til 1.000.100 byte og afvis øvrig trafik. Den lokale proces tillader
    ti godkendte kald pr. rullende minut. Tælleren nulstilles ved genstart.
@@ -117,6 +118,16 @@ af et mellemrum og relayets adgangskode samt `Content-Type: application/json`.
   Svaret har `foods` med 0–8 elementer samt `isolated` som boolesk værdi.
   Hvert element har `name` på højst 48 danske bogstaver og mellemrum
   samt de booleske værdier `partial` og `uncertain`. Kontrollér forslagene.
+- Med `X-Meal-Portions: 1` på en fotoforespørgsel beder serveren også
+  om et portionsskøn i samme kald. Det validerede svar får
+  `portionVersion: 1`. Hver vare får `visibleGrams` (1–1.000 g spiselig
+  vægt i alt for hele den synlige mængde af varen) og `pieces` (1–99
+  ens, hele stykker). Begge felter er heltal eller `null`, når skønnet
+  mangler. Antallet er allerede med i vægten. Ved usikker identitet
+  sættes begge til `null`, og ved delvise portioner udelades antallet
+  med `null`. Der sendes stadig kun ét billede. Klienter uden dette
+  versionsvalg får det oprindelige svar uden mængder. Serveren beregner
+  hverken kulhydrat eller insulin.
 - `question` er et kort dansk spørgsmål på højst 300 UTF-8-byte.
   Svaret har kun `minutes` med 0, 30, 60 eller 120. Nul betyder intet
   sikkert opslag. Kun et snævert udvalg af prognosespørgsmål genkendes.

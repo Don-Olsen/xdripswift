@@ -65,6 +65,9 @@ struct PenFavoriteMeal: Identifiable, Codable, Hashable {
     var pinned: Bool? = nil
     // Separate the serving recalled by Madfoto from the standard shown in Min mad.
     var lastScan: FoodPortion? = nil
+    // Small local sample attached to its owner in Min mad. No images, dates,
+    // treatment IDs or glucose data. Deleting the entry removes its samples.
+    var weighings: [FoodWeighing]? = nil
     var scanFood: FoodPortion? {
         guard let lastScan, let food, lastScan.barcode == food.barcode,
               lastScan.parts.count == food.parts.count, lastScan.calculatedGrams != nil else { return food }
@@ -75,7 +78,7 @@ struct PenFavoriteMeal: Identifiable, Codable, Hashable {
     // Keep portion sources and corrections while editing. Never persist draft state.
     var draftIngredients: [FoodLine]? = nil
     private enum CodingKeys: String, CodingKey {
-        case id, name, grams, kind, food, splitPreference, pinned, lastScan
+        case id, name, grams, kind, food, splitPreference, pinned, lastScan, weighings
     }
 
     var prefersMealSplit: Bool { kind == .slow && (splitPreference ?? true) }

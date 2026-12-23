@@ -25,6 +25,9 @@
 		07ECB18D91AE096E637D1393 /* AlertsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 763EFF5D128BB4E856D0EB5A /* AlertsSettingsView.swift */; };
 		0A51F9C534B04BD682E1EF4D /* xDrip Tests/TherapyMetricsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50E2401E5ED94424A2FEC5E8 /* xDrip Tests/TherapyMetricsTests.swift */; };
 		B008451A65C341C7A83AEFF5 /* xDrip Tests/WalkHealthHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60D35D7260FF4B61AB111550 /* xDrip Tests/WalkHealthHistoryTests.swift */; };
+		D64263C610824922A063C9E2 /* xDrip Tests/HealthDayOverviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92072349A08B4A029A54A551 /* xDrip Tests/HealthDayOverviewTests.swift */; };
+		D32B206D6FE1424C8E8F9844 /* xDrip Tests/HealthDailyQuantitiesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BAED248CBA14FF08BBC5349 /* xDrip Tests/HealthDailyQuantitiesTests.swift */; };
+		B28DFB1C7DB3409B9F6979BE /* xDrip Tests/HealthRestAndTrainingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4915AAD94A7145D9805C512A /* xDrip Tests/HealthRestAndTrainingTests.swift */; };
 		B13B17D608764D4DA08CFD73 /* xDrip Tests/WalkPlanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 525B7F9918624485B2A5D6FB /* xDrip Tests/WalkPlanTests.swift */; };
 		A9C7F0033003000100000001 /* HealthKitTherapyImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9C7F0043003000100000001 /* HealthKitTherapyImportTests.swift */; };
 		111352851C2F8F73108A3A62 /* CareLinkAccountState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F081BB1D5F106F950C4A8EA4 /* CareLinkAccountState.swift */; };
@@ -529,6 +532,9 @@
 		F821CF8122A5C814005C1E43 /* RepeatingTimer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F821CF8022A5C814005C1E43 /* RepeatingTimer.swift */; };
 		F821CF9522ADB0D7005C1E43 /* HealthKitManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F821CF9422ADB0D7005C1E43 /* HealthKitManager.swift */; };
 		33237BB130BE40BA9FA5F877 /* WalkHealthHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77B04091F0354013BCC1AF62 /* WalkHealthHistory.swift */; };
+		4487187BA9784C1FB22DAC76 /* HealthDayOverview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E45FAE6949F482382E1F518 /* HealthDayOverview.swift */; };
+		244A8C12BEFE4BA6843A244C /* HealthDailyQuantities.swift in Sources */ = {isa = PBXBuildFile; fileRef = A703BA3BF4EC490E9C865C68 /* HealthDailyQuantities.swift */; };
+		298D5E691D574F2BA16C5175 /* HealthRestAndTraining.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1ED03705ED484543BAFA840B /* HealthRestAndTraining.swift */; };
 		A9C7F0013003000100000001 /* HealthKitTherapyImportManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9C7F0023003000100000001 /* HealthKitTherapyImportManager.swift */; };
 		F821CF9722AE589E005C1E43 /* HealthKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F821CF9622AE589E005C1E43 /* HealthKit.framework */; };
 		F821CF9D22AEF483005C1E43 /* BGReadingSpeaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = F821CF9C22AEF483005C1E43 /* BGReadingSpeaker.swift */; };
@@ -1421,6 +1427,9 @@
 		4F3200313008000100000001 /* xdrip v32.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "xdrip v32.xcdatamodel"; sourceTree = "<group>"; };
 		50E2401E5ED94424A2FEC5E8 /* xDrip Tests/TherapyMetricsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "xDrip Tests/TherapyMetricsTests.swift"; sourceTree = SOURCE_ROOT; };
 		60D35D7260FF4B61AB111550 /* xDrip Tests/WalkHealthHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "xDrip Tests/WalkHealthHistoryTests.swift"; sourceTree = SOURCE_ROOT; };
+		92072349A08B4A029A54A551 /* xDrip Tests/HealthDayOverviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "xDrip Tests/HealthDayOverviewTests.swift"; sourceTree = SOURCE_ROOT; };
+		1BAED248CBA14FF08BBC5349 /* xDrip Tests/HealthDailyQuantitiesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "xDrip Tests/HealthDailyQuantitiesTests.swift"; sourceTree = SOURCE_ROOT; };
+		4915AAD94A7145D9805C512A /* xDrip Tests/HealthRestAndTrainingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "xDrip Tests/HealthRestAndTrainingTests.swift"; sourceTree = SOURCE_ROOT; };
 		525B7F9918624485B2A5D6FB /* xDrip Tests/WalkPlanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "xDrip Tests/WalkPlanTests.swift"; sourceTree = SOURCE_ROOT; };
 		A9C7F0043003000100000001 /* HealthKitTherapyImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitTherapyImportTests.swift; sourceTree = "<group>"; };
 		5A0100013015000100000001 /* GlucoseRangeDistribution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlucoseRangeDistribution.swift; sourceTree = "<group>"; };
@@ -1740,6 +1749,9 @@
 		F821CF8022A5C814005C1E43 /* RepeatingTimer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepeatingTimer.swift; sourceTree = "<group>"; };
 		F821CF9422ADB0D7005C1E43 /* HealthKitManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = HealthKitManager.swift; sourceTree = "<group>"; };
 		77B04091F0354013BCC1AF62 /* WalkHealthHistory.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = WalkHealthHistory.swift; sourceTree = "<group>"; };
+		8E45FAE6949F482382E1F518 /* HealthDayOverview.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = HealthDayOverview.swift; sourceTree = "<group>"; };
+		A703BA3BF4EC490E9C865C68 /* HealthDailyQuantities.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = HealthDailyQuantities.swift; sourceTree = "<group>"; };
+		1ED03705ED484543BAFA840B /* HealthRestAndTraining.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = HealthRestAndTraining.swift; sourceTree = "<group>"; };
 		A9C7F0023003000100000001 /* HealthKitTherapyImportManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitTherapyImportManager.swift; sourceTree = "<group>"; };
 		F821CF9622AE589E005C1E43 /* HealthKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = HealthKit.framework; path = System/Library/Frameworks/HealthKit.framework; sourceTree = SDKROOT; };
 		F821CF9822AE589E005C1E43 /* xdrip.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = xdrip.entitlements; sourceTree = "<group>"; };
@@ -2948,6 +2960,9 @@
 				378814F7596B4C55912E8FC6 /* TraceFilteringTests.swift */,
 				50E2401E5ED94424A2FEC5E8 /* xDrip Tests/TherapyMetricsTests.swift */,
 				60D35D7260FF4B61AB111550 /* xDrip Tests/WalkHealthHistoryTests.swift */,
+				92072349A08B4A029A54A551 /* xDrip Tests/HealthDayOverviewTests.swift */,
+				1BAED248CBA14FF08BBC5349 /* xDrip Tests/HealthDailyQuantitiesTests.swift */,
+				4915AAD94A7145D9805C512A /* xDrip Tests/HealthRestAndTrainingTests.swift */,
 				525B7F9918624485B2A5D6FB /* xDrip Tests/WalkPlanTests.swift */,
 				BFEB545466334C33ACB5FF17 /* CarbohydrateAdviceIntegrationTests.swift */,
 				708A04FD11E44167BC4CD48E /* CarbohydrateAdviceJournalTests.swift */,
@@ -3240,6 +3255,9 @@
 			children = (
 				F821CF9422ADB0D7005C1E43 /* HealthKitManager.swift */,
 				77B04091F0354013BCC1AF62 /* WalkHealthHistory.swift */,
+				8E45FAE6949F482382E1F518 /* HealthDayOverview.swift */,
+				A703BA3BF4EC490E9C865C68 /* HealthDailyQuantities.swift */,
+				1ED03705ED484543BAFA840B /* HealthRestAndTraining.swift */,
 				A9C7F0023003000100000001 /* HealthKitTherapyImportManager.swift */,
 			);
 			path = HealthKit;
@@ -4828,6 +4846,9 @@
 				377EBC0A484BFC8EA77C623C /* CareLinkTests.swift in Sources */,
 				0A51F9C534B04BD682E1EF4D /* xDrip Tests/TherapyMetricsTests.swift in Sources */,
 				B008451A65C341C7A83AEFF5 /* xDrip Tests/WalkHealthHistoryTests.swift in Sources */,
+				D64263C610824922A063C9E2 /* xDrip Tests/HealthDayOverviewTests.swift in Sources */,
+				D32B206D6FE1424C8E8F9844 /* xDrip Tests/HealthDailyQuantitiesTests.swift in Sources */,
+				B28DFB1C7DB3409B9F6979BE /* xDrip Tests/HealthRestAndTrainingTests.swift in Sources */,
 				B13B17D608764D4DA08CFD73 /* xDrip Tests/WalkPlanTests.swift in Sources */,
 				B1008D9B6B3F48CDBB2B7D94 /* CarbohydrateAdviceIntegrationTests.swift in Sources */,
 				A6578F46A4174EBAB2638CA4 /* CarbohydrateAdviceJournalTests.swift in Sources */,
@@ -5034,6 +5055,9 @@
 				F8F1670E27273EA7001AA3D8 /* GlucoseDataRxMessage.swift in Sources */,
 				F821CF9522ADB0D7005C1E43 /* HealthKitManager.swift in Sources */,
 				33237BB130BE40BA9FA5F877 /* WalkHealthHistory.swift in Sources */,
+				4487187BA9784C1FB22DAC76 /* HealthDayOverview.swift in Sources */,
+				244A8C12BEFE4BA6843A244C /* HealthDailyQuantities.swift in Sources */,
+				298D5E691D574F2BA16C5175 /* HealthRestAndTraining.swift in Sources */,
 				A9C7F0013003000100000001 /* HealthKitTherapyImportManager.swift in Sources */,
 				F8CB59CE27444D6300BA199E /* DexcomSessionStopResponse.swift in Sources */,
 				F8F71D812B7EAA2E005076E8 /* DexcomG7+CoreDataProperties.swift in Sources */,

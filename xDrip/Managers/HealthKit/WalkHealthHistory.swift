@@ -36,6 +36,20 @@ enum WalkHealthHistory {
     }
 
     static func loadWalks(store: HKHealthStore) async throws -> [Walk] {
+        guard UserDefaults.standard.bool(forKey: walksKey) else { return [] }
+        if let loadingWalks { return try await loadingWalks.value }
+        let token = UUID()
+        loadingID = token
+        let task = Task { try await queryWalks(store: store) }
+        loadingWalks = task
+        defer { if loadingID == token { loadingWalks = nil } }
+        return try await task.value
+    }
+
+    private static var loadingWalks: Task<[Walk], Error>?
+    private static var loadingID: UUID?
+
+    private static func queryWalks(store: HKHealthStore) async throws -> [Walk] {
         try await replaceWalkHistory(fetch: {
             let now = Date()
             let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
@@ -50,6 +64,9 @@ enum WalkHealthHistory {
     private static var revision = 0
 
     static func disableWalks() {
+        loadingWalks?.cancel()
+        loadingWalks = nil
+        loadingID = nil
         revision &+= 1
         UserDefaults.standard.set(false, forKey: walksKey)
         WalkPlanStore.mergeHealthWalks([])
@@ -161,6 +178,7 @@ struct WalkHealthHistoryView: View {
     @State private var walkError: String?
     @State private var medicationError: String?
     @State private var busy = false
+    @State private var refreshID = 0
     @Environment(\.scenePhase) private var phase
 
     private enum Request { case refresh, walks, medications }
@@ -168,16 +186,24 @@ struct WalkHealthHistoryView: View {
     var body: some View {
         List {
             if HKHealthStore.isHealthDataAvailable() {
+                HealthDaySections(refreshID: refreshID)
                 access
-                if readsWalks { walkList }
-                if readsMedications { medicationList }
+                if readsWalks { walkList.privacySensitive() }
+                if readsMedications { medicationList.privacySensitive() }
             } else {
                 Text("Sundhed er ikke tilgængelig på denne enhed.")
             }
         }
-        .navigationTitle("Gåture og medicin")
+        .navigationTitle("Apple Sundhed")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await load(.refresh) }
+        .refreshable {
+            refreshID &+= 1
+            HealthDayStore.shared.refresh(force: true)
+            await load(.refresh)
+        }
+        .onChange(of: readsWalks) { enabled in
+            if enabled { Task { await load(.refresh) } }
+        }
         .task(id: phase) {
             if phase == .active { await load(.refresh) }
         }
@@ -212,9 +238,9 @@ struct WalkHealthHistoryView: View {
             if let walkError { Text(walkError).foregroundStyle(.secondary) }
             if let medicationError { Text(medicationError).foregroundStyle(.secondary) }
         } header: {
-            Text("Apple Sundhed")
+            Text("Gåture og medicin")
         } footer: {
-            Text("De seneste \(WalkHealthHistory.days) dage. Kun gåturenes start og slut gemmes i xDrip. Slå gåture fra for at fjerne de hentede ture. Medicin vises kun her. Der ændres ingen doser eller påmindelser.")
+            Text("De seneste \(WalkHealthHistory.days) dage. xDrip gemmer kun gåturenes start og slut til prognosekontrol og måltidshistorik. Slå gåture fra for at fjerne de hentede ture. Medicin vises kun her. Der ændres ingen doser eller påmindelser.")
         }
         .disabled(busy)
     }

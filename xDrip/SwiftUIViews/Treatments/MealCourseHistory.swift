@@ -59,6 +59,62 @@ struct MealCourseHistory: Sendable {
 
     var timingSummary: TimingSummary?
 
+    /// Only persisted favorite IDs can link a previous entry to the open draft.
+    /// The serving is from the diary at the time, never from today's recipe.
+    struct PreviousMeal: Sendable {
+        let history: MealCourseHistory
+        let name: String?
+        let portion: String?
+        let priorIOB: Double?
+
+        func walkingMinutes(_ walks: [DateInterval]) -> Int? {
+            let start = history.mealDate
+            let end = min(history.endDate, start.addingTimeInterval(7200))
+            var through = start
+            var seconds = 0.0
+            for walk in walks.sorted(by: { $0.start < $1.start }) {
+                let from = max(through, walk.start)
+                let to = min(end, walk.end)
+                guard to > from else { continue }
+                seconds += to.timeIntervalSince(from)
+                through = to
+            }
+            return seconds >= 60 ? Int(seconds / 60) : nil
+        }
+    }
+
+    @MainActor static func previousMeal(for favoriteID: UUID, coreDataManager: CoreDataManager,
+                                        store: MealPlanMetadataStore? = nil, now: Date = .now,
+                                        log: GlucoseForecastLog = .shared,
+                                        defaults: UserDefaults = .standard) async throws -> PreviousMeal? {
+        let store = store ?? .shared
+        guard let uuid = try MealPlanReminderCoordinator.latestFavoriteMeal(favoriteID: favoriteID,
+            coreDataManager: coreDataManager, store: store, now: now),
+            let history = try await load(mealUUID: uuid, coreDataManager: coreDataManager, favoriteID: favoriteID,
+                                         store: store, now: now, log: log, defaults: defaults),
+            let meal = history.events.first(where: { $0.kind == .meal }),
+            let plan = try store.metadata(for: uuid), plan.favoriteID == favoriteID else { return nil }
+        var serving: String?
+        if plan.diaryReferenceGrams == nil, let food = plan.validFood(for: meal.amount) {
+            serving = food.parts.map { part in
+                let unit = part.basis.unit == .portion ? (part.quantity == 1 ? "portion" : "portioner") : part.basis.unit.rawValue
+                return [PenDoseDisplayFormatter.profileInput(part.quantity), unit, part.name]
+                    .filter { !$0.isEmpty }.joined(separator: " ")
+            }.joined(separator: " · ")
+        }
+        var iob: Double?
+        if plan.plannedAt == nil, plan.loggedAt == meal.date,
+           let bolus = history.events.first(where: { $0.kind == .insulin && $0.id == plan.bolusUUID }),
+           bolus.date == meal.date {
+            // Only a simultaneous original meal and bolus can share this snapshot.
+            iob = await log.recordedMealIOB(mealID: uuid, grams: meal.amount, kind: history.recordedKind,
+                                            date: meal.date, bolusID: bolus.id, units: bolus.amount)
+        }
+        return PreviousMeal(history: history, name: plan.mealName, portion: serving, priorIOB: iob)
+    }
+
+    var recordedKind: TreatmentMealKind = .normal
+
     var hasGlucoseGaps: Bool {
         guard glucoseSegments.count == 1, let first = glucoseSegments.first?.first,
               let last = glucoseSegments.first?.last else { return true }
@@ -224,7 +280,7 @@ struct MealCourseHistory: Sendable {
         return Self(mealDate: read.mealDate, startDate: read.start, endDate: end,
                     events: read.events.filter { $0.date <= end }, glucoseSegments: segments,
                     forecast: forecast, showsElapsedTime: favoriteID != nil, favoriteSummary: read.summary,
-                    timingSummary: timingSummary)
+                    timingSummary: timingSummary, recordedKind: read.mealKind)
     }
 
     /// Legacy snapshots lack treatment IDs. Only the original, unedited, simultaneous

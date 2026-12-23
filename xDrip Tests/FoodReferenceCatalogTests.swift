@@ -2,6 +2,55 @@ import XCTest
 @testable import xdrip
 
 final class FoodReferenceCatalogTests: XCTestCase {
+    func testBiscuitLabelsResolveTheCanonicalFridaRowInSearchAndPhotos() throws {
+        let cases: [(Int, [String])] = [
+            (1173, ["Småkage", "småkager", "smaakage", "SMAAKAGER"]),
+            (1574, ["cookie", "cookies", " amerikansk  cookie ", "amerikansk cookies", "amerikanske cookies"]),
+            (1577, ["pebernød", "pebernødder"]),
+            (1576, ["brunkage", "brunkager"]),
+            (1578, ["klejne", "klejner"]),
+            (320, ["vaniljekrans", "vaniljekranse", "vanillekrans", "vanillekranse", "vanilekrans", "vanilekranse"]),
+            (174, ["finskbrød", "finsk brød"]),
+            (967, ["mariekiks", "Marie kiks"]),
+            (1115, ["digestivekiks", "digestive kiks"]),
+            (1748, ["riskiks"])
+        ]
+        for (id, labels) in cases {
+            for label in labels {
+                let ref = try XCTUnwrap(FoodReference.lookup(label), label)
+                XCTAssertEqual(ref.foodID, id, label)
+                XCTAssertTrue(ref.catalogOnly, label)
+                XCTAssertEqual(FoodReferenceCatalog.lookup(ref.name), ref, label)
+                XCTAssertEqual(FoodReference.lookup(ref.name), ref, label)
+                let matches = FoodReference.search(label)
+                XCTAssertEqual(matches.first, ref, label)
+                XCTAssertEqual(Set(matches.map(\.foodID)).count, matches.count, label)
+            }
+        }
+    }
+
+    func testBiscuitChoicesAreExplicitAndKeepThePhotoAndSearchOrder() throws {
+        let canonical = try XCTUnwrap(FoodReference.lookup("småkage"))
+        for name in ["småkage", "småkager", "smaakager", canonical.name] {
+            let choices = FoodReference.ingredientChoices(name)
+            XCTAssertEqual(Array(choices.prefix(2)).map(\.foodID), [1173, 1574], name)
+            XCTAssertEqual(Array(FoodReference.search(name).prefix(2)).map(\.foodID), [1173, 1574], name)
+        }
+        for name in ["chocolate chip cookie", "Chocolate chip cookies", "chokoladecookie",
+                     "chokoladecookies", "cookie med chokolade", "småkager med chokolade"] {
+            XCTAssertNil(FoodReference.lookup(name), name)
+            XCTAssertEqual(FoodReference.ingredientChoices(name).first?.foodID, 1574, name)
+            XCTAssertEqual(FoodReference.search(name).first?.foodID, 1574, name)
+        }
+        XCTAssertNil(FoodReference.lookup("kiks"))
+        XCTAssertEqual(Array(FoodReference.ingredientChoices("kiks").prefix(2)).map(\.foodID), [967, 1115])
+        XCTAssertTrue(FoodReference.alternatives(for: ["småkage", "mælk"]).isEmpty)
+        for name in ["cookie dough", "cookieis", "småkage med fyld", "sukkerfri småkager",
+                     "chokoladeovertrukne riskiks", "kiks med ost", "vanilje", "kage"] {
+            XCTAssertNil(FoodReference.lookup(name), name)
+        }
+    }
+
     func testManualSearchFindsFoodByPrefixAliasAndUnorderedWords() throws {
         XCTAssertTrue(FoodReference.search(" ").isEmpty)
         XCTAssertTrue(FoodReference.search("å").isEmpty)

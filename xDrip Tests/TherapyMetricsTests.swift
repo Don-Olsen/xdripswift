@@ -2289,7 +2289,11 @@ private actor DelayedPenDoseSnapshotFeed {
             XCTFail("Editing an unsaved scenario issued a treatment-store save")
         }
         defer { NotificationCenter.default.removeObserver(observer) }
-        let evidence = try await fixture.journal.records(from: fixture.now.addingTimeInterval(-1), to: .now)
+        // The journal rounds dates to milliseconds and excludes its upper bound.
+        // Compare the same interval on both sides of the edit, including the first assessment.
+        let start = fixture.now.addingTimeInterval(-1)
+        let end = fixture.now.addingTimeInterval(60)
+        let evidence = try await fixture.journal.records(from: start, to: end)
         XCTAssertEqual(evidence.count, 1)
         XCTAssertEqual(fixture.reads, 1)
         model.insulinToLogText = "1"
@@ -2309,7 +2313,7 @@ private actor DelayedPenDoseSnapshotFeed {
         model.stop()
         XCTAssertNil(model.scenarioForecast)
         XCTAssertEqual(fixture.reads, 1)
-        let after = try await fixture.journal.records(from: fixture.now.addingTimeInterval(-1), to: .now)
+        let after = try await fixture.journal.records(from: start, to: end)
         XCTAssertEqual(after, evidence)
         XCTAssertTrue(TreatmentEntryAccessor(coreDataManager: fixture.core).getLatestTreatments(howOld: nil).isEmpty)
     }

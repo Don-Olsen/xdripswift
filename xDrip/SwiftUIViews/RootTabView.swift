@@ -355,6 +355,7 @@ struct RootTabView: View {
     }
 
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(UserDefaults.Key.bloodGlucoseUnitIsMgDl.rawValue) private var glucoseUnitSetting = false
     @StateObject private var stateModel: RootTabStateModel
     @State private var selectedTab = Tab.home
     @State private var showsWalkReminder = false
@@ -419,6 +420,7 @@ struct RootTabView: View {
                 selectTabForPendingReminder()
             }
             updateSupportedOrientations(for: selectedTab)
+            HealthDayStore.shared.setActive(scenePhase == .active)
         }
         .onChange(of: selectedTab) { selectedTab in
             if selectedTab != .home {
@@ -428,6 +430,7 @@ struct RootTabView: View {
             updateSupportedOrientations(for: selectedTab)
         }
         .onChange(of: scenePhase) { scenePhase in
+            HealthDayStore.shared.setActive(scenePhase == .active)
             if scenePhase == .active {
                 updateSupportedOrientations(for: selectedTab)
                 selectHomeForCalculatorQuickAction()
@@ -464,6 +467,12 @@ struct RootTabView: View {
         }
         .onChange(of: stateModel.sensorHealthHomeRequest) { _ in
             selectedTab = .home
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            HealthDayStore.shared.invalidateSnapshot()
+        }
+        .onChange(of: glucoseUnitSetting) { _ in
+            HealthDayStore.shared.invalidateSnapshot()
         }
         .onReceive(NotificationCenter.default.publisher(for: PlannedMealReminder.openRequested)) { _ in
             selectTabForPendingReminder()

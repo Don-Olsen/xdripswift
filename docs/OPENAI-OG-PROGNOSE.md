@@ -20,10 +20,13 @@ spørgsmål og statistikken virker uafhængigt af serveren.
   automatisk genkendelse tjekker telefonen først billedet lokalt.
   Registrerede ansigter, dokumenter og etiketter udelukker automatisk deling.
   Kontrollen kan overse noget. Undgå altid private oplysninger i billedet.
-  OpenAI foreslår navne og markerer tvivl og delvise portioner. Telefonen
-  slår maden op og beregner mængder og kulhydrater lokalt. De to dele kører
-  samtidig efter billedkontrollen. Kommer navnene først, kan du selv angive
-  mængder med det samme eller vente på portionsskønnet. Efter seks sekunder
+  OpenAI foreslår navne og markerer tvivl og delvise portioner. Med en
+  opdateret server kan du også få et anslået antal og en samlet spiselig
+  vægt i gram pr. vare. Vægten dækker alle synlige stykker af den vare.
+  Telefonen slår maden op og beregner kulhydrat lokalt. Den arbejder med
+  billedet samtidig med serveren. Et brugbart LiDAR-skøn for samme vare
+  har forrang. Ved modstridende skøn kan du selv vælge eller taste gram.
+  Du kan altid rette mængden i kladden. Efter seks sekunder
   kan entydige lokale forslag vises, hvis serveren stadig arbejder. Et sent
   svar overskriver ikke kladden. Ved forbindelsesfejl bruges iPhones forslag.
   Hvis OpenAI svarer, at billedet ikke viser mad, kan du selv tilføje maden.

@@ -33,6 +33,33 @@ Når der står **OpenAI · Auto** i kameraet, vises forslaget direkte i kladden.
 Tryk samme sted for at slå det fra. Uden tilvalget kan du stadig hente
 et forslag manuelt. Kontrollér hver ingrediens og mængde ved brug.
 
+**AI-skøn** angiver den samlede spiselige vægt for den viste vare, også
+når der er flere stykker. Tryk på gram for at rette vægten. Er der stor
+forskel på telefonens og serverens skøn, skal du selv vælge mængden.
+Du kan bruge en genkendt vare fra dit eget bibliotek ved at vælge den.
+
+**Køkkenvægt.** Når én vare og et tydeligt display kan aflæses, kan du
+bekræfte, at tallet kun gælder maden. Kontrollér enheden og at skålen er
+trukket fra. Ellers kan du indtaste nettovægten selv. Tryk kun på
+**Jeg har vejet portionen**, hvis du har vejet den. Efter logning kan
+gentagne vejninger for samme vare og antal give et forslag til din typiske
+portion og vise, hvor meget fotoskønnene i gennemsnit ramte ved siden af.
+Vælg selv, om dagens portion svarer til din typiske portion.
+
+**Småkager og andre varer i stykker.** Når du ser størrelser under en vare,
+kan du vælge én og rette antallet med plus og minus. Gramfeltet viser
+vægten af hele portionen. Du kan altid skrive den samlede vægt selv.
+Et fotoskøn eller en gemt portion gælder hele mængden. Kun ved valg af
+en stykvægt ganges gram med antallet.
+Ved tvivl om varen skal du først vælge den variant, der passer.
+
+Størrelserne kommer fra [DTU's tabel over vægt pr. styk](https://backend.orbit.dtu.dk/ws/portalfiles/portal/54035130/maal_vaegt_portionsstoerrelser_marts_13.pdf#page=47).
+De er eksempler til sammenligning. Småkager og amerikanske cookies har
+forskellige størrelser. For nogle varianter, fx vaniljekranse, vises den
+almindelige småkage som sammenligning. Kulhydraterne beregnes ud fra den
+valgte vares deklaration i Frida. Brug vægten på pakken eller en køkkenvægt,
+hvis du kender den faktiske mængde.
+
 I den almindelige bolusberegner kan du vælge **Kamera** eller åbne
 kameraet øverst i **Min mad**.
 Annullering her bevarer den åbne kladde. Pizzapåmindelsens genberegning har
@@ -151,6 +178,10 @@ blyanten og **Gem ændringer**. Tidligere måltider bevares.
   Appen hverken gemmer billeder i favoritlisten eller sender dem til behandlingsintegrationer.
 
 ## Maddagbog
+
+Ved genbrug af en gemt ret kan du åbne **Hvordan gik det sidst?**
+for at se den tidligere portion, registreret insulin og tilgængelige
+oplysninger om blodsukker og gåture. Visningen ændrer ingen registreringer.
 
 Åbn **Historik → Maddagbog** og vælg dag. Her står dagens samlede
 kulhydratmængde og en sum for hver kategori. Kun bekræftede måltider med

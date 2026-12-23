@@ -3,6 +3,35 @@ import UIKit
 @testable import xdrip
 
 final class FoodLabelReaderTests: XCTestCase {
+    private func fragment(_ text: String, x: CGFloat = 0.4, y: CGFloat = 0.2,
+                          confidence: Float = 1) -> FoodLabelReader.Fragment {
+        .init(text: text, box: CGRect(x: x, y: y, width: 0.12, height: 0.07), confidence: confidence)
+    }
+
+    func testKitchenScaleNeedsOneExplicitGramDisplayAndScaleMarking() {
+        XCTAssertEqual(FoodLabelReader.scaleReading(in: [fragment("ON/TARE/OFF"), fragment("134 g")]), 134)
+        XCTAssertEqual(FoodLabelReader.scaleReading(in: [fragment("Max 5kg x 1g | Max 11lb x 0.1oz"),
+            fragment("21"), fragment("g", x: 0.52, y: 0.24)]), 21)
+        XCTAssertEqual(FoodLabelReader.scaleReading(in: [fragment("TARA"), fragment("3g")]), 3)
+        XCTAssertEqual(FoodLabelReader.scaleReading(in: [fragment("Max 5kg × 1g"),
+            fragment("Max 11lb x 0.1oz"), fragment("200 g")]), 200)
+        XCTAssertNil(FoodLabelReader.scaleReading(in: [fragment("TARA"), fragment("21"), fragment("g", y: 0.4)]))
+        XCTAssertNil(FoodLabelReader.scaleReading(in: [fragment("TARE"), fragment("13g", confidence: 0.4)]))
+    }
+
+    func testKitchenScaleRejectsPackagingMixedUnitsAndAmbiguousDisplays() {
+        for rows in [
+            ["134 g"], ["Sukker", "200g"], ["TARE", "200g", "Næringsindhold pr. 100 g"],
+            ["TARE", "200g", "Netto 400g"], ["TARE", "200g", "100"], ["TARE", "200g", "200g"],
+            ["TARE", "100g", "ml"], ["TARE", "Max 5 kg x 1 g"], ["TARE", "134"],
+            ["TARE", "Max 5 kg x 1 g 100 g", "150 g"],
+            ["TARE", "0g"], ["TARE", "1001g"], ["TARE", "120ml"], ["TARE", "1.5 oz"],
+            ["TARE", "01g"], ["TARE", "9,5 g"], ["TARE", "12 g", "−"], ["TARE", "-123g"]
+        ] {
+            XCTAssertNil(FoodLabelReader.scaleReading(in: rows.map { fragment($0) }), rows.description)
+        }
+    }
+
     @MainActor func testPhotoScanReadsDanishLabelWhenCombinedVisionRequestNeedsCPU() async throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -23,6 +52,8 @@ final class FoodLabelReaderTests: XCTestCase {
         XCTAssertEqual(label.basis?.carbs, 8.5)
         XCTAssertEqual(label.basis?.amount, 100)
         XCTAssertEqual(label.packageAmount, 500)
+        XCTAssertNil(label.scaleGrams)
+        XCTAssertTrue(label.preventAutomaticSharing)
     }
 
     func testTwoColumnsKeepDanishDecimalAndUseCarbohydrateNotSugar() throws {

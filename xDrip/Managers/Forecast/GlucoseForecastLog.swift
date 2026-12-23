@@ -725,6 +725,34 @@ final class GlucoseForecastLog: @unchecked Sendable {
 
     func captureFailure() { worker.async { [self] in report(.invalidSnapshot) } }
 
+    /// Read the calculator's *then* active insulin for a previously committed
+    /// meal. Never reconstruct it from today's therapy settings or the bolus amount.
+    func recordedMealIOB(mealID: String, grams: Double, kind: TreatmentMealKind, date: Date,
+                         bolusID: String, units: Double) async -> Double? {
+        guard UUID(uuidString: mealID) != nil, UUID(uuidString: bolusID) != nil else { return nil }
+        let file = directory.appendingPathComponent(Self.day(date) + ".pen.jsonl")
+        let decoder = GlucoseForecastLogSnapshot.decoder()
+        var match: PenDoseObservation?
+        do {
+            try readLines(file, ignoreUnfinishedTail: true) { line in
+                try Task.checkCancellation()
+                let row = try decoder.decode(PenDoseObservation.self, from: line)
+                guard row.mealUUID == mealID || row.bolusUUID == bolusID else { return }
+                guard match == nil else { throw GlucoseForecastLogFailure.corruptRecord }
+                match = row
+            }
+        } catch { return nil }
+        guard let row = match, row.schemaVersion == 1, row.recordType == "penObservation",
+              row.mealUUID == mealID, row.bolusUUID == bolusID,
+              row.status == .matched || row.status == .differentDose || row.status == .noSuggestion,
+              row.insulinUnits == units, row.carbohydrateGrams == grams, row.mealKind == kind.rawValue,
+              row.mealDate == row.loggedAt, abs(row.loggedAt.timeIntervalSince(date)) < 0.001,
+              row.committedAt >= row.loggedAt, let reference = row.referenceDate,
+              (0...GlucoseForecastEngine.maximumGlucoseAge).contains(row.loggedAt.timeIntervalSince(reference)),
+              let amount = row.iobUnits, amount.isFinite, amount >= 0 else { return nil }
+        return amount
+    }
+
     /// User-initiated read of at most two UTC partitions. The forecast writer keeps
     /// its own queue. Decode only UUID matches or the exact historical CGM references.
     /// A partial last line during a concurrent append provides no evidence.

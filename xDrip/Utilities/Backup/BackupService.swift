@@ -1132,6 +1132,8 @@ final class BackupService: @unchecked Sendable {
     static func isPortableSetting(_ key: String) -> Bool {
         !accountKeys.contains(key) && !excludedSettingKeys.contains(key)
             && !key.hasPrefix("healthTherapyImport.v1.")
+            && !key.hasPrefix("healthDayOverview.")
+            && !key.hasPrefix("walkHistory.")
             && !key.hasPrefix("penCartridge.")
             && !key.hasPrefix(UserDefaults.Key.dexcomG7PairingCode.rawValue + "-")
             && !key.hasPrefix(UserDefaults.Key.dexcomG7BluetoothSlot.rawValue + "-")

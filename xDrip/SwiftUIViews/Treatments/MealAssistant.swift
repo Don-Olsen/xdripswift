@@ -109,6 +109,7 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         encoder.outputFormatting = .withoutEscapingSlashes
         req.httpBody = try encoder.encode(body)
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if case .photo = input { req.setValue("1", forHTTPHeaderField: "X-Meal-Portions") }
         req.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization")
         return req
     }
@@ -164,14 +165,17 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         let name: String
         let partial: Bool
         let uncertain: Bool
+        let visibleGrams: Int?
+        let pieces: Int?
     }
 
     struct PhotoResult: Decodable {
         let foods: [Suggestion]
         let isolated: Bool
+        let portionVersion: Int?
     }
 
-    /// The relay only names food. Carbohydrates, portions and matches stay local.
+    /// Only the negotiated schema may supply a visible total. Nutrients are always local.
     static func items(_ data: Data) throws -> [FoodPlateItem] {
         let result = try JSONDecoder().decode(PhotoResult.self, from: data)
         var items = try FoodPlateRecognition.validated(result.foods.map { ($0.name, nil) }, names: [])
@@ -182,8 +186,15 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
                 throw FoodPlateRecognition.Failure.inconclusive
             }
             items[index].needsIdentityChoice = suggestion.uncertain
-            items[index].isolatedOnFlatSurface = result.foods.count == 1 && result.isolated && !suggestion.uncertain && !suggestion.partial
+            if result.portionVersion == 1, !suggestion.uncertain {
+                let count = suggestion.pieces.flatMap { !suggestion.partial && (1...99).contains($0) ? $0 : nil }
+                let grams = suggestion.visibleGrams.flatMap { (1...1000).contains($0) ? $0 : nil }
+                items[index].imagePortion = .init(grams: grams, count: count)
+                items[index].count = count
+            }
             items[index].applyPhotoPortion(grams: nil, partialFruit: suggestion.partial)
+            items[index].isolatedOnFlatSurface = result.foods.count == 1 && result.isolated &&
+                !suggestion.uncertain && !suggestion.partial && (items[index].count ?? 1) == 1
         }
         return items
     }
@@ -420,7 +431,7 @@ struct MealPhotoAssistant: View {
                         Text("Dit nuværende udkast erstattes. Kontrollér navnene og vægten på hver vare. Der bliver ikke logget noget.")
                         Button("Erstat kladden med forslaget") {
                             guard !draft.isPackage, !draft.needsConfirmationOfCode, !draft.unresolved else { return }
-                            draft = FoodReview(label: .init(), meals: meals, items: result,
+                            draft = FoodReview(label: .init(scaleGrams: draft.label.scaleGrams), meals: meals, items: result,
                                                volumeML: depth?.moundML, wholeFruitML: depth?.wholeFruitML)
                             applied = true
                             show = false

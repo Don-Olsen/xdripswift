@@ -3,6 +3,38 @@ import XCTest
 @testable import xdrip
 
 final class FoodDepthTests: XCTestCase {
+    func testLiveGuidanceUsesLightDistanceAndFocusWithoutRequiringDepthForTheShutter() {
+        func hint(_ distance: Float, _ exposure: Float = 0, focusing: Bool = false) -> FoodCameraGuide {
+            FoodCameraGuide.assess(exposure: exposure, focusing: focusing) { _, _ in distance }
+        }
+        XCTAssertEqual(hint(0.35), .neutral)
+        XCTAssertEqual(hint(.nan), .neutral)
+        XCTAssertEqual(hint(0.22), .close)
+        XCTAssertEqual(hint(0.75), .far)
+        XCTAssertEqual(hint(0.40, -1.5), .dark)
+        XCTAssertEqual(hint(0.40, 1.2), .bright)
+        XCTAssertEqual(hint(0.35, focusing: true), .focus)
+    }
+
+    func testLiveGuidanceUsesConsistentOpposingEdgesAndDebouncesChanges() {
+        XCTAssertEqual(FoodCameraGuide.assess(exposure: 0, focusing: false) { x, _ in
+            0.3 + Float(x) * 0.04
+        }, .tilt)
+        XCTAssertEqual(FoodCameraGuide.assess(exposure: 0, focusing: false) { _, y in
+            0.6 - Float(y) * 0.05
+        }, .tilt)
+        XCTAssertEqual(FoodCameraGuide.assess(exposure: 0, focusing: false) { x, y in
+            x == 0 && y == 1 ? 0.25 : 0.4
+        }, .neutral)
+        var hints = FoodCameraGuide.Stability()
+        XCTAssertNil(hints.update(.tilt))
+        XCTAssertNil(hints.update(.close))
+        XCTAssertEqual(hints.update(.close), .close)
+        XCTAssertNil(hints.update(.close))
+        XCTAssertNil(hints.update(.neutral))
+        XCTAssertEqual(hints.update(.neutral), .neutral)
+    }
+
     func testKeepsPreferredVideoWithItsOwnDepthEvenWhenLastVideoOnlyHasDisparity() {
         let pairs = FoodDepthFormat.candidates([
             .init(width: 1920, binned: false, pixelType: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
