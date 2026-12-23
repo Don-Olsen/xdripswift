@@ -94,7 +94,6 @@ struct TreatmentEditorContainerView: View {
                 }
             }
         }
-        .colorScheme(.dark)
     }
 }
 
@@ -228,7 +227,7 @@ struct TreatmentEditorView: View {
             if viewModel.localSaveGateState != .ready {
                 Section {
                     Text(viewModel.localSaveGateState.message)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(ConstantsAppColors.caution)
                     if viewModel.localSaveGateState == .foundPriorEntry ||
                         viewModel.localSaveGateState == .noLocalEntryHealthUncertain ||
                         viewModel.localSaveGateState == .uncertainMutationAfterRestart {
@@ -246,15 +245,15 @@ struct TreatmentEditorView: View {
                         viewModel.selectedType.iconView()
                             .accessibilityHidden(true)
                         Text(viewModel.selectedType.asString())
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                     }
                 }
 
                 DatePicker(selection: $viewModel.selectedDate, in: ...viewModel.latestSelectableDate, displayedComponents: [.date, .hourAndMinute]) {
                     Text(Texts_BgReadings.date)
-                        .foregroundStyle(Color(.colorPrimary))
+                        .foregroundStyle(ConstantsAppColors.primaryText)
                 }
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
 
                 if viewModel.showsNumericValueEditor {
                     LabeledContent(Texts_TreatmentsView.value) {
@@ -263,11 +262,11 @@ struct TreatmentEditorView: View {
                                 .keyboardType(viewModel.selectedType == .BasalInjection ? .numberPad : .decimalPad)
                                 .multilineTextAlignment(.trailing)
                                 .textFieldStyle(.plain)
-                                .foregroundStyle(Color(.colorSecondary))
+                                .foregroundStyle(ConstantsAppColors.secondaryText)
                                 .frame(minWidth: 72, maxWidth: 96, alignment: .trailing)
 
                             Text(viewModel.unitText)
-                                .foregroundStyle(Color(.colorTertiary))
+                                .foregroundStyle(ConstantsAppColors.tertiaryText)
                         }
                         .fixedSize(horizontal: true, vertical: false)
                     }
@@ -301,21 +300,21 @@ struct TreatmentEditorView: View {
                     }
                     Text("Valgt optagelse: \(Int(viewModel.selectedCarbohydrateDurationMinutes)) minutter")
                         .font(.footnote)
-                        .foregroundStyle(Color(.colorSecondary))
+                        .foregroundStyle(ConstantsAppColors.secondaryText)
 
                     if viewModel.isAddMode && !viewModel.isCarbohydrateAdviceEntry {
                         Toggle("Planlæg til senere", isOn: $viewModel.isPlanningNewMeal)
                         if viewModel.isPlanningNewMeal {
                             Text("Tæller først som spist, når du bekræfter. Planen kan højst ligge 60 minutter fremme.")
                                 .font(.footnote)
-                                .foregroundStyle(Color(.colorSecondary))
+                                .foregroundStyle(ConstantsAppColors.secondaryText)
                         }
                     } else if viewModel.isExistingPlannedMeal {
                         Label("Planlagt – endnu ikke spist", systemImage: "clock")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(ConstantsAppColors.caution)
                     } else if viewModel.isExistingCancelledMeal {
                         Label("Annulleret plan", systemImage: "xmark.circle")
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                     }
                 }
 
@@ -324,7 +323,7 @@ struct TreatmentEditorView: View {
                         TextField(Texts_TreatmentsView.insulinDescriptionPlaceholder, text: $viewModel.enteredInsulinDescription)
                             .multilineTextAlignment(.trailing)
                             .textFieldStyle(.plain)
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                     }
                 }
 
@@ -336,7 +335,7 @@ struct TreatmentEditorView: View {
                             .padding(6)
                             .background(ConstantsAppColors.groupedBackground)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                             .overlay(alignment: .topLeading) {
                                 if viewModel.enteredNotesValue.isEmpty {
                                     Text(Texts_TreatmentsView.notePlaceholder)
@@ -354,7 +353,7 @@ struct TreatmentEditorView: View {
                     TextField(Texts_Common.unknown, text: $viewModel.enteredByValue)
                         .multilineTextAlignment(.trailing)
                         .textFieldStyle(.plain)
-                        .foregroundStyle(Color(.colorSecondary))
+                        .foregroundStyle(ConstantsAppColors.secondaryText)
                         .frame(minWidth: 120, maxWidth: 220, alignment: .trailing)
                 }
             }
@@ -376,7 +375,6 @@ struct TreatmentEditorView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .colorScheme(.dark)
         .ipadReadableContentWidth(720)
         .alert(item: $viewModel.alertMessage) { message in
             Alert(
@@ -522,7 +520,7 @@ struct MealRepeatRow: View {
     @ViewBuilder private var repeatAction: some View {
         MealCarbBadge(grams: PenDoseDisplayFormatter.carbs(meal.grams))
             .frame(maxWidth: .infinity, alignment: .leading)
-        Label(isSuggestion ? "Vælg" : "Brug igen", systemImage: "arrow.uturn.backward")
+        Label("Brug igen", systemImage: "arrow.uturn.forward")
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(Color.accentColor)
     }
@@ -548,13 +546,13 @@ struct PenDoseCalculatorScreen: View {
     @State private var showsLogConfirmation = false
     @State private var showsReminderWarning = false
     @ScaledMetric(relativeTo: .body) private var amountWidth: CGFloat = 120
-    @Environment(\.colorScheme) private var calculatorColorScheme
     @State private var showsFavoriteMeals = false
     @State private var ingredientDraft: IngredientDraft?
     @State private var showsMealDetails = false
     // The shortcut is consumed on appearance. Retain the launch order for this sheet.
     @State private var insulinFirst: Bool
     @State private var showsMoreMeals = false
+    @State private var showsPreviousMeals = false
     @State private var showsFoodCamera = false
     @State private var didSetInitialFocus = false
     @FocusState private var focusedField: InputField?
@@ -573,18 +571,19 @@ struct PenDoseCalculatorScreen: View {
         let id = UUID()
         let review: FoodReview
         let adding: Bool
+        var newMeal = false
     }
 
     init(coreDataManager: CoreDataManager, reminderMealUUID: String? = nil,
          refreshRequestRevision: Int = 0, startsCartridgeChange: Bool = false,
-         startsWithCorrection: Bool = false, startsInLibrary: Bool = false,
+         startsWithCorrection: Bool = false, startsWithInsulin: Bool = false, startsInLibrary: Bool = false,
          viewModel: PenDoseCalculatorViewModel? = nil,
          keepFoodDraft: @escaping (PenDoseCalculatorViewModel) -> Void = { _ in },
          onSave: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.coreDataManager = coreDataManager
         self.refreshRequestRevision = refreshRequestRevision
         self.startsCartridgeChange = startsCartridgeChange
-        _insulinFirst = State(initialValue: startsCartridgeChange || startsWithCorrection)
+        _insulinFirst = State(initialValue: startsCartridgeChange || startsWithCorrection || startsWithInsulin)
         _showsFavoriteMeals = State(initialValue: startsInLibrary && reminderMealUUID == nil &&
                                     !startsCartridgeChange && viewModel == nil)
         self.keepFoodDraft = keepFoodDraft
@@ -616,7 +615,8 @@ struct PenDoseCalculatorScreen: View {
     private var calculator: some View {
         NavigationStack {
             calculatorForm
-                .navigationTitle(viewModel.reminderMealUUID == nil && !startsCartridgeChange ? "Mad og insulin" : "Bolusberegner")
+                .navigationTitle(viewModel.reminderMealUUID != nil || startsCartridgeChange
+                                 ? "Bolusberegner" : insulinFirst ? "Beregner" : "Mad og insulin")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
@@ -641,7 +641,10 @@ struct PenDoseCalculatorScreen: View {
                                    calculatorInput: viewModel.carbohydratesText,
                                    startsAddingIngredient: draft.adding,
                                    cancel: { ingredientDraft = nil }, retake: nil) { meal, original in
-                        if viewModel.updateIngredients(meal, original: original) { ingredientDraft = nil }
+                        let accepted = draft.newMeal
+                            ? viewModel.startIngredientMeal(meal, original: original)
+                            : viewModel.updateIngredients(meal, original: original)
+                        if accepted { ingredientDraft = nil }
                     }
                 }
                 .sheet(isPresented: $showsFavoriteMeals) {
@@ -763,7 +766,7 @@ struct PenDoseCalculatorScreen: View {
         if viewModel.storageGateState != .ready {
             card {
                 Label(viewModel.storageGateState.message, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(ConstantsAppColors.caution)
                 if viewModel.storageGateState == .foundPriorEntry ||
                     viewModel.storageGateState == .noLocalEntryHealthUncertain ||
                     viewModel.storageGateState == .uncertainMutationAfterRestart {
@@ -800,12 +803,12 @@ struct PenDoseCalculatorScreen: View {
                 DatePicker("Målt kl.", selection: $viewModel.manualGlucoseDate,
                            in: Date().addingTimeInterval(-24 * 60 * 60)...Date(),
                            displayedComponents: [.date, .hourAndMinute])
-                Text("Manuel · uden trend").font(.footnote).foregroundStyle(.orange)
+                Text("Manuel · uden trend").font(.footnote).foregroundStyle(ConstantsAppColors.caution)
             }
 
             if let message = viewModel.glucoseStatusMessage {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline).foregroundStyle(.orange)
+                    .font(.subheadline).foregroundStyle(ConstantsAppColors.caution)
             }
             if viewModel.glucoseChoice == .currentCGM,
                let displayedGlucose = viewModel.displayedGlucoseValueMgdl,
@@ -823,7 +826,7 @@ struct PenDoseCalculatorScreen: View {
             }
             if viewModel.glucoseChoice == .confirmStaleCGM {
                 Text("Valgt CGM · uden trend. Målt \(viewModel.displayedGlucoseDate?.formatted(date: .omitted, time: .shortened) ?? "—").")
-                    .font(.footnote).foregroundStyle(.orange)
+                    .font(.footnote).foregroundStyle(ConstantsAppColors.caution)
             }
             HStack {
                 if viewModel.glucoseChoice != .currentCGM {
@@ -843,7 +846,7 @@ struct PenDoseCalculatorScreen: View {
     @ViewBuilder private var carbohydrateAdviceCard: some View {
         if let advice = viewModel.currentCarbohydrateAdvice, advice.status != .noRisk {
             let unavailable = advice.status == .missingData || advice.status == .manualGlucose
-            let amber: Color = calculatorColorScheme == .dark ? .orange : Color(red: 0.60, green: 0.28, blue: 0)
+            let amber = ConstantsAppColors.caution
             let tint: Color = unavailable ? .secondary : amber
             VStack(alignment: .leading, spacing: 9) {
                 if unavailable {
@@ -925,8 +928,24 @@ struct PenDoseCalculatorScreen: View {
            viewModel.carbohydratesText.isEmpty, viewModel.manualMealName.isEmpty,
            !viewModel.isPlannedMeal, focusedField == nil, !startsCartridgeChange,
            viewModel.yesterdayMeal != nil || !viewModel.suggestedMeals.isEmpty {
-            card { mealSuggestions }
+            previousMeals
         }
+    }
+
+    @inline(never)
+    private var previousMeals: AnyView {
+        guard insulinFirst else { return AnyView(card { mealSuggestions }) }
+        return AnyView(
+            DisclosureGroup(isExpanded: $showsPreviousMeals) {
+                if showsPreviousMeals { mealSuggestions }
+            } label: {
+                Label("Tidligere måltider", systemImage: "clock.arrow.circlepath")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
+            }
+            .padding(.horizontal, 16)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        )
     }
 
     private var mealCard: some View {
@@ -938,10 +957,24 @@ struct PenDoseCalculatorScreen: View {
                 selectedMeal
             } else {
                 foodActions {
-                    foodAction("Madfoto", icon: "camera.fill", id: "calculator.foodCamera", action: openCamera)
+                    foodAction("Kamera", icon: "camera.fill", id: "calculator.foodCamera", action: openCamera)
                         .accessibilityHint("Tag eller vælg et foto til et nyt måltid")
                     foodAction("Min mad", icon: "books.vertical.fill", id: "calculator.favoriteMeals", action: openLibrary)
                         .accessibilityHint("Søg i varer, retter og tidligere måltider")
+                }
+                if viewModel.canStartIngredientMeal && !startsCartridgeChange {
+                    Button {
+                        focusedField = nil
+                        ingredientDraft = IngredientDraft(review: FoodReview(label: .init(), meals: []),
+                                                          adding: true, newMeal: true)
+                    } label: {
+                        Label("Søg efter en vare", systemImage: "magnifyingglass")
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("calculator.findIngredient")
                 }
                 if !viewModel.carbohydratesText.isEmpty || !viewModel.manualMealName.isEmpty || focusedField == .mealName {
                     TextField("Måltidets navn (valgfrit)", text: $viewModel.manualMealName)
@@ -959,7 +992,7 @@ struct PenDoseCalculatorScreen: View {
             if viewModel.isPlannedMeal {
                 if viewModel.expiredPlan {
                     Label("Spisetiden er passeret", systemImage: "clock.badge.exclamationmark")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(ConstantsAppColors.caution)
                     ViewThatFits(in: .horizontal) {
                         HStack { expiredPlanActions }
                         VStack(alignment: .leading) { expiredPlanActions }
@@ -984,7 +1017,7 @@ struct PenDoseCalculatorScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             Menu {
-                Button(action: openCamera) { Label("Erstat med madfoto", systemImage: "camera") }
+                Button(action: openCamera) { Label("Erstat med nyt foto", systemImage: "camera") }
                 Button(action: openLibrary) { Label("Erstat fra Min mad", systemImage: "books.vertical") }
                 Divider()
                 Button(role: .destructive) {
@@ -1026,7 +1059,7 @@ struct PenDoseCalculatorScreen: View {
                 }
                 .accessibilityHint("Ret mængder eller skift en ingrediens i dette måltid")
                 if review.canAddIngredient {
-                    foodAction("Tilføj mad", icon: "plus", id: "calculator.addIngredient") {
+                    foodAction("Tilføj ingrediens", icon: "plus", id: "calculator.addIngredient") {
                         focusedField = nil
                         ingredientDraft = IngredientDraft(review: review, adding: true)
                     }
@@ -1045,7 +1078,7 @@ struct PenDoseCalculatorScreen: View {
         let yesterdayFirst = yesterday?.mealName != nil || suggestions.isEmpty
         if count > 0 {
             if yesterdayFirst, let yesterday { yesterdayMealButton(yesterday) }
-            let visible = showsMoreMeals ? suggestions.count : (yesterdayFirst ? 0 : 1)
+            let visible = showsMoreMeals || insulinFirst ? suggestions.count : (yesterdayFirst ? 0 : 1)
             ForEach(suggestions.prefix(visible), id: \.objectID) { meal in
                 Button {
                     focusedField = nil
@@ -1057,8 +1090,8 @@ struct PenDoseCalculatorScreen: View {
                 .accessibilityIdentifier("calculator.suggestedMeal")
                 .accessibilityHint("Åbner måltidet som en kladde. Tidligere insulin følger ikke med.")
             }
-            if showsMoreMeals, !yesterdayFirst, let yesterday { yesterdayMealButton(yesterday) }
-            if count > 1 {
+            if showsMoreMeals || insulinFirst, !yesterdayFirst, let yesterday { yesterdayMealButton(yesterday) }
+            if count > 1 && !insulinFirst {
                 let more = NSLocalizedString("treatments_moreMealChoices", tableName: "Treatments",
                                              value: "More meals", comment: "Show other recent meal suggestions")
                 let fewer = NSLocalizedString("treatments_fewerMealChoices", tableName: "Treatments",
@@ -1128,7 +1161,7 @@ struct PenDoseCalculatorScreen: View {
             }
             if !viewModel.mealDetailsValid {
                 Label("Angiv 0–500 g med højst to decimaler, eller lad feltet stå tomt.", systemImage: "exclamationmark.triangle")
-                    .font(.footnote).foregroundStyle(.orange)
+                    .font(.footnote).foregroundStyle(ConstantsAppColors.caution)
             }
         }
     }
@@ -1223,7 +1256,7 @@ struct PenDoseCalculatorScreen: View {
                     VStack(alignment: .leading, spacing: 4) {
                         if viewModel.cartridgeNeedsReplacement {
                             Text("Ampullen rækker muligvis ikke")
-                                .font(.footnote).foregroundStyle(.orange)
+                                .font(.footnote).foregroundStyle(ConstantsAppColors.caution)
                         }
                         Text(viewModel.cartridgeAllocationSummary == nil
                              ? (startsCartridgeChange ? "Fordel mellem ampuller" : "Skift ampul under dosis")
@@ -1392,7 +1425,7 @@ struct PenDoseCalculatorScreen: View {
         if !viewModel.profile.isConfirmed {
             VStack(alignment: .leading, spacing: 6) {
                 Label("Bekræft din doseringsprofil", systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(ConstantsAppColors.caution)
                 NavigationLink("Kontrollér profil") { PenDoseSettingsView() }
                     .buttonStyle(.bordered)
             }
@@ -1434,8 +1467,8 @@ struct PenDoseCalculatorScreen: View {
     private var statusColor: Color {
         switch viewModel.calculation?.safety {
         case .blockedCurrentLow, .blockedForecastLow: return .red
-        case .checked: return viewModel.statusMessage == nil ? .secondary : .orange
-        default: return .orange
+        case .checked: return viewModel.statusMessage == nil ? .secondary : ConstantsAppColors.caution
+        default: return ConstantsAppColors.caution
         }
     }
 
@@ -1896,7 +1929,6 @@ private struct PenDoseInformationView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Færdig") { dismiss() } }
             }
         }
-        .colorScheme(.dark)
     }
 
     private func dose(_ title: String, _ units: Double) -> some View {

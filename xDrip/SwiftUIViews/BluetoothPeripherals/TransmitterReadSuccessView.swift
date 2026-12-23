@@ -27,7 +27,7 @@ struct TransmitterReadSuccessView: View {
 
                         Text("24h")
                             .font(.headline)
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                     }
 
                     ProgressView(value: progressValue(actual: display.actual24h, expected: display.expected24h))
@@ -36,7 +36,7 @@ struct TransmitterReadSuccessView: View {
 
                     Text(Texts_BluetoothPeripheralView.readSuccessReadingsReceived(actual: display.actual24h, expected: display.expected24h))
                         .font(.subheadline)
-                        .foregroundStyle(Color(.colorSecondary))
+                        .foregroundStyle(ConstantsAppColors.secondaryText)
                 }
                 .padding(.vertical, 4)
             } header: {
@@ -70,7 +70,6 @@ struct TransmitterReadSuccessView: View {
         .background(ConstantsUI.listBackGroundColor)
         .navigationTitle(Texts_BluetoothPeripheralView.readSuccess)
         .navigationBarTitleDisplayMode(.large)
-        .colorScheme(.dark)
     }
 
     private func color(for successPercentage: Double) -> Color {
@@ -126,7 +125,7 @@ private struct ReadSuccessTimelineView: View {
                 Text(Texts_BluetoothPeripheralView.readSuccessNow)
             }
             .font(.caption2)
-            .foregroundStyle(Color(.colorTertiary))
+            .foregroundStyle(ConstantsAppColors.tertiaryText)
         }
     }
 

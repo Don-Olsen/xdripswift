@@ -136,40 +136,10 @@ struct RootHomeEntryActions: View {
     let longPressFeedback: () -> Void
     var currentReading: GlucoseForecastSample? = nil
     @ObservedObject private var help = HomeCarbohydrateMonitor.shared
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     var body: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
-        let grams = help.grams(for: currentReading)
-        let title = RootHomeText.label("homeCalculator", "Calculator")
-        let estimate = grams.map { "Ca. \($0) g hurtige kulhydrater" }
-        layout {
-            entryLabel("plus.forwardslash.minus", text: title, prominent: true, estimate: estimate)
-                .gesture(LongPressGesture(minimumDuration: 0.35).exclusively(before: TapGesture())
-                    .onEnded { result in
-                        RootHomeCalculatorShortcutPolicy.perform(result, calculator: openCalculator,
-                                                                 camera: openFoodCamera, haptic: longPressFeedback)
-                    })
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(estimate.map { title + ", " + $0 + ". Åbn for ny vurdering." } ?? title)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { openCalculator() }
-                .accessibilityAction(named: Text(RootHomeText.label("homeFoodPhoto", "Food photo"))) { openFoodCamera() }
-                .accessibilityIdentifier("home.bolusCalculator")
-            Button(action: openFoodCamera) {
-                entryLabel("camera.fill", text: RootHomeText.label("homeFoodPhoto", "Food photo"), prominent: false)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("home.foodCamera")
-            if estimate == nil {
-                Button(action: openMeals) {
-                    entryLabel("books.vertical.fill", text: RootHomeText.label("homeMeals", "My food"), prominent: false)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("home.meals")
-            }
-        }
+        RootHomeEntryButtons(openCalculator: openCalculator, openFoodCamera: openFoodCamera,
+                             openMeals: openMeals, longPressFeedback: longPressFeedback,
+                             estimateGrams: help.grams(for: currentReading))
         .onReceive(NotificationCenter.default.publisher(for: TherapyMetricsManager.changed)
             .receive(on: RunLoop.main)) { _ in help.invalidateIfNeeded() }
         .onReceive(NotificationCenter.default.publisher(for: HealthKitTherapyImportManager.statusDidChange)
@@ -180,27 +150,89 @@ struct RootHomeEntryActions: View {
             help.invalidateIfNeeded()
         }
     }
+}
 
-    private func entryLabel(_ icon: String, text: String, prominent: Bool, estimate: String? = nil) -> some View {
-        let filled = prominent && estimate == nil
-        let blue = Color(red: 0.02, green: 0.39, blue: 0.79)
-        return VStack(spacing: 2) {
-            ViewThatFits(in: .horizontal) {
-                Label(text, systemImage: icon).fixedSize(horizontal: true, vertical: false)
-                Text(text).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+/// The same three actions stay available when a temporary suggestion appears.
+/// Opening the suggestion always requests a fresh review in the calculator.
+struct RootHomeEntryButtons: View {
+    let openCalculator: () -> Void
+    let openFoodCamera: () -> Void
+    let openMeals: () -> Void
+    let longPressFeedback: () -> Void
+    let estimateGrams: Int?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
+        VStack(spacing: 6) {
+            layout {
+                Button(action: openMeals) {
+                    entryLabel("fork.knife", text: RootHomeText.label("homeFoodEntry", "Food"))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(RootHomeText.label("homeMeals", "My food"))
+                .accessibilityIdentifier("home.meals")
+
+                Button(action: openFoodCamera) {
+                    entryLabel("camera.fill", text: RootHomeText.label("homeCameraEntry", "Camera"), prominent: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(RootHomeText.label("homeFoodPhoto", "Food photo"))
+                .accessibilityIdentifier("home.foodCamera")
+
+                let insulin = RootHomeText.label("homeInsulinEntry", "Insulin")
+                entryLabel("plus.forwardslash.minus", text: insulin)
+                    .gesture(LongPressGesture(minimumDuration: 0.35).exclusively(before: TapGesture())
+                        .onEnded { result in
+                            RootHomeCalculatorShortcutPolicy.perform(result, calculator: openCalculator,
+                                                                     camera: openFoodCamera, haptic: longPressFeedback)
+                        })
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(insulin)
+                    .accessibilityHint(RootHomeText.label("homeCalculator", "Calculator"))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { openCalculator() }
+                    .accessibilityAction(named: Text(RootHomeText.label("homeFoodPhoto", "Food photo"))) { openFoodCamera() }
+                    .accessibilityIdentifier("home.bolusCalculator")
             }
-            .foregroundStyle(filled ? Color.white : prominent ? Color.primary : Color(.systemBlue))
-            if let estimate {
-                Text(estimate).font(.caption.weight(.semibold)).foregroundStyle(.orange)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+
+            if let grams = estimateGrams {
+                Button(action: openCalculator) {
+                    HStack {
+                        Image(systemName: "fork.knife.circle.fill").accessibilityHidden(true)
+                        Text(String(format: RootHomeText.label("homeQuickCarbsEstimate", "About %d g fast carbs"), grams))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ConstantsAppColors.caution)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(ConstantsAppColors.caution.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(RootHomeText.label("homeReviewEstimate", "Open the calculator for a new assessment"))
+                .accessibilityIdentifier("home.quickCarbsEstimate")
             }
         }
-            .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(filled ? blue : ConstantsAppColors.accent.opacity(0.16),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .contentShape(Rectangle())
+    }
+
+    private func entryLabel(_ icon: String, text: String, prominent: Bool = false) -> some View {
+        let blue = Color(red: 0.02, green: 0.39, blue: 0.79)
+        return ViewThatFits(in: .horizontal) {
+            Label(text, systemImage: icon).fixedSize(horizontal: true, vertical: false)
+            Text(text).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(prominent ? .white : Color.primary)
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .background(prominent ? blue : ConstantsAppColors.homePanelBackground,
+                    in: RoundedRectangle(cornerRadius: 14))
+        .contentShape(Rectangle())
     }
 }
 

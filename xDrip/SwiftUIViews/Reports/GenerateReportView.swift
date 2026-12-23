@@ -42,7 +42,6 @@ struct GenerateReportView: View {
                     }
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .colorScheme(.dark)
         case .embedded:
             reportForm
         }
@@ -206,7 +205,7 @@ struct GenerateReportView: View {
                 .foregroundStyle(.green)
         } else {
             Image(systemName: "lock.slash")
-                .foregroundStyle(Color(.colorTertiary))
+                .foregroundStyle(ConstantsAppColors.tertiaryText)
         }
     }
 }
@@ -405,7 +404,7 @@ private struct ReportLanguagePickerView: View {
 private func selectionRow(title: String, isSelected: Bool) -> some View {
     HStack {
         Text(title)
-            .foregroundStyle(Color(.colorPrimary))
+            .foregroundStyle(ConstantsAppColors.primaryText)
         Spacer()
         if isSelected {
             Image(systemName: "checkmark")

@@ -320,9 +320,9 @@ struct AGPChartView: View {
     private var axisLabelColor: Color {
         switch presentation {
         case .statistics:
-            return Color(.colorSecondary)
+            return ConstantsAppColors.secondaryText
         case .landscapeComparison:
-            return Color(.colorSecondary)
+            return ConstantsAppColors.secondaryText
         case .printableReport:
             return GlucoseReportColors.secondaryText
         }
@@ -336,7 +336,7 @@ struct AGPChartView: View {
         switch presentation {
         case .statistics:
             font = .system(size: ConstantsStatistics.chartAxisLabelFontSize + 1, weight: isObjective ? .bold : .regular)
-            color = isObjective ? ConstantsGlucoseChartSwiftUI.yAxisMainChartObjectiveLabelColor : Color(.colorSecondary)
+            color = isObjective ? ConstantsGlucoseChartSwiftUI.yAxisMainChartObjectiveLabelColor : ConstantsAppColors.secondaryText
         case .landscapeComparison:
             font = .system(size: 14, weight: isObjective ? .bold : .semibold)
             color = isObjective ? ConstantsGlucoseChartSwiftUI.yAxisMainChartObjectiveLabelColor : ConstantsAppColors.tertiaryText
@@ -445,7 +445,7 @@ struct AGPChartView: View {
     private var emptyMessageColor: Color {
         switch presentation {
         case .statistics:
-            return Color(.colorSecondary)
+            return ConstantsAppColors.secondaryText
         case .landscapeComparison:
             return ConstantsAppColors.secondaryText
         case .printableReport:

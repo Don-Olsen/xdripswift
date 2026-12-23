@@ -186,7 +186,12 @@ struct FoodLibrary {
 
     static func matches(_ text: String, name: String, food: FoodPortion?) -> Bool {
         if text.isEmpty { return true }
-        let terms = normalized(text).split(whereSeparator: \.isWhitespace)
+        // A meal can be found by its ingredients in any order, including
+        // familiar descriptions such as “A + B” or “A med B”.
+        let tokens = normalized(text).split { $0.isWhitespace || "+,;&/".contains($0) }
+        let ingredients = tokens.filter { $0 != "med" && $0 != "og" }
+        let terms = ingredients.count > 1 ? ingredients : tokens
+        guard !terms.isEmpty else { return false }
         let fields = [name, food?.barcode ?? ""] + (food?.parts.map(\.name) ?? [])
         let haystack = normalized(fields.joined(separator: " "))
         return terms.allSatisfy { haystack.contains($0) }
@@ -237,6 +242,18 @@ struct FoodLibraryDraft: Identifiable {
     let id = UUID()
     var review: FoodReview?
     var editing = false
+
+    /// Reuse a complete, unmodified serving directly in an empty meal.
+    /// A corrected total still needs the existing explicit choice in review.
+    static func readyPortion(_ meal: PenFavoriteMeal, currentGrams: String) -> PenFavoriteMeal? {
+        guard currentGrams.isEmpty, let food = meal.food, food.correctedGrams == nil,
+              food.calculatedGrams == meal.grams,
+              let review = FoodReview(libraryMeal: meal),
+              let draft = review.reviewedMeal(forCalculator: true),
+              draft.id == meal.id, draft.grams == meal.grams,
+              draft.food?.parts == food.parts else { return nil }
+        return draft
+    }
 
     static func ingredient(_ line: FoodLine) -> Self {
         var review = FoodReview(label: .init(), meals: [])
@@ -293,19 +310,19 @@ struct PenFavoriteMealPicker: View {
             ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
         return layout {
             Button { scanning = true } label: {
-                Label("Madfoto", systemImage: "camera.fill")
+                Label("Kamera", systemImage: "camera.fill")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.bordered)
             .accessibilityIdentifier("calculator.scanFood")
             .accessibilityHint("Scan mad eller vælg foto")
             Button { draft = FoodLibraryDraft() } label: {
-                Label("Ny ret", systemImage: "plus")
+                Label("Nyt måltid", systemImage: "plus")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("food.newRecipe")
-            .accessibilityHint("Sæt et måltid sammen af flere ingredienser")
+            .accessibilityHint("Søg efter en vare, indtast selv eller sammensæt en ret")
         }
         .buttonBorderShape(.roundedRectangle(radius: 16))
         .font(.headline)
@@ -404,11 +421,23 @@ struct PenFavoriteMealPicker: View {
             } header: {
                 Text(!query.isEmpty || tab == .frequent ? "Gemte portioner" : tab == .products ? "Mine varer" : "Mine retter")
             } footer: {
-                Text("Tryk for at tilpasse dagens portion. Blyanten ændrer det gemte.")
+                Text("Tryk på maden for at tilpasse dagens portion. Blyanten ændrer det gemte.")
             }
         }
         if yesterday != nil || !recents.isEmpty {
             recentSection(recents)
+        }
+        if !query.isEmpty {
+            Section {
+                Button { draft = .manual(query) } label: {
+                    Label("Opret »" + query + "« som vare", systemImage: "plus.circle")
+                        .lineLimit(2).frame(minHeight: 44)
+                }
+                .accessibilityHint("Indtast mængde og næringsindhold fra etiketten")
+                .accessibilityIdentifier("food.createFromSearch")
+            } header: {
+                if empty { Text("Ingen resultater") }
+            }
         }
         if !references.isEmpty {
             Section {
@@ -418,30 +447,21 @@ struct PenFavoriteMealPicker: View {
             } header: { Text(query.isEmpty ? "Fra Frida · søg efter flere" : "Fra Frida") }
               footer: { FoodReferenceCredit() }
         }
-        if empty {
+        if empty && query.isEmpty {
             Section {
-                if query.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if meals.isEmpty {
-                            Label("Dit første måltid", systemImage: "fork.knife").font(.headline)
-                            Text("Tag et foto, søg efter en vare eller sammensæt en ny ret.")
-                                .foregroundStyle(.secondary)
-                        } else if tab == .frequent {
-                            Label("Fastgør dine favoritter", systemImage: "star").font(.headline)
-                            Text("Tryk på stjernen under Retter eller Varer for at vise maden her.")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("Vælg Ny ret for at kombinere dine varer.").foregroundStyle(.secondary)
-                        }
-                    }.padding(.vertical, 6)
-                } else {
-                    Button { draft = .manual(query) } label: {
-                        Label("Opret som vare", systemImage: "plus.circle").frame(minHeight: 44)
+                VStack(alignment: .leading, spacing: 6) {
+                    if meals.isEmpty {
+                        Label("Dit første måltid", systemImage: "fork.knife").font(.headline)
+                        Text("Tag et foto, søg efter en vare eller sammensæt en ny ret.")
+                            .foregroundStyle(.secondary)
+                    } else if tab == .frequent {
+                        Label("Fastgør dine favoritter", systemImage: "star").font(.headline)
+                        Text("Tryk på stjernen under Retter eller Varer for at vise maden her.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Vælg Nyt måltid for at kombinere dine varer.").foregroundStyle(.secondary)
                     }
-                    .accessibilityIdentifier("food.createFromSearch")
-                }
-            } header: {
-                if !query.isEmpty { Text("Ingen resultater") }
+                }.padding(.vertical, 6)
             }
         }
         if query.isEmpty || empty {
@@ -450,7 +470,7 @@ struct PenFavoriteMealPicker: View {
                     editorPath.append(PenFavoriteMeal(name: MealPlanMetadata.displayName(query) ?? "", grams: 0,
                                                        kind: draftKind, splitPreference: draftSplit, pinned: true))
                 } label: {
-                    Label("Gem med kulhydrattal", systemImage: "number.circle").frame(minHeight: 44)
+                    Label("Gem navn og kulhydrat", systemImage: "number.circle").frame(minHeight: 44)
                 }
                 .accessibilityHint("Opret en favorit med navn og gram kulhydrat uden ingredienser")
                 .accessibilityIdentifier("food.newCarbsOnly")
@@ -503,7 +523,20 @@ struct PenFavoriteMealPicker: View {
         }
         .accessibilityLabel((meal.pinned == true ? "Fjern fastgørelse af " : "Fastgør under Overblik, ") + meal.name)
         .buttonStyle(.borderless)
-        let portion = Button { open(meal) } label: {
+        let portion = Button {
+            guard let draft = FoodLibraryDraft.readyPortion(meal, currentGrams: draftGrams) else {
+                open(meal)
+                return
+            }
+            do {
+                guard try store.meals().contains(meal), selectPortion(draft, meal) else {
+                    reload()
+                    showsError = true
+                    return
+                }
+                dismiss()
+            } catch { showsError = true }
+        } label: {
             SavedMealLabel(meal: meal, thumbnail: thumbnail, splitEnabled: splitEnabled)
         }
         .buttonStyle(.plain)

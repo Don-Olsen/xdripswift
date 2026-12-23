@@ -7,18 +7,21 @@
 //
 
 import SwiftUI
+import UIKit
 
 /// Shared semantic colour palette for the application interface.
 enum ConstantsAppColors {
 
     // MARK: - Base
 
-    static let background = Color.black
-    static let groupedBackground = Color(white: 0.11)
-    static let primaryText = Color("colorPrimary")
-    static let secondaryText = Color("colorSecondary")
-    static let tertiaryText = Color("colorTertiary")
-    static let disabledText = Color.gray
+    // The app follows the system. Keep the shared black glucose plot and its
+    // asset colours independent of the surrounding interface and other targets.
+    static let background = Color(uiColor: .systemBackground)
+    static let groupedBackground = Color(uiColor: .secondarySystemBackground)
+    static let primaryText = Color.primary
+    static let secondaryText = Color.secondary
+    static let tertiaryText = Color(uiColor: .secondaryLabel)
+    static let disabledText = Color.secondary
 
     // MARK: - Conventional rows
 
@@ -29,28 +32,28 @@ enum ConstantsAppColors {
 
     // MARK: - Status
 
-    static let normal = Color.green
-    static let warning = Color.yellow
-    static let caution = Color.orange
+    static let normal = SharedStatusColors.normal
+    static let warning = SharedStatusColors.warning
+    static let caution = SharedStatusColors.caution
     static let urgent = Color.red
     static let accent = Color.blue
 
     // MARK: - Home
 
-    static let homePanelBackground = Color(white: 0.15)
-    static let toolbarIcon = Color.white
+    static let homePanelBackground = Color(uiColor: .secondarySystemBackground)
+    static let toolbarIcon = primaryText
     static let toolbarLockedIcon = urgent
-    static let toolbarAction = warning
+    static let toolbarAction = accent
     static let toolbarDestructiveAction = urgent
     static let toolbarNeutralAction = primaryText
     static let navigationTint = accent
     static let selectedTab = navigationTint
-    static let clockText = Color.gray
+    static let clockText = secondaryText
     static let dataSourceText = secondaryText
 
     // MARK: - Sensor
 
-    static let sensorText = Color(white: 0.67)
+    static let sensorText = secondaryText
     static let sensorProgress = Color.gray
     static let sensorWarning = warning
     static let sensorUrgent = caution
@@ -65,8 +68,8 @@ enum ConstantsAppColors {
 
     /// SwiftUI-native statistics colours used by pie charts and TIR value labels.
     static let statisticsLow = Color.red
-    static let statisticsInRange = Color.green
-    static let statisticsHigh = Color.yellow
+    static let statisticsInRange = normal
+    static let statisticsHigh = warning
 
     // MARK: - AGP
 

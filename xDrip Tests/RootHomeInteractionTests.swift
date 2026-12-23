@@ -2518,6 +2518,36 @@ final class RootHomeInteractionTests: XCTestCase {
     }
 
     @MainActor
+    func testHomeEstimateKeepsThreeActionsAndHasItsOwnTouchTarget() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            for size in [DynamicTypeSize.large, .accessibility3] {
+                func row(_ grams: Int?) -> some View {
+                    RootHomeEntryButtons(openCalculator: { XCTFail("Unrequested calculator") },
+                        openFoodCamera: { XCTFail("Unrequested camera") },
+                        openMeals: { XCTFail("Unrequested meals") }, longPressFeedback: {},
+                        estimateGrams: grams)
+                        .padding(8)
+                        .frame(width: 320)
+                        .background(ConstantsAppColors.background)
+                        .environment(\.dynamicTypeSize, size)
+                        .environment(\.colorScheme, scheme)
+                }
+                let normal = ImageRenderer(content: row(nil))
+                let estimate = ImageRenderer(content: row(10))
+                let image = try XCTUnwrap(estimate.uiImage)
+                let baseline = try XCTUnwrap(normal.uiImage)
+                XCTAssertEqual(image.size.width, 320, accuracy: 1)
+                XCTAssertGreaterThanOrEqual(image.size.height - baseline.size.height, 44)
+                XCTAssertGreaterThanOrEqual(baseline.size.height, size.isAccessibilitySize ? 148 : 60)
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "Home actions and separate synthetic estimate \(scheme) \(size)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+    }
+
+    @MainActor
     func testPhoneLocalSummaryKeepsMetricTargetsSeparateAndStacksForLargeText() {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         var state = RootHomeLoopState()
@@ -3075,7 +3105,7 @@ private struct HomeCalculatorSheetHost: View {
         Color.clear
             .onReceive(open) { _ in presented = true }
             .sheet(isPresented: $presented) {
-                PenDoseCalculatorScreen(coreDataManager: core, startsInLibrary: startsInLibrary,
+                PenDoseCalculatorScreen(coreDataManager: core, startsWithInsulin: !startsInLibrary, startsInLibrary: startsInLibrary,
                     onSave: { XCTFail("Opening the calculator must not log a treatment") },
                     onCancel: { presented = false })
             }

@@ -35,6 +35,25 @@ final class FollowerSettingsTests: XCTestCase {
                                                  sectionTitle: nil, terms: ["sensor"]))
     }
 
+    func testProfileSearchReusesTheExistingPenLinkOnlyWhenAvailable() throws {
+        var row = SettingsRow(id: "general.treatmentSettings", title: "Treatment settings")
+        func search(_ query: String) -> SettingsRow? {
+            SettingsRootSearch.result(row, sectionTitle: nil, sectionID: 10, terms: query.split(separator: " "))
+        }
+        for query in ["DOSERINGSPROFIL", "bolusberegner", "pen beregner", "dose profile"] {
+            let profile = try XCTUnwrap(search(query))
+            XCTAssertEqual(profile.id, "treatments.penProfile")
+            XCTAssertNotNil(profile.control)
+            XCTAssertNil(profile.action)
+        }
+        XCTAssertEqual(search("pen")?.id, row.id)
+        XCTAssertNil(search("beregner ampul"))
+        row.isEnabled = false
+        XCTAssertEqual(search("beregner")?.isEnabled, false)
+        row.isVisible = false
+        XCTAssertNil(search("doseringsprofil"))
+    }
+
     func testAlarmSearchUsesExistingScheduleForSpecificDanishQueries() throws {
         var row = SettingsRow(id: "alertsAndNotifications.alerts", title: "Alarmer")
         func search(_ query: String) -> SettingsRow? {

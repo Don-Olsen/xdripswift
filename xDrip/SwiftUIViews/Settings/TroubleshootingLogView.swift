@@ -250,7 +250,7 @@ struct TroubleshootingLogView: View {
             }
             Text(viewModel.deliveryStatus)
                 .font(.caption)
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
             Button("Del leveringslog") {
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent("WatchDeliveryEvidence.json")
                 do {
@@ -276,7 +276,7 @@ struct TroubleshootingLogView: View {
     private var filterField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
                 .accessibilityHidden(true)
 
             TextField(Texts_SettingsView.activityLogFilterPlaceholder, text: $filterText)
@@ -310,11 +310,11 @@ struct TroubleshootingLogView: View {
         VStack(spacing: 12) {
             Image(systemName: "text.page")
                 .font(.system(size: 34, weight: .light))
-                .foregroundStyle(Color(.colorTertiary))
+                .foregroundStyle(ConstantsAppColors.tertiaryText)
 
             Text("No troubleshooting information was recorded during the previous 24 hours.")
                 .multilineTextAlignment(.center)
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
@@ -327,11 +327,11 @@ struct TroubleshootingLogView: View {
         VStack(spacing: 12) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 34, weight: .light))
-                .foregroundStyle(Color(.colorTertiary))
+                .foregroundStyle(ConstantsAppColors.tertiaryText)
 
             Text(Texts_SettingsView.activityLogNoResults)
                 .multilineTextAlignment(.center)
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
@@ -359,7 +359,7 @@ struct TroubleshootingLogView: View {
             if let first = group.entries.first {
                 Text(report.dayText(for: first))
                     .font(.headline)
-                    .foregroundStyle(Color(.colorPrimary))
+                    .foregroundStyle(ConstantsAppColors.primaryText)
                     .padding(.horizontal, 4)
                     .padding(.bottom, 8)
             }
@@ -394,11 +394,11 @@ struct TroubleshootingLogView: View {
 
             Text(time)
                 .font(compactRowFont.monospacedDigit())
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
 
             Text(message)
                 .font(compactRowFont)
-                .foregroundStyle(Color(.colorPrimary))
+                .foregroundStyle(ConstantsAppColors.primaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
         }

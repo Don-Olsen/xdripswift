@@ -75,7 +75,7 @@ struct BgReadingsView: View {
                         Text(Texts_BgReadings.date)
                         Spacer()
                         Text(dateSelectedDayName)
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                     }
                 }
                 .id(self.datePickerReset)
@@ -117,7 +117,7 @@ struct BgReadingsView: View {
                                             .foregroundColor(.secondary)
                                     }
                                 }
-                                .foregroundColor(.white)
+                                .foregroundColor(.primary)
                             }
                             .onAppear {
                                 if let index = filteredBgReadings.firstIndex(of: bgReading), index >= scrollToTopButtonThresholdIndex {
@@ -148,7 +148,7 @@ struct BgReadingsView: View {
                     } label: {
                         Image(systemName: "arrow.up")
                             .font(.title3.weight(.bold))
-                            .foregroundStyle(.yellow)
+                            .foregroundStyle(ConstantsAppColors.toolbarAction)
                             .frame(width: 48, height: 48)
                             .background(Color(.secondarySystemGroupedBackground), in: Circle())
                     }
@@ -196,7 +196,6 @@ struct BgReadingsView: View {
                 }
             }
         }
-        .colorScheme(.dark)
         .onAppear() {
             initializeView()
         }

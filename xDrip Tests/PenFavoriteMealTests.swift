@@ -113,6 +113,123 @@ import SwiftUI
         XCTAssertTrue(vm.suggestedMeals.isEmpty, "A pending correction must not be suggested")
     }
 
+    func testUnnamedReviewedPortionsRemainDistinctAndReusableWithoutSavingFavorites() throws {
+        let suite = "ReviewedPortions." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let store = MealPlanMetadataStore(directory: directory)
+        let manager = TherapyMetricsManager()
+        defaults.therapyDataSourceType = .none
+        defaults.nightscoutEnabled = false
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-15T12:00:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        XCTAssertTrue(TreatmentSourceCutover.persist(.init(cutoff: now.addingTimeInterval(-30 * 86400),
+            insulinSourceBundleID: "synthetic.insulin", carbohydrateSourceBundleID: "synthetic.carbs"),
+            defaults: defaults))
+        manager.configure(coreDataManager: core, externalStatus: { nil })
+        let context = core.mainManagedObjectContext
+        func add(_ quantity: Double, daysAgo: Int, storedGrams: Double? = nil) throws {
+            let date = now.addingTimeInterval(-Double(daysAgo) * 86400)
+            let food = FoodPortion(parts: [
+                .init(name: "Vare A", basis: .init(carbs: 20, amount: 100, unit: .g), quantity: quantity),
+                .init(name: "Vare B", basis: .init(carbs: 10, amount: 100, unit: .g), quantity: 50)
+            ])
+            let grams = try XCTUnwrap(food.calculatedGrams)
+            let row = TreatmentEntry(date: date, value: grams, treatmentType: .Carbs, nightscoutEventType: nil,
+                                     enteredBy: "Synthetic", nsManagedObjectContext: context)
+            let id = UUID().uuidString
+            row.localTreatmentUUID = id
+            try store.stage(.init(mealUUID: id, bolusUUID: UUID().uuidString, loggedAt: date, plannedAt: nil,
+                grams: storedGrams ?? grams, pizzaSettings: nil, mealKind: .normal, diary: .init(food: food)))
+        }
+        try add(100, daysAgo: 1)
+        try add(50, daysAgo: 2)
+        try add(50, daysAgo: 3)
+        try add(80, daysAgo: 4, storedGrams: 12) // Corrected in history without matching metadata.
+        try context.obtainPermanentIDs(for: Array(context.insertedObjects))
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let vm = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: .init(directory: directory),
+            metadataStore: store, mealShortcutDefaults: defaults, mealShortcutTherapyManager: manager,
+            mealShortcutCalendar: { calendar })
+        defer { vm.stop() }
+        let recent = vm.recentLibraryMeals(now: now)
+        XCTAssertEqual(recent.map(\.grams), [25, 15])
+        XCTAssertEqual(vm.yesterdayMeal?.mealName, "Vare A + Vare B")
+        let smaller = try XCTUnwrap(recent.last)
+        XCTAssertTrue(vm.useRecentLibraryMeal(smaller, now: now))
+        XCTAssertEqual(vm.ingredientReview()?.portion?.parts.map(\.quantity), [50, 50])
+        XCTAssertEqual(vm.carbohydratesText, "15")
+        XCTAssertTrue(vm.insulinToLogText.isEmpty)
+        XCTAssertNil(vm.currentFavoriteID)
+        XCTAssertNil(vm.confirmationDraft)
+        let library = PenFavoriteMealStore(defaults: defaults)
+        XCTAssertTrue(try library.meals().isEmpty)
+        var review = try XCTUnwrap(vm.ingredientReview())
+        try review.saveRecipe(named: "Gem til senere", in: library)
+        let saved = try XCTUnwrap(review.original)
+        XCTAssertTrue(vm.updateIngredients(try XCTUnwrap(review.reviewedMeal(forCalculator: true)), original: saved))
+        XCTAssertEqual(vm.currentFavoriteID, saved.id)
+        XCTAssertEqual(vm.carbohydratesText, "15")
+        XCTAssertTrue(vm.insulinToLogText.isEmpty)
+        XCTAssertNil(vm.confirmationDraft)
+        XCTAssertFalse(context.hasChanges)
+    }
+
+    func testDirectIngredientSearchProtectsCurrentDraftAndLogsReusablePortionWithoutFavorite() async throws {
+        let suite = "IngredientDraft." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        defaults.therapyDataSourceType = .none
+        defaults.nightscoutEnabled = false
+        XCTAssertTrue(TreatmentSourceCutover.persist(.init(cutoff: Date().addingTimeInterval(-86400),
+            insulinSourceBundleID: "synthetic.insulin", carbohydrateSourceBundleID: "synthetic.carbs"),
+            defaults: defaults))
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let store = MealPlanMetadataStore(directory: directory)
+        let manager = TherapyMetricsManager()
+        manager.configure(coreDataManager: core, externalStatus: { nil })
+        let vm = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: .init(directory: directory),
+            metadataStore: store, profileProvider: { .prefilledUnconfirmed }, sourceReadyOverride: { true },
+            mealShortcutDefaults: defaults, mealShortcutTherapyManager: manager)
+        defer { vm.stop() }
+        let food = FoodPortion(parts: [
+            .init(name: "Vare A", basis: .init(carbs: 20, amount: 100, unit: .g), quantity: 75)
+        ])
+        let meal = PenFavoriteMeal(name: "Vare A", grams: 15, kind: .normal, food: food)
+        vm.insulinToLogText = "1,5"
+        XCTAssertTrue(vm.canStartIngredientMeal)
+        vm.carbohydratesText = "21"
+        XCTAssertFalse(vm.startIngredientMeal(meal, original: nil))
+        XCTAssertEqual(vm.carbohydratesText, "21")
+        vm.clearMealSelection()
+        XCTAssertTrue(vm.startIngredientMeal(meal, original: nil))
+        XCTAssertFalse(vm.canStartIngredientMeal)
+        XCTAssertEqual(vm.insulinToLogText, "1,5")
+        XCTAssertTrue(try store.allMetadata().isEmpty)
+        vm.insulinToLogText = "0"
+        XCTAssertFalse(vm.requestLog())
+        let logged = await vm.confirmLog()
+        XCTAssertTrue(logged)
+        let recent = try XCTUnwrap(vm.recentLibraryMeals().first)
+        XCTAssertEqual(recent.food?.parts, food.parts)
+        XCTAssertNil(recent.thumbnail)
+        XCTAssertNil(recent.favoriteID)
+        XCTAssertTrue(vm.useRecentLibraryMeal(recent))
+        XCTAssertEqual(vm.carbohydratesText, "15")
+        XCTAssertTrue(vm.insulinToLogText.isEmpty)
+        XCTAssertTrue(try PenFavoriteMealStore(defaults: defaults).meals().isEmpty)
+    }
+
     func testMealNamesAndPicturesAreLocalToReviewedMeals() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = "MealPicture." + UUID().uuidString
@@ -255,6 +372,26 @@ import SwiftUI
         XCTAssertNil(vm.currentMealName)
         XCTAssertEqual(try store.metadata(for: uuid)?.lastStoredMealGrams, 40)
         XCTAssertEqual(try library.meals().last?.grams, 72)
+    }
+
+    func testReadyPortionOnlySkipsSecondReviewForExactStandardAndEmptyMeal() throws {
+        let food = FoodPortion(parts: [
+            .init(name: "Vare", basis: .init(carbs: 20, amount: 100, unit: .g), quantity: 75)
+        ])
+        var meal = PenFavoriteMeal(name: "Frokost", grams: 15, kind: .slow, food: food, splitPreference: false)
+        let draft = try XCTUnwrap(FoodLibraryDraft.readyPortion(meal, currentGrams: ""))
+        XCTAssertEqual(draft.id, meal.id)
+        XCTAssertEqual(draft.grams, meal.grams)
+        XCTAssertEqual(draft.kind, .slow)
+        XCTAssertEqual(draft.splitPreference, false)
+        XCTAssertEqual(draft.food?.parts, food.parts)
+        XCTAssertNil(FoodLibraryDraft.readyPortion(meal, currentGrams: "30"))
+        meal.grams = 17
+        XCTAssertNil(FoodLibraryDraft.readyPortion(meal, currentGrams: ""))
+        meal.food?.correctedGrams = 17
+        XCTAssertNil(FoodLibraryDraft.readyPortion(meal, currentGrams: ""))
+        meal.food = nil
+        XCTAssertNil(FoodLibraryDraft.readyPortion(meal, currentGrams: ""))
     }
 
     func testLibraryListsEachSavedPortionOnceAndKeepsPinnedAndOlderFavoritesAvailable() {

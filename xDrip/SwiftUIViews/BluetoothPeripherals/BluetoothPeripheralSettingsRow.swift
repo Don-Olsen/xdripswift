@@ -69,7 +69,7 @@ struct BluetoothPeripheralSettingsRow: View {
             if showsDisclosure {
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color(.colorTertiary))
+                    .foregroundStyle(ConstantsAppColors.tertiaryText)
             }
         }
     }

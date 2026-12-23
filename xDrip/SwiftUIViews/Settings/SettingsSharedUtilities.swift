@@ -722,16 +722,22 @@ struct SettingsListView: View {
         List {
             if showsRootSearch {
                 HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                     TextField(SettingsRootSearch.text("prompt", fallback: "Search settings"), text: $query)
                         .autocorrectionDisabled()
                         .submitLabel(.search)
                     if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel(SettingsRootSearch.text("clear", fallback: "Clear search"))
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(SettingsRootSearch.text("clear", fallback: "Clear search"))
                     }
                 }
+                .frame(minHeight: 44)
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))
             }
             if terms.isEmpty, showsRootSearch {
                 let shortcuts = RecentSettings.rows(recent, in: listModel.sections)
@@ -777,6 +783,7 @@ struct SettingsListView: View {
                 searchResults
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .environment(\.recentSettings, showsRootSearch ? $recent : nil)
         .settingsListStyle(title: title, titleDisplayMode: titleDisplayMode)
         .settingsPresentation(presenter: presenter)
@@ -828,8 +835,17 @@ enum SettingsRootSearch {
     // so a specific search leads there directly without duplicating any alarm actions.
     private static let scheduleTerms = ["måltidsro", "lydløs", "højt om lidt", "grænser", "tidsplaner", "meal quiet", "silence", "high soon"]
 
+    private static let profileTerms = ["doseringsprofil", "dosisprofil", "bolusberegner", "beregner", "dose profile", "calculator"]
+
     static func result(_ row: SettingsRow, sectionTitle: String?, sectionID: Int, terms: [Substring]) -> SettingsRow? {
         guard row.isVisible, matches(row, sectionTitle: sectionTitle, terms: terms) else { return nil }
+        // Reuse the native link and the current availability of both levels.
+        if row.id == "general.treatmentSettings", row.isEnabled,
+           profileTerms.contains(where: { terms.joined(separator: " ").localizedStandardContains($0) }),
+           let profile = TreatmentSettingsViewModel(group: .registration).settingsRows(sectionID: sectionID)
+            .first(where: { $0.id == "treatments.penProfile" && $0.isVisible && $0.isEnabled }) {
+            return profile
+        }
         guard row.id == "alertsAndNotifications.alerts", row.isEnabled,
               scheduleTerms.contains(where: { terms.joined(separator: " ").localizedStandardContains($0) }),
               var schedule = SettingsViewAlertSettingsViewModel(rowGroup: .alerts)
@@ -846,7 +862,7 @@ enum SettingsRootSearch {
         case "alertsAndNotifications.alerts": aliases = "lyd vibration sound alarm snooze sensor " + scheduleTerms.joined(separator: " ")
         case "dataSource.masterFollower": aliases = "sensor modtager receiver master follower følger"
         case "display.bloodGlucoseUnit": aliases = "blodsukker glukoseenhed mmol/l mg/dl units"
-        case "general.treatmentSettings": aliases = "insulin kulhydrat carbs bolus pen pizza"
+        case "general.treatmentSettings": aliases = "insulin kulhydrat carbs bolus pen pizza " + profileTerms.joined(separator: " ")
         case "glucoseDisplay.homeScreen": aliases = "hjem home screen graf graph prognose forecast"
         case "cartridge": aliases = "ampul patron cartridge"
         default: aliases = ""
@@ -1079,10 +1095,10 @@ private struct SettingsNativeRowView: View {
                             HStack {
                                 Label {
                                     Text(option.title)
-                                        .foregroundStyle(Color(.colorSecondary))
+                                        .foregroundStyle(ConstantsAppColors.secondaryText)
                                 } icon: {
                                     Image(systemName: symbolName)
-                                        .foregroundStyle(Color(.colorSecondary))
+                                        .foregroundStyle(ConstantsAppColors.secondaryText)
                                 }
 
                                 if option.isSelected {
@@ -1107,7 +1123,7 @@ private struct SettingsNativeRowView: View {
                 )
             }
             .buttonStyle(.plain)
-            .tint(options().contains { $0.symbolName != nil } ? Color(.colorSecondary) : nil)
+            .tint(options().contains { $0.symbolName != nil } ? ConstantsAppColors.secondaryText : nil)
             .disabled(!row.isEnabled)
 
         case let .some(.menuWithSelectionTitle(options, selectionTitle, selectOption)):
@@ -1441,7 +1457,7 @@ struct SettingsMenuRowLabel: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(isEnabled
-            ? (selectionSymbolName == nil ? (detailColor ?? ConstantsAppColors.rowDetailText) : Color(.colorSecondary))
+            ? (selectionSymbolName == nil ? (detailColor ?? ConstantsAppColors.rowDetailText) : ConstantsAppColors.secondaryText)
             : ConstantsAppColors.disabledText)
         .multilineTextAlignment(.leading)
     }
@@ -1565,7 +1581,7 @@ private struct SettingsRowIconView: View {
             if let backgroundColor = icon.backgroundColor {
                 Image(systemName: icon.symbolName)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(isEnabled ? (icon.color ?? Color(.colorPrimary)) : .gray)
+                    .foregroundStyle(isEnabled ? (icon.color ?? ConstantsAppColors.primaryText) : .gray)
                     .frame(width: 24, height: 24)
                     .background(
                         Circle()
@@ -1574,7 +1590,7 @@ private struct SettingsRowIconView: View {
             } else {
                 Image(systemName: icon.symbolName)
                     .font(.body)
-                    .foregroundStyle(isEnabled ? (icon.color ?? Color(.colorPrimary)) : .gray)
+                    .foregroundStyle(isEnabled ? (icon.color ?? ConstantsAppColors.primaryText) : .gray)
             }
         }
         .accessibilityLabel(icon.accessibilityLabel ?? "")
@@ -1596,7 +1612,6 @@ extension View {
             .listStyle(.insetGrouped)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(titleDisplayMode)
-            .colorScheme(.dark)
     }
 
     /// Adds alert and confirmation handling for rows backed by SettingsActionPresenter.
@@ -1745,7 +1760,7 @@ struct SettingsTextEntryView: View {
         Form {
             if let message = textEntry.message, !message.isEmpty {
                 Text(message)
-                    .foregroundStyle(Color(.colorSecondary))
+                    .foregroundStyle(ConstantsAppColors.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -1805,7 +1820,6 @@ struct SettingsTextEntryView: View {
 
             textEntry.cancel?()
         }
-        .colorScheme(.dark)
     }
 
     private var hasModifiedValue: Bool {
@@ -1859,7 +1873,7 @@ struct SettingsSelectionListView: View {
                 } label: {
                     HStack {
                         Text(selectionList.data[index])
-                            .foregroundStyle(Color(.colorPrimary))
+                            .foregroundStyle(ConstantsAppColors.primaryText)
                         Spacer()
                         if selectedRow == index {
                             Image(systemName: "checkmark")

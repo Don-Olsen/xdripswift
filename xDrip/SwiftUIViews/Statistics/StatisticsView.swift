@@ -157,7 +157,7 @@ struct StatisticsView: View {
     }
 
     private var statisticsControls: some View {
-        let layout = dynamicTypeSize >= .xxLarge
+        let layout = dynamicTypeSize >= .xLarge
             ? AnyLayout(VStackLayout(spacing: 6))
             : AnyLayout(HStackLayout(spacing: 12))
         return layout {
@@ -211,11 +211,14 @@ struct StatisticsView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Text(title)
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar").accessibilityHidden(true)
+                    Text(title).fixedSize(horizontal: false, vertical: true)
                     Image(systemName: "chevron.down").font(.caption.weight(.bold))
                 }
+                .padding(.horizontal, 10)
                 .frame(minWidth: 44, minHeight: 44)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
                 .contentShape(Rectangle())
             }
             .accessibilityLabel(Texts_Common.statisticsPeriod)
@@ -234,6 +237,7 @@ struct StatisticsView: View {
 /// proof that an iPhone or Apple Watch delivered a notification.
 private struct StatisticsLowSoonCard: View {
     let summary: LowSoonStatisticsSummary
+    @State private var showsEvaluation = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private func formatted(_ value: Double?) -> String {
@@ -247,23 +251,35 @@ private struct StatisticsLowSoonCard: View {
                 row("Lave episoder (mindst 15 min)", "\(summary.lowEpisodes)")
                 row("Planlagt varsel før lav",
                     "\(summary.episodesWithPlannedWarning)/\(summary.evaluableEpisodes) vurderbare")
-                row("Gennemsnitligt varsel", summary.meanPlannedLeadMinutes.map {
-                    "\(formatted($0)) min"
-                } ?? "–")
-                row("Planlagte varsler uden målt lav pr. vurderbar dag",
-                    formatted(summary.plannedWarningsWithoutLowPerEvaluableDay))
-                row("Vurderbare dage", "\(summary.evaluableDays)")
-                row("Heraf fulgt af registrerede kulhydrater",
-                    "\(summary.thoseWithRecordedCarbs)")
-                row("Heraf under 4,4 mmol/L", "\(summary.thoseReachingBelow4Point4)")
-                if summary.unevaluableWarnings > 0 {
-                    row("Varsler uden nok efterfølgende målinger",
-                        "\(summary.unevaluableWarnings)")
+                DisclosureGroup(isExpanded: $showsEvaluation) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        row("Gennemsnitligt varsel", summary.meanPlannedLeadMinutes.map {
+                            "\(formatted($0)) min"
+                        } ?? "–")
+                        row("Planlagte varsler uden målt lav pr. vurderbar dag",
+                            formatted(summary.plannedWarningsWithoutLowPerEvaluableDay))
+                        row("Vurderbare dage", "\(summary.evaluableDays)")
+                        row("Heraf fulgt af registrerede kulhydrater",
+                            "\(summary.thoseWithRecordedCarbs)")
+                        row("Heraf under 4,4 mmol/L", "\(summary.thoseReachingBelow4Point4)")
+                        if summary.unevaluableWarnings > 0 {
+                            row("Varsler uden nok efterfølgende målinger",
+                                "\(summary.unevaluableWarnings)")
+                        }
+                    }
+                    .padding(.top, 4)
+                } label: {
+                    Text("Flere tal om varsler")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 Text("En planlagt notifikation er ikke dokumentation for, at den blev vist, hørt eller mærket. Huller i målinger eller evaluering tæller ikke som normale dage.")
                     .font(.caption)
-                    .foregroundStyle(Color(.colorSecondary))
+                    .foregroundStyle(ConstantsAppColors.secondaryText)
             }
+            .padding(14)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
         }
     }
 
@@ -273,7 +289,7 @@ private struct StatisticsLowSoonCard: View {
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
         return layout {
             Text(title)
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(value)
                 .monospacedDigit()
@@ -470,14 +486,14 @@ private struct StatisticsSummaryView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
             Text(value)
                 .font(.title3.weight(.bold))
                 .monospacedDigit()
-                .foregroundStyle(Color(.colorPrimary))
+                .foregroundStyle(ConstantsAppColors.primaryText)
             Text(detail)
                 .font(.caption)
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
             if let gauge {
                 StatisticsTargetGauge(gauge: gauge)
             }
@@ -537,7 +553,7 @@ private struct StatisticsTargetGauge: View {
 
                 Image(systemName: gauge.isLowerBetter ? "arrowtriangle.left.fill" : "arrowtriangle.right.fill")
                     .font(.system(size: markerSize.height, weight: .bold))
-                    .foregroundStyle(Color(.colorPrimary))
+                    .foregroundStyle(ConstantsAppColors.primaryText)
                     .scaleEffect(x: 0.72, y: 1)
                     .frame(width: markerSize.width, height: markerSize.height)
                     .offset(
@@ -769,12 +785,12 @@ private struct StatisticsTrendCard: View {
             .chartYAxis {
                 AxisMarks(position: .trailing, values: yAxisValues(for: yDomain)) { value in
                     AxisGridLine()
-                        .foregroundStyle(Color(.colorSecondary).opacity(0.55))
+                        .foregroundStyle(ConstantsAppColors.secondaryText.opacity(0.55))
                     AxisValueLabel {
                         if let axisValue = value.as(Double.self) {
                             Text(GlucoseReportFormatting.number(axisValue, decimalPlaces: decimalPlaces))
                                 .font(.system(size: ConstantsStatistics.chartAxisLabelFontSize + 1))
-                                .foregroundStyle(Color(.colorSecondary))
+                                .foregroundStyle(ConstantsAppColors.secondaryText)
                                 .monospacedDigit()
                                 .frame(width: ConstantsStatistics.chartYAxisLabelWidth, alignment: .leading)
                         }
@@ -784,7 +800,7 @@ private struct StatisticsTrendCard: View {
             .chartXAxis {
                 AxisMarks(values: xGridDates) { _ in
                     AxisGridLine()
-                        .foregroundStyle(Color(.colorSecondary).opacity(0.55))
+                        .foregroundStyle(ConstantsAppColors.secondaryText.opacity(0.55))
                 }
             }
             // Fix the plot width itself so differing axis values cannot move the final time point.
@@ -795,7 +811,7 @@ private struct StatisticsTrendCard: View {
                 if trendPoints.isEmpty {
                     Text(Texts_Common.statisticsInsufficientData)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color(.colorSecondary))
+                        .foregroundStyle(ConstantsAppColors.secondaryText)
                 }
             }
         }
@@ -899,7 +915,7 @@ private struct StatisticsDailyPatternCard: View {
 
                     RuleMark(y: .value("Target", GlucoseReportClinicalConstants.dailyTimeInRangeTargetPercentage))
                         .lineStyle(StrokeStyle(lineWidth: 2, dash: [3, 4]))
-                        .foregroundStyle(Color.white.opacity(0.9))
+                        .foregroundStyle(Color.primary.opacity(0.9))
                 }
                 .chartYScale(domain: 0 ... 100)
                 .chartYAxis {
@@ -910,7 +926,7 @@ private struct StatisticsDailyPatternCard: View {
                             if let axisValue = value.as(Double.self) {
                                 Text(axisValue.round(toDecimalPlaces: 0).stringWithoutTrailingZeroes)
                                     .font(.system(size: ConstantsStatistics.chartAxisLabelFontSize + 1))
-                                    .foregroundStyle(Color(.colorSecondary))
+                                    .foregroundStyle(ConstantsAppColors.secondaryText)
                             }
                         }
                     }
@@ -918,14 +934,14 @@ private struct StatisticsDailyPatternCard: View {
                 .chartXAxis {
                     AxisMarks(values: xAxisDates) { value in
                         AxisTick()
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                         AxisGridLine()
                             .foregroundStyle(Color(.separator).opacity(0.45))
                         AxisValueLabel {
                             if let date = value.as(Date.self) {
                                 Text(axisLabel(for: date))
                                     .font(.system(size: ConstantsStatistics.chartAxisLabelFontSize + 1))
-                                    .foregroundStyle(Color(.colorSecondary))
+                                    .foregroundStyle(ConstantsAppColors.secondaryText)
                             }
                         }
                     }
@@ -936,7 +952,7 @@ private struct StatisticsDailyPatternCard: View {
 
             Text(dailyPatternFooter)
                 .font(.caption2)
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
                 .padding(.horizontal, 12)
         }
     }
@@ -1005,14 +1021,14 @@ private struct StatisticsSection<Content: View>: View {
             layout {
                 Text(title)
                     .font(.headline)
-                    .foregroundStyle(Color(.colorPrimary))
+                    .foregroundStyle(ConstantsAppColors.primaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
 
                 if let detail {
                     Text(detail)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color(.colorSecondary))
+                        .foregroundStyle(ConstantsAppColors.secondaryText)
                         .monospacedDigit()
                 }
             }
@@ -1037,7 +1053,7 @@ private struct StatisticsCard<Content: View>: View {
             if let title {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color(.colorPrimary))
+                    .foregroundStyle(ConstantsAppColors.primaryText)
             }
             content
         }
@@ -1052,13 +1068,13 @@ private struct StatisticsEmptyStateView: View {
         VStack(spacing: 10) {
             Image(systemName: "chart.xyaxis.line")
                 .font(.system(size: 36, weight: .semibold))
-                .foregroundStyle(Color(.colorTertiary))
+                .foregroundStyle(ConstantsAppColors.tertiaryText)
             Text(Texts_Common.statisticsNoDataTitle)
                 .font(.headline)
-                .foregroundStyle(Color(.colorPrimary))
+                .foregroundStyle(ConstantsAppColors.primaryText)
             Text(Texts_Common.statisticsNoDataMessage)
                 .font(.subheadline)
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
                 .multilineTextAlignment(.center)
         }
         .padding(24)

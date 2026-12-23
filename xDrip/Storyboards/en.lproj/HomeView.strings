@@ -274,3 +274,10 @@
 
 "homeFullStatistics" = "Show all metrics on Home";
 "homeOriginalHint" = "Touch and hold for original readings.";
+"homeFoodEntry" = "Food";
+"homeCameraEntry" = "Camera";
+"homeInsulinEntry" = "Insulin";
+"homeReturnToNow" = "Back to now";
+"homeCollapseStatistics" = "Show fewer metrics";
+"homeQuickCarbsEstimate" = "About %d g fast carbs";
+"homeReviewEstimate" = "Open the calculator for a new assessment";

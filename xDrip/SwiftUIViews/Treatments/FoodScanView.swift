@@ -219,6 +219,7 @@ struct FoodReviewView: View {
     @State private var editedKind = TreatmentMealKind.normal
     @State private var editedSplit: Bool?
     @State private var savedMessage: String?
+    @State private var savedProducts = [PenFavoriteMeal]()
     @State private var expandedIngredients = Set<UUID>()
     @State private var keepThumbnail = false
     @State private var showFullPhoto = false
@@ -272,8 +273,9 @@ struct FoodReviewView: View {
     }
 
     private var mealNameField: some View {
-        TextField("Navn på måltidet (valgfrit)", text: $review.title, axis: .vertical)
-            .font(.headline).lineLimit(1...3)
+        TextField(review.reviewedMeal()?.name ?? "Navn på måltidet (valgfrit)", text: $review.title, axis: .vertical)
+            .font(.headline).lineLimit(1...3).frame(minHeight: 44)
+            .accessibilityLabel("Navn på måltidet")
             .accessibilityIdentifier("food.mealName")
     }
 
@@ -301,17 +303,19 @@ struct FoodReviewView: View {
                     .accessibilityLabel("Vis hele madfotoet")
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    if preview != nil {
-                        Text(verbatim: MealPlanMetadata.displayName(review.title)
-                             ?? (review.lines.count > 1 ? "Tjek mængderne" : "Tjek mængden"))
-                            .font(.title3.bold())
-                        if let assistant { assistant(assistantDraft).buttonStyle(.borderless) }
-                    } else if let favorite = review.original, library {
+                    // Renaming a matched recipe inline would detach its nutrition
+                    // correction and meal type. A deliberate copy can still be named.
+                    if let favorite = review.original, !review.isPackage || library {
                         Text(verbatim: favorite.name).font(.title3.bold())
-                        Text("Du retter kun dagens portion.").font(.subheadline).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if library {
+                            Text("Du retter kun dagens portion.").font(.subheadline).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     } else {
                         mealNameField
+                    }
+                    if preview != nil, let assistant {
+                        assistant(assistantDraft).buttonStyle(.borderless)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -330,7 +334,7 @@ struct FoodReviewView: View {
                 if review.previousGrams == nil, let calculatorInput, let prior = FoodLine.number(calculatorInput),
                    let total = review.portion?.calculatedGrams, prior != total {
                     Section {
-                        Text("Brug i beregneren erstatter de \(calculatorInput) g kulhydrat med summen af ingredienserne.")
+                        Text("Når du fortsætter, erstattes de \(calculatorInput) g kulhydrat med summen af ingredienserne.")
                             .font(.subheadline)
                     }
                 }
@@ -367,7 +371,7 @@ struct FoodReviewView: View {
                         .listRowInsets(EdgeInsets())
                 }
             }
-            .alert("Retten kunne ikke gemmes i Min mad.", isPresented: $saveFailed) { Button("OK") {} }
+            .alert("Kunne ikke gemme i Min mad.", isPresented: $saveFailed) { Button("OK") {} }
             .confirmationDialog("Erstat måltidet?", isPresented: Binding(
                 get: { replacement != nil }, set: { if !$0 { replacement = nil } }
             ), titleVisibility: .visible, presenting: replacement) { dish in
@@ -393,7 +397,7 @@ struct FoodReviewView: View {
             }) { line in
                 let adding = !review.lines.contains { $0.id == line.id }
                 FoodSearchSheet(line: line, suggestions: adding ? FoodLibrary.starters : options(for: line),
-                                companions: adding ? review.companionFoods(in: dishes) : [], products: dishes,
+                                companions: adding ? review.companionFoods(in: dishes) : [], products: dishes + savedProducts,
                                 addProduct: { product in
                     if adding, let ingredient = FoodLine(product: product) {
                         review.addIngredient(ingredient)
@@ -498,11 +502,12 @@ struct FoodReviewView: View {
                     }
                     select(draft, review.original)
                 } label: {
-                    Text(editingFavorite == nil ? "Brug i beregneren" : "Gem ændringer").font(.headline)
+                    Text(editingFavorite == nil ? "Gennemse måltid" : "Gem ændringer").font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 34)
                 }
                 .disabled(editingFavorite != nil && MealPlanMetadata.displayName(editedName) == nil)
-                .accessibilityLabel(editingFavorite == nil ? "Brug " + total.lowercased() + " kulhydrat i beregneren" : "Gem ændringer")
+                .accessibilityLabel(editingFavorite == nil ? "Gennemse måltid, " + total.lowercased() + " kulhydrat" : "Gem ændringer")
+                .accessibilityHint(editingFavorite == nil ? "Åbner en kladde uden at registrere måltidet" : "Opdaterer den gemte standardportion")
                 .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 16))
             }
         } else if let missing = review.pendingPhotoInput {
@@ -544,7 +549,7 @@ struct FoodReviewView: View {
 
     private var screenTitle: String {
         if editingFavorite != nil { return "Rediger favorit" }
-        if library { return review.original == nil ? "Ny ret" : "Ret dagens portion" }
+        if library { return review.original == nil ? "Nyt måltid" : "Ret dagens portion" }
         return retake == nil ? "Ingredienser" : (review.isPackage ? "Varen" : "Madfoto")
     }
 
@@ -615,29 +620,71 @@ struct FoodReviewView: View {
                        startEditing: expanded, requestedPortion: $requestedPortion)
     }
 
+    private func saveMeal(named name: String) {
+        do {
+            try review.saveRecipe(named: name, in: store)
+            if let meal = review.original {
+                if meal.food?.parts.count == 1 { savedProducts.append(meal) }
+                savedMessage = meal.name + " er gemt i Min mad"
+            }
+        } catch { saveFailed = true }
+    }
+
     @ViewBuilder private var saveRecipeButton: some View {
         if let savedMessage {
             Label(savedMessage, systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
         } else if review.label.barcode == nil || review.original == nil {
+            let single = review.lines.count == 1
+            let title = review.original == nil ? (single ? "Gem vare" : "Gem ret") : "Gem som kopi"
             Button {
                 editing = false
-                copyName = review.reviewedMeal()?.name ?? ""
-                if copyName == review.original?.name { copyName += " (kopi)" }
+                guard let meal = review.reviewedMeal() else { return }
+                if review.original == nil, !meal.name.hasPrefix("Vare · "),
+                   !(dishes + savedProducts).contains(where: { $0.name.localizedCaseInsensitiveCompare(meal.name) == .orderedSame }) {
+                    saveMeal(named: meal.name)
+                    return
+                }
+                copyName = meal.name.hasPrefix("Vare · ") ? "" : String(meal.name.prefix(83)) + " (kopi)"
                 namingCopy = true
             } label: {
-                Label(review.original == nil ? "Gem i Min mad" : "Gem som ny ret", systemImage: "bookmark")
-                    .frame(minHeight: 36)
+                Label(title + " i Min mad", systemImage: "bookmark")
+                    .frame(minHeight: 44)
             }
+            .accessibilityHint("Gemmer i dit bibliotek uden at logge")
+            .accessibilityIdentifier("food.saveToLibrary")
             .disabled(review.reviewedMeal() == nil)
             .alert("Gem i Min mad", isPresented: $namingCopy) {
                 TextField("Navn", text: $copyName)
                 Button("Annuller", role: .cancel) {}
-                Button("Gem") {
-                    do {
-                        try review.saveRecipe(named: copyName, in: store)
-                        savedMessage = "Gemt i Min mad"
-                    } catch { saveFailed = true }
-                }.disabled(MealPlanMetadata.displayName(copyName) == nil)
+                Button("Gem") { saveMeal(named: copyName) }
+                    .disabled(MealPlanMetadata.displayName(copyName) == nil)
+            }
+        }
+    }
+
+    @ViewBuilder private var ingredientSaveMenu: some View {
+        if review.lines.count > 1 {
+            let known = dishes + savedProducts
+            let eligible = review.lines.filter { review.separateProduct($0.id, excluding: known) != nil }
+            if !eligible.isEmpty {
+                Menu {
+                    ForEach(eligible) { line in
+                        Button(line.name + " · " + line.quantity + " " + line.unit.rawValue) {
+                            do {
+                                let product = try review.saveSeparateProduct(line.id, in: store)
+                                savedProducts.append(product)
+                            } catch { saveFailed = true }
+                        }
+                    }
+                } label: {
+                    Label("Gem en ingrediens som vare", systemImage: "basket")
+                        .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("food.saveIngredient")
+            }
+            if let last = savedProducts.last, review.lines.contains(where: { $0.name == last.name }) {
+                Label(last.name + " er gemt under Varer", systemImage: "checkmark.circle")
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
         }
     }
@@ -657,24 +704,22 @@ struct FoodReviewView: View {
                         }
                     }
             } else {
+                saveRecipeButton
+                ingredientSaveMenu
                 if preview != nil && !review.isPackage {
-                    if let savedMessage {
-                        Label(savedMessage, systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
-                    }
                     DisclosureGroup("Flere valg") {
-                        mealNameField
-                        if savedMessage == nil { saveRecipeButton }
                         Toggle("Gem foto i maddagbogen ved Log nu", isOn: $keepThumbnail)
                             .accessibilityHint("Kun på denne iPhone, når du logger mad nu.")
                         if retake != nil { savedDishes }
                         if review.lines.contains(where: { $0.usesReference }) { FoodReferenceCredit() }
                     }
                     .font(.subheadline)
-                } else {
-                    saveRecipeButton
                 }
             }
         } footer: {
+            if editingFavorite == nil && (review.original == nil || savedMessage != nil) {
+                Text("Du kan gemme i Min mad uden at logge måltidet.")
+            }
             if preview == nil && review.lines.contains(where: { $0.usesReference }) {
                 FoodReferenceCredit()
             }
@@ -983,8 +1028,6 @@ extension FoodReview {
 }
 
 extension FoodLine {
-    var needsFoodChoice: Bool { !savedBasis && (carbs.isEmpty || !visualChoices.isEmpty) }
-
     // A user can edit the declaration after matching a reference.
     fileprivate var nutritionSummary: String? {
         guard let basisText else { return nil }

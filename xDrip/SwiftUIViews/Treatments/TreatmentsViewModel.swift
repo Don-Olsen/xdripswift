@@ -770,10 +770,10 @@ struct TreatmentSnapshot: Hashable {
 
     var primaryTextColor: Color {
         if date > Date() {
-            return Color(.colorTertiary)
+            return ConstantsAppColors.tertiaryText
         }
 
-        return Color(.colorPrimary)
+        return ConstantsAppColors.primaryText
     }
 
     private var isSmallBolus: Bool {

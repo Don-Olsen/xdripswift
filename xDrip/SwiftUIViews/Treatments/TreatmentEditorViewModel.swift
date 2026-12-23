@@ -954,6 +954,21 @@ struct PenDoseCalculationDetails {
     let suggestedNowUnits: Double?
 }
 
+private extension MealPlanMetadata {
+    /// A reviewed serving is reusable even if it never became a named favorite.
+    /// Only derive a title from this exact stored portion, never a similar carb total.
+    func shortcutName(for grams: Double, favorites: [PenFavoriteMeal]) -> String? {
+        if let name = Self.displayName(mealName) { return name }
+        if let food = validFood(for: grams) {
+            let names = food.parts.compactMap { Self.displayName($0.name) }
+            if names.count == food.parts.count, !names.contains("Vælg madvare"), !names.contains("Vare fra etiket") {
+                return Self.displayName(names.joined(separator: " + "))
+            }
+        }
+        return resolvedName(in: favorites)
+    }
+}
+
 /// A value-only shortcut. Historical insulin, identifiers for logging and eating time are
 /// deliberately absent. The calculator uses the selected kind's current absorption duration;
 /// an imported/custom historical duration is never installed as a new calculator setting.
@@ -1519,15 +1534,10 @@ struct PenDoseScenarioForecast {
             return lhs.objectID.uriRepresentation().absoluteString < rhs.objectID.uriRepresentation().absoluteString
         }
         // Only the winning row needs a lookup. Do not infer identity from similar grams.
-        if let uuid = candidate?.originalMealUUID, let plan = try? metadataStore.metadata(for: uuid) {
-            candidate?.applyDetails(plan)
-            candidate?.favoriteID = plan.favoriteID
-            candidate?.mealName = plan.mealName
-            if plan.mealName == nil, plan.favoriteID != nil {
-                let favorites = try? PenFavoriteMealStore(defaults: defaults).meals()
-                candidate?.mealName = plan.resolvedName(in: favorites ?? [])
-            }
-            candidate?.thumbnail = metadataStore.thumbnail(for: uuid)
+        if var match = candidate, let uuid = match.originalMealUUID,
+           let plan = try? metadataStore.metadata(for: uuid) {
+            try? applyMealDetails(plan, to: &match)
+            candidate = match
         }
         publishYesterdayMealIfChanged(candidate)
         refreshMealSuggestions(at: now, key: key, force: force)
@@ -1556,12 +1566,18 @@ struct PenDoseScenarioForecast {
         let eligible = TherapyMetricsManager.eligibleTreatments(rows,
             policy: mealShortcutDefaults.dataFlowPolicy, insulinSource: nil, carbsSource: key.carbsSource,
             insulinEnabled: false, carbsEnabled: key.importsCarbs, cutover: key.cutover)
-        var seen = Set<String>()
         var recent = [YesterdayMealShortcut]()
         for row in eligible where row.isAppLocalTreatment {
             guard let meal = diaryShortcut(for: row, now: now, committedContext: context),
-                  let name = MealPlanMetadata.displayName(meal.mealName),
-                  seen.insert(meal.favoriteID?.uuidString ?? name.lowercased()).inserted else { continue }
+                  let name = MealPlanMetadata.displayName(meal.mealName) else { continue }
+            // Two servings of the same dish can have different ingredients or
+            // different weights. Collapse identical portions, not the whole dish.
+            guard !recent.contains(where: {
+                $0.mealName?.lowercased() == name.lowercased() && $0.favoriteID == meal.favoriteID &&
+                    $0.kind == meal.kind && $0.grams == meal.grams && $0.food == meal.food &&
+                    $0.proteinGrams == meal.proteinGrams && $0.fatGrams == meal.fatGrams &&
+                    $0.category == meal.category && $0.originalDurationMinutes == meal.originalDurationMinutes
+            }) else { continue }
             recent.append(meal)
             if recent.count == 6 { break }
         }
@@ -1608,6 +1624,20 @@ struct PenDoseScenarioForecast {
         return true
     }
 
+    // Direct search builds a new dish. Recheck when accepting the result so
+    // it cannot replace a manual total or another draft created in the interim.
+    var canStartIngredientMeal: Bool {
+        reminderMealUUID == nil && !isSaving && confirmationDraft == nil &&
+            selectedFavorite == nil && repeatedMeal == nil && carbohydratesText.isEmpty &&
+            manualMealName.isEmpty && mealCategory == nil && proteinText.isEmpty && fatText.isEmpty &&
+            !isPlannedMeal && mealKind == .normal
+    }
+
+    func startIngredientMeal(_ meal: PenFavoriteMeal, original: PenFavoriteMeal?) -> Bool {
+        guard canStartIngredientMeal else { return false }
+        return useLibraryPortion(meal, original: original)
+    }
+
     func ingredientReview() -> FoodReview? {
         guard reminderMealUUID == nil, !isSaving, confirmationDraft == nil,
               let meal = editableMeal else { return nil }
@@ -1629,7 +1659,10 @@ struct PenDoseScenarioForecast {
         }
         if var repeatDraft = repeatedMeal {
             // An edit to a copy must not teach the photo model or overwrite a favorite.
-            if previous.name != meal.name || previous.food?.parts.map(\.name) != meal.food?.parts.map(\.name) {
+            if let original {
+                // A copy explicitly saved during review has its own identity.
+                repeatDraft.favoriteID = original.id
+            } else if previous.name != meal.name || previous.food?.parts.map(\.name) != meal.food?.parts.map(\.name) {
                 repeatDraft.favoriteID = nil
             }
             repeatDraft.mealName = meal.name
@@ -1723,17 +1756,22 @@ struct PenDoseScenarioForecast {
         if let uuid = row.localTreatmentUUID {
             do {
                 if let plan = try metadataStore.metadata(for: uuid) {
-                    shortcut.applyDetails(plan)
-                    shortcut.favoriteID = plan.favoriteID
-                    shortcut.mealName = plan.mealName
-                    if plan.mealName == nil, plan.favoriteID != nil {
-                        shortcut.mealName = plan.resolvedName(in: try PenFavoriteMealStore(defaults: mealShortcutDefaults).meals())
-                    }
-                    shortcut.thumbnail = metadataStore.thumbnail(for: uuid)
+                    try applyMealDetails(plan, to: &shortcut)
                 }
             } catch { return nil }
         }
         return shortcut
+    }
+
+    private func applyMealDetails(_ plan: MealPlanMetadata, to shortcut: inout YesterdayMealShortcut) throws {
+        guard plan.mealUUID == shortcut.originalMealUUID else { return }
+        shortcut.applyDetails(plan)
+        shortcut.favoriteID = plan.favoriteID
+        shortcut.thumbnail = metadataStore.thumbnail(for: plan.mealUUID)
+        shortcut.mealName = plan.shortcutName(for: shortcut.grams, favorites: [])
+        if shortcut.mealName == nil, plan.favoriteID != nil {
+            shortcut.mealName = plan.resolvedName(in: try PenFavoriteMealStore(defaults: mealShortcutDefaults).meals())
+        }
     }
 
     private func applyRepeatMeal(_ displayed: YesterdayMealShortcut) -> Bool {
@@ -3220,7 +3258,7 @@ extension PenDoseCalculatorViewModel {
             if plan.mealName == nil, plan.favoriteID != nil, favorites == nil {
                 favorites = (try? PenFavoriteMealStore(defaults: mealShortcutDefaults).meals()) ?? []
             }
-            guard let name = plan.resolvedName(in: favorites ?? []) else { return nil }
+            guard let name = plan.shortcutName(for: row.value, favorites: favorites ?? []) else { return nil }
             return YesterdayMealShortcut(objectID: row.objectID, originalMealUUID: id, date: row.date,
                 grams: row.value, kind: row.mealKind, originalDurationMinutes: row.effectiveCarbohydrateDurationMinutes,
                 mealName: name, favoriteID: plan.favoriteID)

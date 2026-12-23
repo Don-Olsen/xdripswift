@@ -204,7 +204,7 @@ class SettingsViewNightscoutSettingsViewModel {
         var row = nativeSettingsRow(id: id, index: index, sectionID: sectionID, isVisible: isVisible)
         row.detail = detail ?? row.detail
         row.detailIndicator = detailIndicator
-        row.icon = SettingsIcon(symbolName: symbolName, color: isAvailable ? .accentColor : Color(.colorTertiary))
+        row.icon = SettingsIcon(symbolName: symbolName, color: isAvailable ? .accentColor : ConstantsAppColors.tertiaryText)
         row.titleColor = isAvailable ? .accentColor : nil
         row.accessory = .none
         row.isEnabled = isAvailable

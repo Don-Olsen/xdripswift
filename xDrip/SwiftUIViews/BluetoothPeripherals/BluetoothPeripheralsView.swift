@@ -41,7 +41,6 @@ struct BluetoothPeripheralsNavigationView: View {
     var body: some View {
         navigationContent
         .tint(ConstantsAppColors.navigationTint)
-        .colorScheme(.dark)
         .onAppear(perform: handleSensorHealthDetailRequest)
         .onChange(of: sensorHealthDetailRequest) { _ in handleSensorHealthDetailRequest() }
     }
@@ -160,11 +159,11 @@ private struct BluetoothIPadPlaceholderView: View {
         VStack(spacing: 14) {
             Image(systemName: "antenna.radiowaves.left.and.right")
                 .font(.system(size: 44, weight: .light))
-                .foregroundStyle(Color(.colorTertiary))
+                .foregroundStyle(ConstantsAppColors.tertiaryText)
 
             Text(Texts_BluetoothPeripheralsView.screenTitle)
                 .font(.title2.weight(.semibold))
-                .foregroundStyle(Color(.colorPrimary))
+                .foregroundStyle(ConstantsAppColors.primaryText)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ConstantsUI.listBackGroundColor.ignoresSafeArea())
@@ -302,8 +301,12 @@ struct BluetoothPeripheralsView: View {
         List {
             Section {
                 readingSummary
-                LabeledContent(BluetoothPeripheralsViewModel.text("receiver", fallback: "Sensor receiver"),
-                               value: viewModel.receiverTitle)
+                LabeledContent(BluetoothPeripheralsViewModel.text("receiver", fallback: "Sensor receiver")) {
+                    Text(viewModel.receiverTitle)
+                        .font(.subheadline.weight(.medium))
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let minutes = viewModel.sensorMinutesLeft {
                     LabeledContent(BluetoothPeripheralsViewModel.text("lifetime", fallback: "Sensor lifespan")) {
                         Text(Texts_HomeView.sensorLifetimeRemaining(minutes.minutesToDaysAndHours()))
@@ -312,11 +315,13 @@ struct BluetoothPeripheralsView: View {
                                              ? Color.orange : Color.secondary)
                     }
                 }
+            } header: {
+                Text(Texts_BluetoothPeripheralView.status)
             }
             if viewModel.sections.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(Texts_BluetoothPeripheralsView.noBluetoothPeripheralsConfigured)
-                        .foregroundStyle(Color(.colorSecondary))
+                        .foregroundStyle(ConstantsAppColors.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                     Button(action: showAddFlow) {
                         Label(addDeviceTitle, systemImage: "plus")
@@ -353,7 +358,6 @@ struct BluetoothPeripheralsView: View {
         .background(ConstantsUI.listBackGroundColor)
         .navigationTitle(Texts_BluetoothPeripheralsView.screenTitle)
         .navigationBarTitleDisplayMode(.large)
-        .colorScheme(.dark)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 OnlineHelpButton(topic: .devices)
@@ -434,7 +438,6 @@ struct BluetoothPeripheralCategorySelectionView: View {
         .navigationTitle(Texts_BluetoothPeripheralsView.selectCategory)
         .navigationBarTitleDisplayMode(.large)
         .onlineHelp(.devices)
-        .colorScheme(.dark)
         .alert(item: $viewModel.pendingAlert) { alert in
             Alert(
                 title: Text(alert.title),
@@ -491,7 +494,6 @@ struct BluetoothPeripheralTypeSelectionView: View {
         .navigationTitle(category.rawValue)
         .navigationBarTitleDisplayMode(.large)
         .onlineHelp(category.onlineHelpTopic)
-        .colorScheme(.dark)
     }
 
     private func open(type bluetoothPeripheralType: BluetoothPeripheralType) {
@@ -574,7 +576,6 @@ private struct DexcomConnectionModeSelectionView: View {
         .background(ConstantsUI.listBackGroundColor.ignoresSafeArea())
         .navigationTitle(Texts_BluetoothPeripheralView.connectionMode)
         .navigationBarTitleDisplayMode(.large)
-        .colorScheme(.dark)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button(Texts_Common.Ok) {
@@ -668,7 +669,7 @@ private struct DexcomConnectionModeDiagram: View {
                     path.addLine(to: CGPoint(x: connectionEnd - 3, y: primaryY))
                     path.addLine(to: CGPoint(x: connectionEnd - 9, y: primaryY + 5))
                 }
-                .stroke(mode == .primary ? ConstantsAppColors.dexcomPrimaryMode : Color(white: 0.55), style: StrokeStyle(lineWidth: mode == .primary ? 3.5 : 1.5, lineCap: .round, lineJoin: .round))
+                .stroke(mode == .primary ? ConstantsAppColors.dexcomPrimaryMode : Color.secondary, style: StrokeStyle(lineWidth: mode == .primary ? 3.5 : 1.5, lineCap: .round, lineJoin: .round))
 
                 connectionLabel(Texts_BluetoothPeripheralView.primaryMode, width: connectionEnd - connectionStart - 10)
                     .offset(x: connectionStart + 8, y: primaryY - 19)
@@ -708,7 +709,7 @@ private struct DexcomConnectionModeDiagram: View {
                         .foregroundStyle(Color.green)
                     Text(verbatim: "Dexcom")
                         .font(.system(size: 12.8))
-                        .foregroundStyle(Color(white: 0.775))
+                        .foregroundStyle(Color.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                 }
@@ -728,7 +729,7 @@ private struct DexcomConnectionModeDiagram: View {
     private func connectionLabel(_ title: String, width: CGFloat) -> some View {
         Text(title)
             .font(.system(size: 10.5, weight: .regular))
-            .foregroundStyle(Color(white: 0.775))
+            .foregroundStyle(Color.primary)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
             .frame(width: max(0, width), alignment: .leading)
@@ -747,21 +748,21 @@ private struct DexcomConnectionModeDiagram: View {
             } else {
                 Image(systemName: "apps.iphone")
                     .font(.system(size: 17))
-                    .foregroundStyle(Color(white: 0.65))
+                    .foregroundStyle(Color.secondary)
             }
             Text(verbatim: title)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color(white: 0.775))
+                .foregroundStyle(Color.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .truncationMode(.tail)
         }
         .padding(.horizontal, 8)
         .frame(width: width, height: 44)
-        .background(Color(white: 0.16), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
         .overlay {
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(showsAppIcon ? mode.color : Color(white: 0.55), lineWidth: showsAppIcon ? 2 : 1)
+                .strokeBorder(showsAppIcon ? mode.color : Color.secondary, lineWidth: showsAppIcon ? 2 : 1)
         }
     }
 }
@@ -811,7 +812,7 @@ private struct BluetoothPeripheralListRowView: View {
 
             Image(systemName: "chevron.right")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color(.colorTertiary))
+                .foregroundStyle(ConstantsAppColors.tertiaryText)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -837,8 +838,11 @@ private struct BluetoothPeripheralListRowView: View {
 
     private var status: some View {
         Text(row.connectionStatus.statusText)
-            .font(.subheadline)
-            .foregroundStyle(ConstantsAppColors.rowDetailText)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(ConstantsAppColors.rowTitleText)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(row.connectionStatus.tintColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func dexcomModeAccessibilityLabel(_ mode: DexcomConnectionMode) -> String {
@@ -892,7 +896,7 @@ private struct BluetoothPeripheralSelectionRow: View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.system(size: 18, weight: .regular))
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
                 .frame(width: 24)
 
             VStack(alignment: .leading, spacing: 4) {
@@ -912,7 +916,7 @@ private struct BluetoothPeripheralSelectionRow: View {
 
             Image(systemName: "chevron.right")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color(.colorTertiary))
+                .foregroundStyle(ConstantsAppColors.tertiaryText)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())

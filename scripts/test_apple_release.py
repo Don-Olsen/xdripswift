@@ -123,6 +123,16 @@ class BuildAllocationTests(unittest.TestCase):
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_build_pages_request_beta_details_for_both_inventories(self):
+        client = FakeApple()
+        client.snapshot("7.1.1")
+        queries = [urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+                   for path, *_ in client.calls if urllib.parse.urlsplit(path).path == "/v1/builds"]
+        self.assertEqual(len(queries), 2)
+        for query in queries:
+            self.assertEqual(query["limit"], ["50"])
+            self.assertEqual(query["include"], ["preReleaseVersion,buildBetaDetail"])
+
     def test_all_build_and_upload_pages_reserve_failed_and_inflight_slots(self):
         client = FakeApple()
         first = client.build_pages[0]

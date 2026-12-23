@@ -243,7 +243,7 @@ struct AIDStatusView: View {
                                 if let reasonValuesArray = deviceStatus.reasonValuesArray() {
                                     ForEach(reasonValuesArray, id: \.self) { reasonValue in
                                         Text(reasonValue.trimmingCharacters(in: .whitespaces))
-                                            .foregroundStyle(Color(.colorSecondary))
+                                            .foregroundStyle(ConstantsAppColors.secondaryText)
                                     }
                                     
                                 } else {
@@ -352,7 +352,6 @@ struct AIDStatusView: View {
                 refreshView.toggle()
             })
         }
-        .colorScheme(.dark)
     }
     
     // MARK: - private functions

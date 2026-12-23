@@ -187,7 +187,7 @@ struct AlertsSettingsView: View {
                 if let explanation = mealQuiet.latestExplanation {
                     Text(explanation)
                         .font(.footnote)
-                        .foregroundStyle(Color(.colorSecondary))
+                        .foregroundStyle(ConstantsAppColors.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("mealQuiet.latestExplanation")
                 }
@@ -252,7 +252,7 @@ private struct AlertEntrySummaryRow: View {
             detail: nil,
             isEnabled: true,
             showsDisclosure: true,
-            titleColor: alertEntry.isDisabled ? Color(.colorTertiary) : nil,
+            titleColor: alertEntry.isDisabled ? ConstantsAppColors.tertiaryText : nil,
             action: action
         )
     }

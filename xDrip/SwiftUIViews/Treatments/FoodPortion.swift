@@ -348,10 +348,15 @@ struct FoodLine: Identifiable, Hashable {
         return Double(value.replacingOccurrences(of: ",", with: "."))
     }
 
+    var needsFoodChoice: Bool { !savedBasis && (carbs.isEmpty || !visualChoices.isEmpty) }
+
+    fileprivate var declaration: FoodBasis? {
+        guard let amount = Self.number(per), let carbs = Self.number(carbs) else { return nil }
+        return FoodBasis(carbs: carbs, amount: amount, unit: unit)
+    }
+
     var part: FoodPortion.Part? {
-        guard let quantity = Self.number(quantity), let amount = Self.number(per),
-              let carbs = Self.number(carbs) else { return nil }
-        let basis = FoodBasis(carbs: carbs, amount: amount, unit: unit)
+        guard let quantity = Self.number(quantity), let basis = declaration else { return nil }
         guard basis.grams(for: quantity) != nil else { return nil }
         return .init(name: String(name.prefix(90)), basis: basis, quantity: quantity)
     }
@@ -422,6 +427,9 @@ struct FoodReview {
     var needsConfirmationOfCode = false
     var replacedCode: String?
     var useCorrection: Bool?
+    // Keep a label only while composing this dish. The dish itself must
+    // never acquire a component's barcode or package size.
+    private var ingredientLabel: (id: UUID, name: String, basis: FoodBasis, code: String?, size: Double?)?
 
     var canAddIngredient: Bool {
         guard !unresolved, !needsConfirmationOfCode, lines.count < 24 else { return false }
@@ -468,7 +476,12 @@ struct FoodReview {
             let enteredName = title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !enteredName.isEmpty { product.name = enteredName }
             if product.name.isEmpty { product.name = "Vare fra etiket" }
+            let code = label.barcode
+            let size = package
             self = FoodReview(label: .init(), meals: [])
+            if let basis = product.declaration {
+                ingredientLabel = (product.id, product.name, basis, code, size)
+            }
             lines = [product]
         } else if lines.count == 1, lines[0].name.isEmpty, lines[0].quantity.isEmpty,
                   lines[0].carbs.isEmpty, !lines[0].savedBasis, lines[0].visualChoices.isEmpty {
@@ -482,6 +495,38 @@ struct FoodReview {
         useCorrection = nil
         suggestions.removeAll()
         checkIdentity()
+    }
+
+    /// Only a complete, named ingredient may become a separate product.
+    /// Recheck against the live library at save time. Never associate a
+    /// changed declaration or a replacement with an earlier label.
+    func separateProduct(_ id: UUID, excluding meals: [PenFavoriteMeal]) -> PenFavoriteMeal? {
+        guard !isPackage, !unresolved, !needsConfirmationOfCode, lines.count > 1,
+              let line = lines.first(where: { $0.id == id }), let part = line.part,
+              let name = MealPlanMetadata.displayName(part.name), name != "Vælg madvare",
+              name != "Vare fra etiket", !line.needsFoodChoice else { return nil }
+        var food = FoodPortion(parts: [part])
+        if let source = ingredientLabel, source.id == id {
+            guard source.name == line.name, source.basis == part.basis else { return nil }
+            if let code = source.code {
+                guard FoodLabelReader.normalizedBarcode(code) == code,
+                      !meals.contains(where: { $0.food?.barcode == code }) else { return nil }
+                food.barcode = code
+            }
+            food.packageAmount = source.size
+        }
+        guard let grams = food.calculatedGrams,
+              !meals.contains(where: { $0.food?.parts.count == 1 && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame })
+        else { return nil }
+        return PenFavoriteMeal(name: name, grams: grams, kind: .normal, food: food, pinned: true)
+    }
+
+    @MainActor func saveSeparateProduct(_ id: UUID, in store: PenFavoriteMealStore) throws -> PenFavoriteMeal {
+        guard let product = separateProduct(id, excluding: try store.meals()) else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        try store.save(product)
+        return product
     }
 
     @discardableResult mutating func replaceIngredient(lineID: UUID, with product: PenFavoriteMeal) -> UUID? {
@@ -748,6 +793,7 @@ struct FoodReview {
     }
 
     mutating func restore(_ meal: PenFavoriteMeal) {
+        ingredientLabel = nil
         editedParts = nil
         originalPhotoLines = nil
         singlePhotoItem = nil

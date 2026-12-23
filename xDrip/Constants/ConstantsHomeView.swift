@@ -6,6 +6,19 @@ import UIKit
 #endif
 
 #if os(iOS)
+/// Shared by the iOS app and the status presentations compiled into its extensions.
+enum SharedStatusColors {
+    private static func adaptive(_ light: UIColor, _ dark: UIColor) -> Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? dark : light
+        })
+    }
+
+    static let normal = adaptive(UIColor(red: 0.02, green: 0.45, blue: 0.23, alpha: 1), .systemGreen)
+    static let warning = adaptive(UIColor(red: 0.57, green: 0.36, blue: 0.00, alpha: 1), .systemYellow)
+    static let caution = adaptive(UIColor(red: 0.72, green: 0.28, blue: 0.02, alpha: 1), .systemOrange)
+}
+
 struct StatusSymbolPresentation: Equatable {
     let systemImage: String
     let color: Color
@@ -442,9 +455,9 @@ enum ConstantsHomeView {
         if remainingMinutes <= 0 {
             color = .red
         } else if remainingMinutes <= Int(sensorProgressViewUrgentInMinutes) {
-            color = .orange
+            color = SharedStatusColors.caution
         } else if remainingMinutes <= Int(sensorProgressViewWarningInMinutes) {
-            color = .yellow
+            color = SharedStatusColors.warning
         } else {
             color = .green
         }
@@ -464,27 +477,27 @@ enum ConstantsHomeView {
             }
         case 11...25:
             if #available(iOS 17.0, *) {
-                return StatusSymbolPresentation(systemImage: "battery.25percent", color: .yellow)
+                return StatusSymbolPresentation(systemImage: "battery.25percent", color: SharedStatusColors.warning)
             } else {
-                return StatusSymbolPresentation(systemImage: "minus.plus.batteryblock", color: .yellow)
+                return StatusSymbolPresentation(systemImage: "minus.plus.batteryblock", color: SharedStatusColors.warning)
             }
         case 26...65:
             if #available(iOS 17.0, *) {
-                return StatusSymbolPresentation(systemImage: "battery.50percent", color: Color("colorSecondary"))
+                return StatusSymbolPresentation(systemImage: "battery.50percent", color: .secondary)
             } else {
-                return StatusSymbolPresentation(systemImage: "minus.plus.batteryblock", color: Color("colorSecondary"))
+                return StatusSymbolPresentation(systemImage: "minus.plus.batteryblock", color: .secondary)
             }
         case 66...90:
             if #available(iOS 17.0, *) {
-                return StatusSymbolPresentation(systemImage: "battery.75percent", color: Color("colorSecondary"))
+                return StatusSymbolPresentation(systemImage: "battery.75percent", color: .secondary)
             } else {
-                return StatusSymbolPresentation(systemImage: "minus.plus.batteryblock.fill", color: Color("colorSecondary"))
+                return StatusSymbolPresentation(systemImage: "minus.plus.batteryblock.fill", color: .secondary)
             }
         default:
             if #available(iOS 17.0, *) {
-                return StatusSymbolPresentation(systemImage: "battery.100percent", color: Color("colorSecondary"))
+                return StatusSymbolPresentation(systemImage: "battery.100percent", color: .secondary)
             } else {
-                return StatusSymbolPresentation(systemImage: "minus.plus.batteryblock.fill", color: Color("colorSecondary"))
+                return StatusSymbolPresentation(systemImage: "minus.plus.batteryblock.fill", color: .secondary)
             }
         }
     }

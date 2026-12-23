@@ -146,7 +146,7 @@ struct SensorNoiseHistoryView: View {
 
             if let currentMeasurementsDetail {
                 Text(currentMeasurementsDetail)
-                    .foregroundStyle(Color(.colorSecondary))
+                    .foregroundStyle(ConstantsAppColors.secondaryText)
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
             }
@@ -187,7 +187,7 @@ struct SensorNoiseHistoryView: View {
             if let displayedPoint {
                 Text(displayedPoint.timeStamp.formatted(date: .abbreviated, time: .shortened))
                     .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(Color(.colorSecondary))
+                    .foregroundStyle(ConstantsAppColors.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 HStack(spacing: 6) {
@@ -227,7 +227,7 @@ struct SensorNoiseHistoryView: View {
 
                         Text(Texts_HomeView.sensorNoiseHistoryNoDataMessage)
                             .font(.caption)
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                             .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity)
@@ -259,11 +259,11 @@ struct SensorNoiseHistoryView: View {
     private func noiseValuePill(label: String, value: Double?) -> some View {
         HStack(spacing: 4) {
             Text(label + ":")
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
             Text(value.map(displayNoiseValue) ?? "-")
                 .foregroundStyle(
                     value.map { ConstantsSensorNoise.state(for: $0, sensitivity: sensorNoiseSensitivity).displayColor }
-                        ?? Color(.colorSecondary)
+                        ?? ConstantsAppColors.secondaryText
                 )
         }
         .font(.subheadline.monospacedDigit())
@@ -426,7 +426,7 @@ struct SensorNoiseHistoryView: View {
                         if let date = value.as(Date.self) {
                             Text(chartData.xAxisLabel(for: date))
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(Color(.colorSecondary))
+                                .foregroundStyle(ConstantsAppColors.secondaryText)
                         }
                     }
                 }
@@ -440,7 +440,7 @@ struct SensorNoiseHistoryView: View {
                         if let date = value.as(Date.self) {
                             Text(chartData.xAxisLabel(for: date))
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(Color(.colorSecondary))
+                                .foregroundStyle(ConstantsAppColors.secondaryText)
                         }
                     }
                 }
@@ -454,7 +454,7 @@ struct SensorNoiseHistoryView: View {
                     if let noise = value.as(Double.self) {
                         Text(chartData.yAxisLabel(for: noise))
                             .font(.caption2.monospacedDigit())
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                     }
                 }
             }
@@ -565,21 +565,21 @@ struct SensorNoiseSummaryRow: View {
             Text(displayValue(shortTermNoise))
                 .foregroundStyle(
                     shortTermNoise.map { ConstantsSensorNoise.state(for: $0, sensitivity: UserDefaults.standard.sensorNoiseSensitivity).displayColor }
-                        ?? Color(.colorSecondary)
+                        ?? ConstantsAppColors.secondaryText
                 )
             Text("/")
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
             Text(displayValue(longTermNoise))
                 .foregroundStyle(
                     longTermNoise.map { ConstantsSensorNoise.state(for: $0, sensitivity: UserDefaults.standard.sensorNoiseSensitivity).displayColor }
-                        ?? Color(.colorSecondary)
+                        ?? ConstantsAppColors.secondaryText
                 )
             Text("/")
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
             Text(displayValue(persistentNoise))
                 .foregroundStyle(
                     persistentNoise.map { ConstantsSensorNoise.state(for: $0, sensitivity: UserDefaults.standard.sensorNoiseSensitivity).displayColor }
-                        ?? Color(.colorSecondary)
+                        ?? ConstantsAppColors.secondaryText
                 )
         }
         .font(.body.monospacedDigit())
@@ -625,7 +625,7 @@ private struct SensorNoiseGaugeRow: View {
                 } else {
                     Text(Texts_HomeView.sensorManagementNoiseCollecting)
                         .font(.caption)
-                        .foregroundStyle(Color(.colorSecondary))
+                        .foregroundStyle(ConstantsAppColors.secondaryText)
                 }
             }
 

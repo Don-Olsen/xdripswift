@@ -409,7 +409,6 @@ struct RootTabView: View {
                 }
             }
         }
-        .colorScheme(.dark)
         .onAppear {
             if stateModel.incomingBackupRequest != nil {
                 selectedTab = .settings
@@ -845,7 +844,6 @@ private struct RootHomeTabView: View {
         }
         .sheet(item: $presentedView, onDismiss: MealPlanReminderCoordinator.presentationFinished) { presentedView in
             destinationView(presentedView)
-                .colorScheme(.dark)
         }
         .onChange(of: presentedView?.id) { presentedViewID in
             if presentedViewID != nil {

@@ -134,6 +134,9 @@ import SwiftUI
         let manual = PenFavoriteMeal(name: "Supplerende", grams: 20, kind: .normal)
         let library = FoodLibrary(meals: [skyr, dish, manual], recent: [])
         XCTAssertEqual(library.favorites(in: .frequent, query: "BLÅBÆR skyr"), [dish])
+        XCTAssertEqual(library.favorites(in: .frequent, query: "skyr + blaabaer"), [dish])
+        XCTAssertEqual(library.favorites(in: .frequent, query: "blåbær med skyr"), [dish])
+        XCTAssertTrue(library.favorites(in: .frequent, query: " + ").isEmpty)
         XCTAssertEqual(library.favorites(in: .recipes, query: try XCTUnwrap(skyr.food?.barcode)), [skyr])
         XCTAssertEqual(library.favorites(in: .products, query: "blaabaer"), [dish])
         XCTAssertTrue(FoodLibrary.references("blaabaer").contains(berries))
@@ -154,6 +157,59 @@ import SwiftUI
         let bread = FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("Rugbrød med frø og kerner")))
         XCTAssertEqual(bread.servingChoices.map(\.1), [25, 50, 100])
         XCTAssertEqual(bread.quantity, "")
+    }
+
+    func testSaveIngredientSeparatelyPreservesPackageAndNeverChangesTheDish() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PenFavoriteMealStore(defaults: defaults)
+        var review = skyrDraft()
+        let productID = review.lines[0].id
+        let berries = FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("blåbær")))
+        review.addIngredient(berries)
+        XCTAssertNil(review.separateProduct(berries.id, excluding: []))
+        review.lines[1].quantity = "21"
+        let dish = try XCTUnwrap(review.reviewedMeal())
+        XCTAssertNil(dish.food?.barcode)
+        XCTAssertNil(dish.food?.packageAmount)
+        let product = try review.saveSeparateProduct(productID, in: store)
+        XCTAssertEqual(product.food?.barcode, bottle.barcode)
+        XCTAssertEqual(product.food?.packageAmount, 1000)
+        XCTAssertEqual(product.food?.parts.map(\.quantity), [200])
+        XCTAssertEqual(product.grams, 8)
+        XCTAssertNil(review.original)
+        XCTAssertEqual(review.reviewedMeal()?.food, dish.food)
+        XCTAssertThrowsError(try review.saveSeparateProduct(productID, in: store))
+        XCTAssertEqual(try store.meals(), [product])
+        let extra = try review.saveSeparateProduct(berries.id, in: store)
+        XCTAssertNil(extra.food?.barcode)
+        XCTAssertNil(extra.food?.packageAmount)
+        XCTAssertEqual(extra.food?.parts.map(\.quantity), [21])
+        try review.saveRecipe(named: dish.name, in: store)
+        XCTAssertEqual(try store.meals().count, 3)
+        XCTAssertEqual(review.original?.food, dish.food)
+    }
+
+    func testSeparateProductCannotCarryAChangedLabelOrUnconfirmedEntry() throws {
+        var review = skyrDraft()
+        let id = review.lines[0].id
+        review.lines[0].quantity = ""
+        review.addIngredient(FoodLine(ingredient: try XCTUnwrap(FoodReference.lookup("blåbær"))))
+        XCTAssertNil(review.separateProduct(id, excluding: []))
+        review.lines[0].quantity = "175"
+        XCTAssertEqual(review.separateProduct(id, excluding: [])?.food?.barcode, bottle.barcode)
+        XCTAssertEqual(review.separateProduct(id, excluding: [])?.grams, 7)
+        review.needsConfirmationOfCode = true
+        XCTAssertNil(review.separateProduct(id, excluding: []))
+        review.needsConfirmationOfCode = false
+        review.lines[0].carbs = "5"
+        XCTAssertNil(review.separateProduct(id, excluding: []))
+        review.lines[0].carbs = "4"
+        review.lines[0].name = "Ændret vare"
+        XCTAssertNil(review.separateProduct(id, excluding: []))
+        review.removeIngredient(id)
+        XCTAssertNil(review.separateProduct(id, excluding: []))
     }
 
     func testExplicitRecipeEditingCopiesOrReplacesAndChecksSnapshot() throws {

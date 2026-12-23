@@ -85,7 +85,6 @@ struct SettingsNavigationView: View {
             }
         }
         .tint(ConstantsAppColors.navigationTint)
-        .colorScheme(.dark)
         .onAppear {
             UserDefaults.standard.showDeveloperSettings = false
             listModel.reload(.all)
@@ -234,15 +233,15 @@ private struct SettingsIPadPlaceholderView: View {
         VStack(spacing: 14) {
             Image(systemName: "gearshape.2")
                 .font(.system(size: 44, weight: .light))
-                .foregroundStyle(Color(.colorTertiary))
+                .foregroundStyle(ConstantsAppColors.tertiaryText)
 
             Text(Texts_SettingsView.screenTitle)
                 .font(.title2.weight(.semibold))
-                .foregroundStyle(Color(.colorPrimary))
+                .foregroundStyle(ConstantsAppColors.primaryText)
 
             Text(Texts_SettingsView.selectCategory)
                 .font(.body)
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ConstantsUI.listBackGroundColor.ignoresSafeArea())
@@ -261,7 +260,7 @@ private struct SettingsIPadSidebarView: View {
             HStack(spacing: 12) {
                 Text(Texts_SettingsView.screenTitle)
                     .font(.largeTitle.weight(.bold))
-                    .foregroundStyle(Color(.colorPrimary))
+                    .foregroundStyle(ConstantsAppColors.primaryText)
 
                 Spacer()
 
@@ -491,14 +490,14 @@ private struct SettingsAppBannerView: View {
                 Text(ConstantsHomeView.applicationName)
                     .font(.title3)
                     .fontWeight(.bold)
-                    .foregroundStyle(Color(.colorPrimary))
+                    .foregroundStyle(ConstantsAppColors.primaryText)
 
                 Text(Texts_SettingsView.appBannerVersion(SettingsAppInfo.installedVersion()))
                     .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
                     .font(.subheadline)
                     .fontWeight(.semibold)
-                    .foregroundStyle(Color(.colorSecondary))
+                    .foregroundStyle(ConstantsAppColors.secondaryText)
             }
 
         }

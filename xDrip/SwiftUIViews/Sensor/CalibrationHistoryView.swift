@@ -39,7 +39,7 @@ struct CalibrationHistoryView: View {
                 Text(calibration.timeStamp.formatted(date: .abbreviated, time: .shortened))
                     .font(.subheadline)
                     .fontWeight(.semibold)
-                    .foregroundStyle(Color(.colorPrimary))
+                    .foregroundStyle(ConstantsAppColors.primaryText)
                 Spacer()
                 if isHistoric {
                     Text(Texts_HomeView.sensorManagementHistoricCalibration)
@@ -74,10 +74,10 @@ struct CalibrationHistoryView: View {
     private func valueRow(title: String, value: String, isHistoric: Bool) -> some View {
         HStack {
             Text(title)
-                .foregroundStyle(Color(.colorSecondary))
+                .foregroundStyle(ConstantsAppColors.secondaryText)
             Spacer()
             Text(value)
-                .foregroundStyle(isHistoric ? Color(.systemGray) : Color(.colorSecondary))
+                .foregroundStyle(isHistoric ? Color(.systemGray) : ConstantsAppColors.secondaryText)
         }
     }
 

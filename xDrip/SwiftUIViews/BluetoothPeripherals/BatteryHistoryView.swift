@@ -199,7 +199,6 @@ struct BatteryHistoryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .scrollContentBackground(.hidden)
         .background(ConstantsUI.listBackGroundColor)
-        .colorScheme(.dark)
         .onAppear(perform: reload)
         .onReceive(NotificationCenter.default.publisher(for: .batteryHistoryDidChange)) { note in
             guard note.object as? NSManagedObjectID == peripheralObjectID else { return }
@@ -217,7 +216,7 @@ struct BatteryHistoryView: View {
             if let activeChartPoint {
                 HStack(alignment: .firstTextBaseline) {
                     Text(activeChartPoint.observedAt.formatted(date: .abbreviated, time: .shortened))
-                        .foregroundStyle(Color(.colorSecondary))
+                        .foregroundStyle(ConstantsAppColors.secondaryText)
 
                     Spacer(minLength: 8)
 
@@ -400,7 +399,7 @@ struct BatteryHistoryView: View {
             if let activePoint {
                 RuleMark(x: .value("Selected time", activePoint.observedAt))
                     .lineStyle(StrokeStyle(lineWidth: 1))
-                    .foregroundStyle(Color.white.opacity(0.65))
+                    .foregroundStyle(Color.primary.opacity(0.65))
 
                 if isPercentage, let percentage = activePoint.percentage {
                     PointMark(x: .value("Selected time", activePoint.observedAt), y: .value("Battery", percentage))
@@ -430,7 +429,7 @@ struct BatteryHistoryView: View {
                     AxisValueLabel(anchor: xAxis.labelAnchor(for: date), collisionResolution: .disabled) {
                         Text(xAxis.label(for: date))
                             .font(.caption2.monospacedDigit())
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                             .fixedSize()
                     }
                 }

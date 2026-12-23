@@ -1,23 +1,25 @@
 # Min mad på iPhone
 
-1. Tryk på **Madfoto** på Hjem og tag billedet. Har du spist retten før,
-   kan du gå direkte til **Min mad** i stedet.
-2. Tjek varerne og ret mængderne direkte i listen. Mangler der fx blåbær
-   på din skyr, så tryk på **Tilføj ingrediens**. Skriv mængden af bærrene
-   for sig. Du kan se det samlede kulhydrattal nederst.
-3. Tryk på **Brug i beregneren**. Det åbner en kladde. Tjek mad og eventuelt
-   insulin, og læs hvad der står på **Log** før du registrerer.
+På Hjem har du tre genveje, når du ser aktuelle målinger og dine lokale
+behandlingsdata er klar.
 
-Du kan også åbne **Beregner** direkte og skrive kulhydrat, insulin eller begge.
-Felterne beholder deres placering, mens du skriver. Ved åbning fra en
-korrektionsgenvej står insulin øverst. Appen giver aldrig insulin.
-I **Mad og insulin** kan du vælge **Ret portion** eller **Tilføj mad** på
-en ret med ingredienser. **Skift** giver adgang til andre retter og til
-at rydde måltidet. Tryk på rækken med spisetid og optagelse for at ændre dem.
+- **Mad** åbner Min mad. Søg, vælg noget fra Senest spist, eller begynd et nyt måltid.
+- **Kamera** åbner Madfoto direkte. Tag et billede af maden eller en etiket.
+  Tjek navn og mængde for hver vare. Brug **Tilføj ingrediens** til det, der mangler.
+- **Insulin** åbner beregneren med insulin øverst. Du kan også angive kulhydrat
+  eller søge efter en vare fra en tom madkladde.
 
-Annullering fra kameragenvejen fører tilbage til Hjem. Når der vises et
-skøn for hurtige kulhydrater, får det plads i genvejsrækken. Du kan altid
-åbne biblioteket fra beregneren.
+**Gennemse måltid** åbner kladden. Kontrollér maden, tidspunktet og eventuelt
+insulin. Læs, hvad der står på **Log**, inden du registrerer. Gemmer du i
+Min mad, registrerer du ingen behandling. Appen giver aldrig insulin.
+
+**Ret portion** og **Tilføj ingrediens** ændrer din aktuelle portion.
+**Skift** giver adgang til andre retter og til at rydde måltidet.
+Tryk på rækken med spisetid og optagelse for at ændre dem.
+
+Annullering fra kameragenvejen fører tilbage til Hjem. Et eventuelt skøn for
+hurtige kulhydrater vises under genvejene. Et tryk åbner beregneren til en ny
+vurdering uden at overføre mængden eller registrere noget.
 
 Tryk på billedet for at se det større. Under **Madfoto → Genkendelse**
 kan du tilvælge [automatisk genkendelse med OpenAI](OPENAI-OG-PROGNOSE.md).
@@ -25,7 +27,7 @@ Når der står **OpenAI · Auto** i kameraet, vises forslaget direkte i kladden.
 Tryk samme sted for at slå det fra. Uden tilvalget kan du stadig hente
 et forslag manuelt. Kontrollér hver ingrediens og mængde ved brug.
 
-I den almindelige bolusberegner kan du vælge **Madfoto** eller åbne
+I den almindelige bolusberegner kan du vælge **Kamera** eller åbne
 kameraet øverst i **Min mad**.
 Annullering her bevarer den åbne kladde. Pizzapåmindelsens genberegning har
 ingen madindtastning. Ved et kamerafoto kan brugbar LiDAR-dybde og en kendt
@@ -51,16 +53,16 @@ Den fysiske nøjagtighed kræver flere vejede æbler og nye kameraoptagelser.
 [Målt tæthed for æblesorter](https://doi.org/10.1007/s10341-016-0316-4) ·
 [DTU's målinger af fraskåret kernehus m.m., bilag B1 og C1](https://www.food.dtu.dk/-/media/institutter/foedevareinstituttet/publikationer/pub-2023/rapport-naeringsstofindhold-i-frugter.pdf#page=31).
 
-Vælg kamera eller foto. Kontrollér resultatet og tryk **Brug i beregneren**.
+Vælg kamera eller foto. Kontrollér resultatet og tryk **Gennemse måltid**.
 Dette erstatter madkladden. Det registrerer ingen behandling. Kontrollér madtype,
 tid og de øvrige felter i beregneren før Log. Det sædvanlige dosisforslag kan
 ændre sig, når gram eller madtype ændres. Der er ingen ny dosisregel.
 
 ## Find og gem mad
 
-Åbn **Beregner → Min mad**. Søg efter en ret, en ingrediens eller en gemt
-stregkode. En søgning på »blåbær« finder både dine retter med blåbær og
-fødevarer fra Frida. Ryd søgefeltet for at få fanerne tilbage.
+Åbn **Mad** fra Hjem eller **Min mad** fra beregneren. Du kan søge på
+navn, en ingrediens eller en gemt stregkode. Du kan også oprette din egen
+vare fra søgningen, selv om listen allerede indeholder lignende varer.
 
 - **Overblik** viser gemte portioner og seneste måltider. Tryk på
   stjernen for at fastgøre eller fjerne en favorit fra listen. Den bliver
@@ -70,23 +72,24 @@ fødevarer fra Frida. Ryd søgefeltet for at få fanerne tilbage.
 - **Varer** viser dine gemte enkeltvarer og et udvalg fra Frida.
   Søg for at se flere varer.
 
-Vælg **Ny ret** for at starte uden et billede. Vælg en gemt vare,
+Vælg **Nyt måltid** for at starte uden et billede. Vælg en gemt vare,
 søg i Frida eller vælg **Indtast selv**. Skriv mængden og tryk på
-**Tilføj ingrediens**. Du kan fx bruge en gemt skyr med dens egen
-deklaration og tilføje blåbær fra Frida. Hver ingrediens har sin egen
-mængde. En vare i en ret tager kun deklarationen med. Kontrollér enheden.
-Tryk på navnet for at udskifte en vare, rette næringsindhold eller fjerne
-en ingrediens. For nogle brødvarer viser menuen også skiver eller styk
-med standardvægt. Vægten kan altid rettes.
+**Tilføj ingrediens** for at tilføje flere varer. Hver vare har sin egen
+mængde. Kontrollér enheden. Tryk på navnet for at udskifte en vare,
+rette næringsindhold eller fjerne en ingrediens.
 
-**Gem i Min mad** gemmer din ret uden at logge den. Ved én madvare bliver
-den også tilgængelig som ingrediens. Brug **Gem med kulhydrattal**,
-hvis du kun kender det samlede antal gram kulhydrat.
+**Gem vare i Min mad** eller **Gem ret i Min mad** bruger det viste navn,
+når det er entydigt. Ellers kan du blive bedt om et navn. Vælg
+**Gem navn og kulhydrat**, hvis du kun kender det samlede antal gram kulhydrat.
+Et bekræftet, navngivet måltid kan også findes under **Senest spist** uden
+at være en favorit. Forskellige portioner kan vises hver for sig.
 
-Tryk på en gemt ret for at åbne **Ret dagens portion**. Du kan ændre mængderne
-og vælge **Brug i beregneren**. Ændringerne gælder denne kladde og følger
+Tryk på en gemt ret for at bruge standardportionen direkte i en tom kladde.
+Tryk på **Ret portion** for at tilpasse den. Hvis du har indtastet kulhydrat,
+eller hvis en rettet total kræver dit valg, åbner **Ret dagens portion**
+først. Kontrollér mængderne og vælg **Gennemse måltid**. Ændringerne gælder denne kladde og følger
 med i maddagbogen ved Log. Favorittens standardportion bevares. Vælg
-**Gem som ny ret** for at gemme en variant under eget navn. En stregkode
+**Gem som kopi i Min mad** for at gemme en variant under eget navn. En stregkode
 kan kun tilhøre én vare. Vil du opdatere selve favoritten, skal du vælge
 blyanten og **Gem ændringer**. Tidligere måltider bevares.
 
@@ -99,12 +102,9 @@ blyanten og **Gem ændringer**. Tidligere måltider bevares.
 - Under **Tidligere valgt sammen** kan der stå op til tre varer fra Frida,
   som du har gemt sammen med ingredienserne før. Vælg selv varen og
   indtast dagens mængde.
-- Tryk på **Gem i Min mad** for at navngive og gemme ingredienserne
-  uden at registrere et måltid. På et madfoto finder du knappen under
-  **Flere valg**. En gemt ret kan få et nyt navn for at gemme
-  en variant. **Brug i beregneren** overfører summen til kladden.
-  Vælg **Ret portion** under navnet for at ændre mængderne.
-  **Luk** bevarer den tidligere kladde i beregneren.
+- Brug **Gem en ingrediens som vare**, hvis du også vil gemme en ny vare
+  fra et sammensat måltid. Vælg den fuldt udfyldte vare på listen.
+  Når du lukker gennemgangen, bevares den tidligere kladde i beregneren.
 - Vision læser EAN-8/EAN-13 og tekst lokalt. En entydig stregkode slår kun op i
   egne gemte varer. Tag evt. et nyt foto af næringsdeklarationen og kontrollér
   at den hører til samme kode. Kontrollér altid originaletiketten, også ved genkøb.
@@ -172,7 +172,7 @@ næringsoplysninger for registreringen. En ændring af selve favoritten
 ingredienser.
 
 Med **Brug igen** åbner du en ny kladde i beregneren. Vælg for eksempel
-**Ret portion** for at ændre mængden af blåbær i en ret med skyr.
+**Ret portion** for at ændre mængden af en enkelt ingrediens.
 Hvis du tidligere rettede totalen og ingredienserne stadig er uændrede,
 vælger du selv mellem den rettede total og summen af ingredienserne.
 Når mængder eller ingredienser ændres, skal du indtaste eventuelle
@@ -292,8 +292,8 @@ genkendelsespræcision eller fejl i kulhydratgram.
 
 ## Kontrol af kameragenveje
 
-- Åbn **Madfoto** fra Hjem. Afbryd og kontrollér, at Hjem vises.
-  Kontrollér, at **Beregner** åbner den almindelige beregner.
+- Åbn **Kamera** fra Hjem. Afbryd og kontrollér, at Hjem vises.
+  Kontrollér, at **Insulin** åbner beregneren med insulin øverst.
 - Afprøv også kameraet fra beregneren. Afbryd med en igangværende kladde.
   Kontrollér, at mad og manuelt indtastet insulin bevares.
 - Brug en syntetisk etiket med 8,5 g kulhydrat og 5,0 g sukkerarter pr. 100 ml

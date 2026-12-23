@@ -38,9 +38,9 @@ struct CalibrationView: View {
                             .keyboardType(isMgDl ? .numberPad : .decimalPad)
                             .multilineTextAlignment(.trailing)
                             .frame(maxWidth: 96)
-                            .foregroundStyle(calibrationValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color(.colorSecondary) : Color(.colorPrimary))
+                            .foregroundStyle(calibrationValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ConstantsAppColors.secondaryText : ConstantsAppColors.primaryText)
                         Text(isMgDl ? Texts_Common.mgdl : Texts_Common.mmol)
-                            .foregroundStyle(Color(.colorTertiary))
+                            .foregroundStyle(ConstantsAppColors.tertiaryText)
                     }
                 }
 
@@ -63,7 +63,6 @@ struct CalibrationView: View {
                 }
             }
         }
-        .colorScheme(.dark)
         .alert(item: $transientMessage) { message in
             Alert(title: Text(message.title), message: Text(message.message), dismissButton: .default(Text(Texts_Common.Ok)))
         }

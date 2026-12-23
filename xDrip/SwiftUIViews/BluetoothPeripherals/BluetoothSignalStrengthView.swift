@@ -101,7 +101,7 @@ struct BluetoothSignalStrengthView: View {
                                     Text(Texts_BluetoothPeripheralView.waiting)
                                 }
                             }
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                         }
                         .padding(.vertical, 3)
                     }
@@ -121,7 +121,6 @@ struct BluetoothSignalStrengthView: View {
         .navigationBarTitleDisplayMode(.inline)
         .scrollContentBackground(.hidden)
         .background(ConstantsUI.listBackGroundColor)
-        .colorScheme(.dark)
         .onAppear {
             now = Date()
             history = BluetoothSignalStrengthHistory(startedAt: now)

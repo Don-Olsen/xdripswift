@@ -1,3 +1,31 @@
+## Hjem, Mad og Insulin efter 4406
+
+På Hjem åbner Mad biblioteket, Kamera åbner Madfoto, og Insulin viser
+insulinfeltet øverst i beregneren. Et eventuelt skøn for hurtige kulhydrater
+har sin egen knap. Ved historiske målinger kan man vende tilbage til nu.
+
+I [Min mad](MIN-MAD.md) kan man gemme en vare eller en ret direkte og gemme
+en enkelt ingrediens fra en ret. En uændret standardportion kan åbne i en
+tom kladde. Et korrigeret kulhydrattal kræver stadig et valg. Genbrug af
+måltider kopierer ingen tidligere insulindosis. Gem i biblioteket og Log
+er separate handlinger.
+
+Appens fem faner følger systemets udseende. Glukosegrafen og den låste
+natvisning beholder deres mørke flader. Historik bruger den gemte forbindelse
+mellem mad og bolus. Statistik, enhedsstatus og søgning i Indstillinger har
+fået enklere adgang til detaljer.
+
+Den første optimerede simulatortest viste seks farveafvigelser i to tests.
+Sensor- og batterisymboler bruger nu de fælles statusfarver med samme grænser.
+Efter rettelsen bestod alle 797 tests med 1 MiB hovedtrådsstak, herunder
+begge åbninger fra Hjem. Den særlige stakgrænse bruges kun til den lokale
+test. De tre genveje er set i smal bredde med lys og mørk visning og stor
+tekst. Test på fysisk iPhone af genveje, kamera, LiDAR og daglig brug udestår.
+
+App Store Connect forespørges i sider på 50 builds, så hver side kan indeholde
+alle tilhørende TestFlight-statusser. Kontrol af alle sider, manglende detaljer,
+uploads og den valgte version er bevaret.
+
 <!-- testflight-7.1.1-4406:start -->
 ### TestFlight 7.1.1 (4406)
 

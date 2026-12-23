@@ -209,3 +209,10 @@
 
 "homeFullStatistics" = "Vis alle nøgletal på Hjem";
 "homeOriginalHint" = "Hold nede for at se de oprindelige målinger.";
+"homeFoodEntry" = "Mad";
+"homeCameraEntry" = "Kamera";
+"homeInsulinEntry" = "Insulin";
+"homeReturnToNow" = "Tilbage til nu";
+"homeCollapseStatistics" = "Vis færre nøgletal";
+"homeQuickCarbsEstimate" = "Ca. %d g hurtige kulhydrater";
+"homeReviewEstimate" = "Åbn beregneren for en ny vurdering";

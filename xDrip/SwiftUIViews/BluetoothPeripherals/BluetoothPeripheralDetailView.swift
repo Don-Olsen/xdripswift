@@ -62,7 +62,7 @@ struct BluetoothPeripheralDetailView: View {
                                         .foregroundStyle(footerLine.symbolColor)
                                     Text(footerLine.text)
                                 }
-                                .foregroundStyle(footerLine.isActive ? ConstantsUI.listSectionFooterTextColor : Color(.colorTertiary))
+                                .foregroundStyle(footerLine.isActive ? ConstantsUI.listSectionFooterTextColor : ConstantsAppColors.tertiaryText)
                             }
                         }
                         .padding(.bottom, ConstantsUI.listSectionFooterBottomPadding)
@@ -79,7 +79,6 @@ struct BluetoothPeripheralDetailView: View {
         .background(ConstantsUI.listBackGroundColor)
         .navigationTitle(state.screenTitle)
         .navigationBarTitleDisplayMode(.large)
-        .colorScheme(.dark)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 OnlineHelpButton(topic: state.onlineHelpTopic)
@@ -154,7 +153,7 @@ extension BluetoothPeripheralDisplayStatus {
     var tintColor: Color {
         switch self {
         case .notScanning:
-            return Color(.colorTertiary)
+            return ConstantsAppColors.tertiaryText
         case .discovering, .connecting, .reconnecting:
             return Color(.systemYellow)
         case .waitingForNextReading, .connected:
@@ -212,7 +211,7 @@ private struct BluetoothPeripheralStatusBannerView: View {
                 .frame(width: 24)
 
             Text(state.connectionStatus.fullStatusText)
-                .foregroundStyle(Color(.colorPrimary))
+                .foregroundStyle(ConstantsAppColors.primaryText)
 
             Spacer()
 
@@ -224,7 +223,7 @@ private struct BluetoothPeripheralStatusBannerView: View {
                     Text(connectionWaitStartedAt, style: .timer)
                         .monospacedDigit()
                 }
-                    .foregroundStyle(Color(.colorSecondary))
+                    .foregroundStyle(ConstantsAppColors.secondaryText)
             }
         }
         .padding(.vertical, 3)
@@ -282,7 +281,7 @@ struct BluetoothPeripheralTextEntryView: View {
             if let message = textEntry.message {
                 Section {
                     Text(message)
-                        .foregroundStyle(Color(.colorSecondary))
+                        .foregroundStyle(ConstantsAppColors.secondaryText)
                 }
             }
 
@@ -319,7 +318,6 @@ struct BluetoothPeripheralTextEntryView: View {
                     .disabled(!actionIsEnabled || hasSubmitted)
             }
         }
-        .colorScheme(.dark)
     }
 
     private var actionIsEnabled: Bool {
@@ -375,7 +373,7 @@ struct BluetoothPeripheralSelectionListView: View {
                     } label: {
                         HStack {
                             optionTitle(title)
-                                .foregroundStyle(Color(.colorPrimary))
+                                .foregroundStyle(ConstantsAppColors.primaryText)
 
                             Spacer()
 
@@ -406,7 +404,6 @@ struct BluetoothPeripheralSelectionListView: View {
                     .disabled(selectedRow == initialSelectedRow)
             }
         }
-        .colorScheme(.dark)
     }
 
     private func select(index: Int) {
@@ -449,7 +446,7 @@ private struct BluetoothPeripheralDetailRowView: View {
         if let toggle = row.toggle {
             HStack(spacing: 12) {
                 Text(row.title)
-                    .foregroundStyle(row.isEnabled ? Color(.colorPrimary) : Color.gray)
+                    .foregroundStyle(row.isEnabled ? ConstantsAppColors.primaryText : Color.gray)
 
                 Spacer(minLength: 12)
 

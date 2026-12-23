@@ -304,7 +304,10 @@ class AppleClient:
                      and item.get("id") == relation.get("id")), None)
 
     def _builds(self, version=None):
-        query = {"filter[app]": APP_ID, "include": "preReleaseVersion,buildBetaDetail", "limit": 200}
+        # Large pages may include only the first 50 beta details. Smaller pages
+        # avoid hundreds of single-build requests. Follow every next link and
+        # still fetch any individual detail that Apple omits for a valid build.
+        query = {"filter[app]": APP_ID, "include": "preReleaseVersion,buildBetaDetail", "limit": 50}
         if version is not None:
             query["filter[preReleaseVersion.version]"] = version
         path = "/v1/builds?" + urllib.parse.urlencode(query)

@@ -23,7 +23,7 @@ struct SensorStartDateView: View {
                 if !UserDefaults.standard.startSensorTimeInfoGiven {
                     Section {
                         Text(Texts_HomeView.startSensorTimeInfo)
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                     }
                 }
 
@@ -51,7 +51,6 @@ struct SensorStartDateView: View {
                 }
             }
         }
-        .colorScheme(.dark)
     }
 }
 
@@ -117,7 +116,7 @@ struct SensorStartCodeView: View {
         Form {
             Section {
                 Text(configuration.message)
-                    .foregroundStyle(Color(.colorSecondary))
+                    .foregroundStyle(ConstantsAppColors.secondaryText)
             }
 
             Section(header: Text(configuration.codeSectionTitle)) {
@@ -174,7 +173,7 @@ struct SensorStartCodeView: View {
                     HStack {
                         ProgressView()
                         Text(Texts_HomeView.readingSensorLabel)
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                     }
                 }
             } else if let sensorLabel {
@@ -210,7 +209,6 @@ struct SensorStartCodeView: View {
                 .disabled(!isSensorCodeValid || isDecodingPhoto || hasSubmitted)
             }
         }
-        .colorScheme(.dark)
         .onAppear {
             // G7 setup keeps this review screen in the navigation path. Returning from the
             // next step must allow the reviewed selection to be confirmed again.
@@ -292,7 +290,7 @@ struct SensorStartCodeView: View {
     private func sensorLabelRow(title: String, value: String, showsValidCode: Bool = false) -> some View {
         HStack(spacing: 4) {
             Text(title)
-                .foregroundStyle(Color(.colorPrimary))
+                .foregroundStyle(ConstantsAppColors.primaryText)
             Spacer(minLength: 0)
             HStack(spacing: 5) {
                 if showsValidCode {
@@ -302,7 +300,7 @@ struct SensorStartCodeView: View {
                         .accessibilityHidden(true)
                 }
                 Text(value)
-                    .foregroundStyle(Color(.colorSecondary))
+                    .foregroundStyle(ConstantsAppColors.secondaryText)
                     .multilineTextAlignment(.trailing)
             }
         }
@@ -387,7 +385,7 @@ struct SensorManualCodeEntryView: View {
         Form {
             Section {
                 Text(message)
-                    .foregroundStyle(Color(.colorSecondary))
+                    .foregroundStyle(ConstantsAppColors.secondaryText)
             }
 
             Section {
@@ -411,7 +409,7 @@ struct SensorManualCodeEntryView: View {
 
                     Image(systemName: "checkmark.circle.fill")
                         .font(.title2)
-                        .foregroundStyle(isValidated ? Color.green : Color(.colorTertiary))
+                        .foregroundStyle(isValidated ? Color.green : ConstantsAppColors.tertiaryText)
                         .animation(.easeInOut(duration: 0.2), value: isValidated)
                 }
             }

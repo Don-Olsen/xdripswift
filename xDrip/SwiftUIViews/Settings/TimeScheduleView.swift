@@ -183,7 +183,7 @@ struct SettingsDatePickerView: View {
         Form {
             if let subtitle = datePicker.subtitle, !subtitle.isEmpty {
                 Text(subtitle)
-                    .foregroundStyle(Color(.colorSecondary))
+                    .foregroundStyle(ConstantsAppColors.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -227,7 +227,6 @@ struct SettingsDatePickerView: View {
 
             datePicker.cancel?()
         }
-        .colorScheme(.dark)
     }
 
     /// Clamps the picker selection to the valid range supplied by the calling row.

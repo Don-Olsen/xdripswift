@@ -145,10 +145,10 @@ struct SensorManagementView: View {
                             } label: {
                                 HStack {
                                     Text(Texts_HomeView.sensorManagementElapsed)
-                                        .foregroundStyle(Color(.colorPrimary))
+                                        .foregroundStyle(ConstantsAppColors.primaryText)
                                     Spacer()
                                     Text(state.sessionLifetimeString)
-                                        .foregroundStyle(Color(.colorSecondary))
+                                        .foregroundStyle(ConstantsAppColors.secondaryText)
                                         .multilineTextAlignment(.trailing)
                                     Image(systemName: "chevron.right")
                                         .font(.footnote.weight(.semibold))
@@ -231,12 +231,12 @@ struct SensorManagementView: View {
                             VStack(spacing: 10) {
                                 Image(systemName: "antenna.radiowaves.left.and.right.slash")
                                     .font(.system(size: 30, weight: .semibold))
-                                    .foregroundStyle(Color(.colorSecondary))
+                                    .foregroundStyle(ConstantsAppColors.secondaryText)
 
                                 Text(Texts_HomeView.sensorManagementNoTransmitterNote)
                                     .font(.headline)
                                     .multilineTextAlignment(.center)
-                                    .foregroundStyle(Color(.colorPrimary))
+                                    .foregroundStyle(ConstantsAppColors.primaryText)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 24)
@@ -259,7 +259,6 @@ struct SensorManagementView: View {
                 }
             }
         }
-        .colorScheme(.dark)
         .onAppear {
             refreshSensorNoiseSensitivity()
             refreshPersistentNoise()
@@ -354,7 +353,7 @@ struct SensorManagementView: View {
                 Spacer()
 
                 Text(sensorNoiseSensitivity.description)
-                    .foregroundStyle(Color(.colorSecondary))
+                    .foregroundStyle(ConstantsAppColors.secondaryText)
             }
         }
     }
@@ -477,7 +476,7 @@ struct SensorManagementView: View {
                     .fill(state.statusColor)
                     .frame(width: 10, height: 10)
                 Text(state.statusTitle)
-                    .foregroundStyle(state.usesNormalStatusTextColor ? Color(.colorSecondary) : state.statusColor)
+                    .foregroundStyle(state.usesNormalStatusTextColor ? ConstantsAppColors.secondaryText : state.statusColor)
                     .multilineTextAlignment(.trailing)
             }
         }
@@ -682,12 +681,12 @@ struct SensorManagementView: View {
         if let warmupReadyTimeString {
             secondarySessionTitle = Texts_BluetoothPeripheralView.warmingUpUntil
             secondarySessionValue = warmupReadyTimeString
-            secondarySessionColor = Color(.colorSecondary)
+            secondarySessionColor = ConstantsAppColors.secondaryText
             showsRemainingRow = false
         } else {
             secondarySessionTitle = Texts_HomeView.sensorManagementElapsed
             secondarySessionValue = startDate?.daysAndHoursAgo() ?? nilString
-            secondarySessionColor = Color(.colorSecondary)
+            secondarySessionColor = ConstantsAppColors.secondaryText
             showsRemainingRow = true
         }
 
@@ -700,16 +699,16 @@ struct SensorManagementView: View {
             } else if remainingMinutes <= ConstantsHomeView.sensorProgressViewWarningInMinutes {
                 remainingColor = ConstantsHomeView.sensorProgressViewProgressColorWarningSwiftUI
             } else {
-                remainingColor = Color(.colorSecondary)
+                remainingColor = ConstantsAppColors.secondaryText
             }
         } else {
-            remainingColor = Color(.colorSecondary)
+            remainingColor = ConstantsAppColors.secondaryText
         }
 
         let elapsedString = startDate?.daysAndHoursAgo() ?? nilString
         let displayRemainingString = remainingMinutes.map { $0 < 0 ? "-" + abs($0).minutesToDaysAndHours() : $0.minutesToDaysAndHours() } ?? nilString
         let sessionLifetimeString = elapsedString
-        let sessionLifetimeColor = Color(.colorSecondary)
+        let sessionLifetimeColor = ConstantsAppColors.secondaryText
 
         let sensorInformationRows = sensorInformationRows(
             activeSensor: activeSensor,
@@ -1040,7 +1039,7 @@ private struct SensorNoiseSensitivitySelectionView: View {
                     } label: {
                         HStack {
                             Text(sensitivity.description)
-                                .foregroundStyle(Color(.colorPrimary))
+                                .foregroundStyle(ConstantsAppColors.primaryText)
 
                             Spacer()
 
@@ -1142,12 +1141,12 @@ private struct SensorInformationView: View {
                 ForEach(rows) { informationRow in
                     HStack {
                         Text(informationRow.title)
-                            .foregroundStyle(Color(.colorPrimary))
+                            .foregroundStyle(ConstantsAppColors.primaryText)
 
                         Spacer()
 
                         Text(informationRow.value)
-                            .foregroundStyle(Color(.colorSecondary))
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
                             .multilineTextAlignment(.trailing)
                     }
                 }

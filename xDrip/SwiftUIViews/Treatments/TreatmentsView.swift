@@ -301,7 +301,7 @@ struct TreatmentsListView: View {
                     } label: {
                         Image(systemName: "arrow.up")
                             .font(.title3.weight(.bold))
-                            .foregroundStyle(.yellow)
+                            .foregroundStyle(ConstantsAppColors.accent)
                             .frame(width: 48, height: 48)
                             .background(Color(.secondarySystemGroupedBackground), in: Circle())
                     }
@@ -315,7 +315,6 @@ struct TreatmentsListView: View {
             .animation(.easeInOut(duration: 0.2), value: showScrollToTopButton)
             .navigationTitle(Texts_TreatmentsView.treatmentsTitle)
             .navigationBarTitleDisplayMode(.large)
-            .colorScheme(.dark)
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     OnlineHelpButton(topic: .treatments)
@@ -323,14 +322,15 @@ struct TreatmentsListView: View {
                     NavigationLink {
                         PenDoseSettingsView()
                     } label: {
-                        Image(systemName: "slider.horizontal.3")
+                        Image(systemName: "gearshape")
                     }
-                    .accessibilityLabel("Bolusberegnerens profil og indstillinger")
+                    .accessibilityLabel("Doseringsprofil")
 
                     Button(action: onAddTreatment) {
                         Image(systemName: "plus")
                     }
                     .tint(ConstantsAppColors.toolbarAction)
+                    .accessibilityLabel("Ny registrering")
                 }
             }
             .onAppear {
@@ -369,37 +369,55 @@ struct TreatmentsListView: View {
     }
 
     private var historyHeader: some View {
-        VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
             controlsCard
             if let diary = viewModel.mealDiary {
                 diaryTotal(diary)
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        quickCarbohydrateButton.fixedSize(horizontal: true, vertical: false)
-                        penCalculatorButton.fixedSize(horizontal: true, vertical: false)
-                    }
-                    VStack(spacing: 6) {
-                        quickCarbohydrateButton
-                        penCalculatorButton
-                    }
+                registrationActions
+            }
+        }
+    }
+
+    // The calendar only changes the list. Neither shortcut backdates a new entry.
+    private var registrationHeading: some View {
+        Text("Registrér nu")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var registrationActions: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            registrationHeading.padding(.leading, 8)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    quickCarbohydrateButton.fixedSize(horizontal: true, vertical: false)
+                    penCalculatorButton.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(spacing: 6) {
+                    quickCarbohydrateButton
+                    penCalculatorButton
                 }
             }
         }
     }
 
     private func diaryTotal(_ diary: MealDiaryDay) -> some View {
-        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
+        let layout = dynamicTypeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading))
             : AnyLayout(HStackLayout(spacing: 8))
         return layout {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Dagens kulhydrat").font(.caption).foregroundStyle(.secondary)
+                Text("Kulhydrat i alt").font(.caption).foregroundStyle(.secondary)
                 Text("\(PenDoseDisplayFormatter.carbs(diary.carbs)) g")
                     .font(.title3.weight(.semibold)).monospacedDigit()
             }
             .accessibilityElement(children: .combine)
             .frame(maxWidth: .infinity, alignment: .leading)
-            penCalculatorButton
+            VStack(alignment: .leading, spacing: 4) {
+                registrationHeading
+                penCalculatorButton
+            }
         }
         .padding(.leading, 8)
     }
@@ -407,13 +425,7 @@ struct TreatmentsListView: View {
     private var ipadContent: some View {
         HStack(alignment: .top, spacing: 18) {
             VStack(spacing: 16) {
-                controlsCard
-                if let diary = viewModel.mealDiary {
-                    diaryTotal(diary)
-                } else {
-                    quickCarbohydrateButton
-                    penCalculatorButton
-                }
+                historyHeader
 
                 VStack(alignment: .leading, spacing: 8) {
                     Label(
@@ -424,7 +436,7 @@ struct TreatmentsListView: View {
 
                     Text(String(format: Texts_TreatmentsView.recordsCount, viewModel.filteredTreatments.count))
                         .font(.subheadline)
-                        .foregroundStyle(Color(.colorSecondary))
+                        .foregroundStyle(ConstantsAppColors.secondaryText)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
@@ -500,7 +512,7 @@ struct TreatmentsListView: View {
 
     private var penCalculatorButton: some View {
         Button(action: onPenCalculator) {
-            Label(RootHomeText.label("homeCalculator", "Calculator"), systemImage: "function")
+            Label(RootHomeText.label("homeCalculator", "Calculator"), systemImage: "plus.forwardslash.minus")
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
@@ -523,7 +535,7 @@ struct TreatmentsListView: View {
                 diarySections(diary)
             } else if !viewModel.filteredTreatments.isEmpty {
                 ForEach(Array(viewModel.filteredTreatments.enumerated()), id: \.element.objectID) { index, treatment in
-                    treatmentRow(for: treatment)
+                    treatmentRow(for: treatment, at: index)
                         .id(treatment.objectID)
                         .onAppear {
                             if index == 0 {
@@ -566,7 +578,7 @@ struct TreatmentsListView: View {
                 .listRowBackground(Color(.secondarySystemGroupedBackground))
             } else if viewModel.hiddenByFilters == 0 {
                 Text(Texts_TreatmentsView.noTreatmentsToShow)
-                    .foregroundStyle(Color(.colorSecondary))
+                    .foregroundStyle(ConstantsAppColors.secondaryText)
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
@@ -658,7 +670,14 @@ struct TreatmentsListView: View {
         namingMeal = treatment
     }
 
-    @ViewBuilder private func treatmentRow(for treatment: TreatmentSnapshot) -> some View {
+    @ViewBuilder private func treatmentRow(for treatment: TreatmentSnapshot, at index: Int) -> some View {
+        // Only use a neighbour when the persisted meal/bolus link was verified by the model.
+        let linked = viewModel.mealContinuations.contains(treatment.objectID)
+        let rows = viewModel.filteredTreatments
+        let mealName = linked && treatment.treatmentType == .Insulin && index > 0
+            && rows.indices.contains(index) && rows[index].objectID == treatment.objectID
+            ? rows[index - 1].mealName : nil
+        let row = TreatmentRowView(treatment: treatment, continuesMeal: linked, linkedMealName: mealName)
         if treatment.isEditable {
             let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
                                                             : AnyLayout(HStackLayout(spacing: 8))
@@ -666,7 +685,7 @@ struct TreatmentsListView: View {
                 Button {
                     onSelectTreatment(treatment)
                 } label: {
-                    TreatmentRowView(treatment: treatment, continuesMeal: viewModel.mealContinuations.contains(treatment.objectID))
+                    row
                 }
                 .buttonStyle(.plain)
                 if treatment.canNameMeal, treatment.mealName == nil {
@@ -676,7 +695,7 @@ struct TreatmentsListView: View {
                 }
             }
         } else {
-            TreatmentRowView(treatment: treatment, continuesMeal: viewModel.mealContinuations.contains(treatment.objectID))
+            row
         }
     }
 }
@@ -853,8 +872,8 @@ private struct TreatmentsControlsCard: View {
     }
 
     private var dateAndFilters: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                                                        : AnyLayout(HStackLayout(spacing: 6))
+        let layout = dynamicTypeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                                : AnyLayout(HStackLayout(spacing: 6))
         return layout {
             HStack(spacing: 4) {
                 dayButton(Texts_Common.today, date: viewModel.recentDay(daysAgo: 0))
@@ -927,6 +946,7 @@ private struct TreatmentsControlsCard: View {
 private struct TreatmentRowView: View {
     let treatment: TreatmentSnapshot
     let continuesMeal: Bool
+    let linkedMealName: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -949,8 +969,11 @@ private struct TreatmentRowView: View {
                 .font(.subheadline.monospacedDigit())
                 VStack(alignment: .leading, spacing: 2) {
                     treatmentTitleView
-                    if continuesMeal && treatment.treatmentType == .Carbs {
-                        Text(Texts_TreatmentsView.linkedMeal)
+                    if let linkedMealName {
+                        Text(verbatim: linkedMealName)
+                            .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                    } else if continuesMeal && treatment.treatmentType == .Carbs {
+                        Text("Tilknyttet bolus ovenfor")
                             .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                     }
                     if treatment.treatmentType == .Carbs, let name = treatment.mealName {
@@ -977,7 +1000,7 @@ private struct TreatmentRowView: View {
             if treatment.isEditable {
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color(.colorTertiary))
+                    .foregroundStyle(ConstantsAppColors.tertiaryText)
             }
         }
         .frame(minHeight: 44)
@@ -989,13 +1012,13 @@ private struct TreatmentRowView: View {
         // Same-time entries without the saved link keep their ordinary title.
         let isMealBolus = continuesMeal && treatment.treatmentType == .Insulin
         var title = Text(isMealBolus ? HistoryText.mealBolus : treatment.typeText)
-            .foregroundColor(Color(.colorPrimary))
+            .foregroundColor(ConstantsAppColors.primaryText)
 
         if let secondaryText = treatment.secondaryText {
             let separator = treatment.treatmentType == .Note ? ": " : " "
             title = title + Text(separator + secondaryText) // swiftlint:disable:this shorthand_operator
                 .font(.subheadline)
-                .foregroundColor(Color(.colorTertiary))
+                .foregroundColor(ConstantsAppColors.tertiaryText)
         }
 
         return title

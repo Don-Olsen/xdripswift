@@ -239,6 +239,7 @@ struct RootHomeView: View {
 
     // MARK: - State
 
+    @Environment(\.colorScheme) private var systemAppearance
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject private var stateModel: RootHomeStateModel
@@ -396,7 +397,7 @@ struct RootHomeView: View {
             rootContent()
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .colorScheme(.dark)
+        .environment(\.colorScheme, state.usesScreenLockNightLayout ? .dark : systemAppearance)
         .onAppear {
             forecastHomeIsVisible = true
             calculatorApplicationIsActive = UIApplication.shared.applicationState == .active
@@ -659,7 +660,6 @@ struct RootHomeView: View {
                         }
                     }
             }
-            .colorScheme(.dark)
         }
         .fullScreenCover(isPresented: $showsExpandedIPadChart, onDismiss: MealPlanReminderCoordinator.presentationFinished) {
             expandedIPadChart
@@ -853,7 +853,7 @@ struct RootHomeView: View {
     @ViewBuilder private func phoneContent(size: CGSize) -> some View {
         let needsStatusSpace = !state.controls.alarmPauses.isEmpty || sensorHealthIssueManager.visibleIssue != nil
         let needsRoom = dynamicTypeSize >= .xxLarge || size.height < 700 || needsStatusSpace
-            || (expandedStatistics && state.visibility.showsStatistics && size.height < 760)
+            || (expandedStatistics && state.visibility.showsStatistics && size.height < 830)
         if needsRoom {
             ScrollView {
                 phoneSections(chartHeight: min(300, max(180, size.height * 0.36)))
@@ -891,6 +891,13 @@ struct RootHomeView: View {
                                          longPressFeedback: actions.toolbarLongPressActivated,
                                          currentReading: state.isScreenLocked || !scrollCoordinator.isShowingCurrentTimeRange
                                             ? nil : state.glucose.currentReading)
+                } else if loop.isHistorical && !state.isScreenLocked {
+                    Button(action: resetChartsToNow) {
+                        Label(RootHomeText.label("homeReturnToNow", "Back to now"), systemImage: "clock.arrow.circlepath")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("home.returnToNow")
                 }
             }
 
@@ -1307,8 +1314,26 @@ struct RootHomeView: View {
     @ViewBuilder private func lowerStatusContent() -> some View {
         VStack(spacing: Layout.bottomRowSpacing) {
             if state.visibility.showsStatistics {
-                if expandedStatistics || UIDevice.current.userInterfaceIdiom != .phone {
+                if UIDevice.current.userInterfaceIdiom != .phone {
                     statisticsContent
+                } else if expandedStatistics {
+                    VStack(spacing: 0) {
+                        Button { expandedStatistics = false } label: {
+                            HStack {
+                                Text(RootHomeText.label("homeCollapseStatistics", "Show fewer metrics"))
+                                Spacer()
+                                Image(systemName: "chevron.up").font(.caption)
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("home.collapseStatistics")
+                        statisticsContent
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 6)
+                    .background(ConstantsAppColors.homePanelBackground, in: RoundedRectangle(cornerRadius: 14))
                 } else {
                     RootHomeStatisticsSummary(state: state.statistics,
                                               statisticsDays: state.controls.statisticsDays,
@@ -1473,6 +1498,7 @@ struct RootHomeView: View {
                 refreshRequestRevision: penCalculatorQuickActionDeliveryRevision,
                 startsCartridgeChange: opensCalculatorForCartridgeChange,
                 startsWithCorrection: penCalculatorQuickActionRequest != nil,
+                startsWithInsulin: foodLaunch == nil,
                 startsInLibrary: startsInLibrary,
                 viewModel: reviewedFoodCalculator,
                 keepFoodDraft: { foodLaunch = .reviewed($0) },

@@ -113,7 +113,6 @@ struct PenCartridgeSplitEditor: View {
                 }
             }
         }
-        .colorScheme(.dark)
     }
 
     private func cartridgeChoice(_ title: String, new: Bool) -> some View {
