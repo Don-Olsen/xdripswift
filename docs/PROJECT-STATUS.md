@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4409:start -->
+### TestFlight 7.1.1 (4409)
+
+- Kildecommit og tag: `4a738fb896a0cf6f1b94f7a819748d1dfb1be4c2` / `testflight-7.1.1-4409`.
+- Tests: 2373/2373 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-23T13:27:28.994622+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/52cb9ff7-9d2d-4538-a554-f203f5f84796).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4409:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ### 23. december 2026 · Gåtur, hurtige kulhydrater og prognosekontrol
 
 - Du kan planlægge, starte og afslutte gåture fra Hjem, Madfoto og beregneren. Du kan flytte en påmindelse eller aflyse turen. Ingen af delene registrerer eller flytter mad eller insulin. Kun afsluttede ture indgår i efterkontrollen.
