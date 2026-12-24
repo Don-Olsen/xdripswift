@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4414:start -->
+### TestFlight 7.1.1 (4414)
+
+- Kildecommit og tag: `d4d44b4c3d3f39300af1da7bbda3c6600a218e3a` / `testflight-7.1.1-4414`.
+- Tests: 2497/2497 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-24T10:11:37.338724+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/4a578f16-da3f-4f2c-962a-be41160ccbd0).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4414:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ### 24. december 2026 · Skift mellem ur og telefon efter 4413
 
 - Opdatér begge apps og åbn dem sammen før første tur. Ved retur tjekker uret
