@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4412:start -->
+### TestFlight 7.1.1 (4412)
+
+- Kildecommit og tag: `52ba657a3c775d315035f4f248db6687f748d652` / `testflight-7.1.1-4412`.
+- Tests: 2482/2482 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-24T07:58:11.736962+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/2a61a839-3fdb-4b7d-9a59-155ffdbe56da).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4412:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ### 24. december 2026 · Lokal gennemgang af bolusberegneren efter 4411
 
 Koden er ændret lokalt. Der er ikke tildelt et nyt buildnummer, og der er
