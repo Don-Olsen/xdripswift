@@ -1,3 +1,28 @@
+### 24. december 2026 · Apple Watch efter 4412
+
+På begge grafsider følger grafens højde den plads, der er tilbage efter
+de øvrige rækker. Sensornavn og sensortid står samlet. Målingens alder
+står centreret med plads til de afrundede hjørner. Et bredt glukosetal med
+dobbelte pile efterlader plads til ændring og enhed. Målinger, alarmer
+og beregninger er uændrede.
+
+- På 49 mm-simulatoren kunne den nederste linje forsvinde i 4412.
+  Begge grafsider blev visuelt kontrolleret med syntetiske data på
+  40, 42 og 49 mm i watchOS 27.0. Kontrollen omfattede også lange navne,
+  dobbelte pile og visninger med og uden rækken for insulin og kulhydrat.
+- Efter fjernelse af de midlertidige simulatordata bestod begge
+  simulatorbuilds og 801 af 801 udvalgte test uden oversprungne test.
+  De lokale kørsler var `20261224T083114Z-14702` og `20261224T083128Z-14918`.
+- Første fulde testkørsel til 4413 stoppede før upload. En test forventede
+  et ventende Nightscout-signal, som synkroniseringen kan nulstille med det
+  samme. Fire test observerer nu anmodningen ved opdatering af Hjem og
+  kontrollerer tidsstemplet. Appens synkronisering er uændret. Testresultatet
+  er bevaret lokalt under `build/failed-tests/4413-4d21f1f1/`. Derefter
+  bestod 801 af 801 udvalgte test i `20261224T084459Z-29499`.
+- Fysisk kontrol udestår. Bekræft først urets opdaterede build.
+  Tjek begge grafsider med sensortid, målingens alder og skift af tidsrum
+  på et fysisk ur, også under watchOS 26.
+
 <!-- testflight-7.1.1-4412:start -->
 ### TestFlight 7.1.1 (4412)
 

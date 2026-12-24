@@ -15,7 +15,7 @@ struct MainViewHeaderView: View {
     let isSmallScreen = ConstantsAppleWatch.isSmallScreen()
     
     var body: some View {
-        HStack(alignment: .lastTextBaseline) {
+        HStack(alignment: .lastTextBaseline, spacing: 2) {
             Text("\(watchState.bgValueStringInUserChosenUnit())\(watchState.trendArrow())")
                 .font(.system(size: isSmallScreen ? 40 : 50, weight: .semibold))
                 .monospacedDigit()
@@ -24,9 +24,7 @@ struct MainViewHeaderView: View {
                 .minimumScaleFactor(0.5)
                 .allowsTightening(true)
                 .lineLimit(1)
-                .layoutPriority(1)
-            
-            Spacer(minLength: 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
             
             VStack(alignment: .trailing, spacing: 0) {
                 Spacer()
@@ -47,6 +45,8 @@ struct MainViewHeaderView: View {
                     .minimumScaleFactor(0.5)
                     .allowsTightening(true)
             }
+            // Reserve the change and unit before fitting a wide reading with two arrows.
+            .frame(width: isSmallScreen ? 43 : 54, alignment: .trailing)
         }
         .padding(.trailing, 10)
     }

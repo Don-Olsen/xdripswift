@@ -25,24 +25,13 @@ struct MainView: View {
     // keep the chart range stable during each render pass so glucose and AGP use the same x-axis
     @State private var chartRangeEndDate = Date()
 
-    // store the height of the non-chart rows so we can give all remaining vertical space to the chart
-    @State private var fixedRowHeights: [MainViewFixedRow: CGFloat] = [:]
-
     private let rowSpacing: CGFloat = 2
     private var showsTherapyRow: Bool {
         watchState.aidStatusIconImage() != nil || watchState.resolvedTherapyMetrics.hasVisibleMetrics
     }
 
-    // pull the view back up towards the fixed watchOS time area
-    // this offsets the extra top space added after removing the previous ZStack layout
+    // Reuse the gap below the watchOS toolbar without moving its buttons.
     private let headerTopPadding: CGFloat = -20
-
-    // watchOS reports the SwiftUI container height excluding some system areas
-    // use the physical screen height minus a safe reserve so the chart can still fill the usable space
-    private let systemReservedHeight: CGFloat = 50
-
-    // prevent the chart from collapsing completely if SwiftUI reports incomplete row measurements
-    private let minimumChartHeight: CGFloat = 45
 
     // GlucoseChartView adds a small trailing x-axis span so the latest point is not clipped
     // map AGP across the same span so the background reaches the chart edge too
@@ -56,40 +45,54 @@ struct MainView: View {
 
     // MARK: -  Body
     var body: some View {
-        GeometryReader { container in
-            // use whichever height is larger so the layout fills the watch face on different watch sizes
-            let contentHeight = max(container.size.height, ConstantsAppleWatch.screenHeight() - systemReservedHeight)
-            let chartHeight = chartHeight(containerHeight: contentHeight)
-            let chartStartDate = chartRangeEndDate.addingTimeInterval(-hoursToShow[hoursToShowIndex] * 60 * 60)
-            let agpEndDate = chartRangeEndDate.addingTimeInterval(chartTrailingAGPExtension)
+        let chartStartDate = chartRangeEndDate.addingTimeInterval(-hoursToShow[hoursToShowIndex] * 60 * 60)
+        let agpEndDate = chartRangeEndDate.addingTimeInterval(chartTrailingAGPExtension)
 
-            // only the AGP page asks for AGP points. The normal page passes nil so the chart is
-            // rendered exactly as a normal glucose chart.
-            let agpBackgroundPoints = showsAGPBackground && isVisible ? watchState.agpBackgroundPointsMatching(startDate: chartStartDate, endDate: agpEndDate) : nil
+        // only the AGP page asks for AGP points. The normal page passes nil so the chart is
+        // rendered exactly as a normal glucose chart.
+        let agpBackgroundPoints = showsAGPBackground && isVisible ? watchState.agpBackgroundPointsMatching(startDate: chartStartDate, endDate: agpEndDate) : nil
 
-            VStack(spacing: rowSpacing) {
-                MainViewHeaderView()
-                    .padding([.leading, .trailing], 5)
-                    .padding([.top], headerTopPadding)
-                    // keep the header at its natural height and let the chart take any extra space
-                    .fixedSize(horizontal: false, vertical: true)
-                    .measureFixedRow(.header)
-                    .onTapGesture(count: 2) {
-                        watchState.updateMainViewDate = Date()
-                        watchState.requestWatchStateUpdate()
-                    }
-
-                if showsTherapyRow {
-                    MainViewAIDStatusView()
-                        .padding([.leading,], 0)
-                        .padding([.trailing], 10)
-                        .padding([.top], 2)
-                        .padding([.bottom], 6)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .measureFixedRow(.aidStatus)
+        // The carousel reserves different amounts of space for the toolbar and corners.
+        // Keep both footer lines visible and let only the plot fill the remaining height.
+        VStack(spacing: rowSpacing) {
+            MainViewHeaderView()
+                .padding(.horizontal, 5)
+                .padding(.top, headerTopPadding)
+                // keep the header at its natural height and let the chart take any extra space
+                .fixedSize(horizontal: false, vertical: true)
+                .onTapGesture(count: 2) {
+                    watchState.updateMainViewDate = Date()
+                    watchState.requestWatchStateUpdate()
                 }
 
-                GlucoseChartView(glucoseChartType: showsTherapyRow ? .watchAppWithAIDStatus : .watchApp, bgReadingValues: watchState.bgReadingValues, bgReadingDates: watchState.bgReadingDates, agpBackgroundPoints: agpBackgroundPoints, agpBackgroundOpacityMultiplier: showsAGPBackground ? ConstantsGlucoseChartSwiftUI.agpOpacityMultiplierWatchApp : nil, explicitVisibleEndDate: chartRangeEndDate, isMgDl: watchState.isMgDl, urgentLowLimitInMgDl: watchState.urgentLowLimitInMgDl, lowLimitInMgDl: watchState.lowLimitInMgDl, highLimitInMgDl: watchState.highLimitInMgDl, urgentHighLimitInMgDl: watchState.urgentHighLimitInMgDl, liveActivityType: nil, hoursToShowScalingHours: hoursToShow[hoursToShowIndex], glucoseCircleDiameterScalingHours: 4, overrideChartHeight: chartHeight, overrideChartWidth: container.size.width, highContrast: nil)
+            if showsTherapyRow {
+                MainViewAIDStatusView()
+                    .padding(.trailing, 10)
+                    .padding(.top, 2)
+                    .padding(.bottom, 3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            GeometryReader { plot in
+                GlucoseChartView(
+                    glucoseChartType: showsTherapyRow ? .watchAppWithAIDStatus : .watchApp,
+                    bgReadingValues: watchState.bgReadingValues,
+                    bgReadingDates: watchState.bgReadingDates,
+                    agpBackgroundPoints: agpBackgroundPoints,
+                    agpBackgroundOpacityMultiplier: showsAGPBackground ? ConstantsGlucoseChartSwiftUI.agpOpacityMultiplierWatchApp : nil,
+                    explicitVisibleEndDate: chartRangeEndDate,
+                    isMgDl: watchState.isMgDl,
+                    urgentLowLimitInMgDl: watchState.urgentLowLimitInMgDl,
+                    lowLimitInMgDl: watchState.lowLimitInMgDl,
+                    highLimitInMgDl: watchState.highLimitInMgDl,
+                    urgentHighLimitInMgDl: watchState.urgentHighLimitInMgDl,
+                    liveActivityType: nil,
+                    hoursToShowScalingHours: hoursToShow[hoursToShowIndex],
+                    glucoseCircleDiameterScalingHours: 4,
+                    overrideChartHeight: plot.size.height,
+                    overrideChartWidth: plot.size.width,
+                    highContrast: nil
+                )
                     // make the full chart rectangle respond to swipes, not only the visible chart marks
                     .contentShape(Rectangle())
                     .gesture(
@@ -108,78 +111,39 @@ struct MainView: View {
                                 }
                             })
                     )
+            }
 
-                MainViewDataSourceView()
-                    .fixedSize(horizontal: false, vertical: true)
-                    .measureFixedRow(.dataSource)
+            MainViewDataSourceView()
+                .fixedSize(horizontal: false, vertical: true)
 
-                MainViewInfoView()
-                    .fixedSize(horizontal: false, vertical: true)
-                    .measureFixedRow(.info)
-            }
-            .frame(width: container.size.width, height: contentHeight, alignment: .top)
-            // update the chart height as soon as SwiftUI has measured the fixed rows
-            .onPreferenceChange(MainViewFixedRowHeightPreferenceKey.self) { fixedRowHeights = $0 }
-            .onReceive(watchState.timer) { date in
-                guard isVisible else { return }
-                // Only local presentation changes here. Keep missing measurements
-                // visibly behind the chart edge; remap its range at most once a minute.
-                if date.timeIntervalSince(chartRangeEndDate) >= 60 { chartRangeEndDate = date }
-                watchState.timerControlDate = date
-                watchState.refreshDirectLibreReadingFreshness(at: date)
-            }
-            .onAppear {
-                guard isVisible else { return }
-                chartRangeEndDate = Date()
-            }
-            .onChange(of: isVisible) { visible in
-                if visible { chartRangeEndDate = Date() }
-            }
-            .onChange(of: watchState.bgReadingDates.first) { _ in
-                if isVisible { chartRangeEndDate = Date() }
-            }
+            MainViewInfoView()
+                .padding(.horizontal, 20)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func chartHeight(containerHeight: CGFloat) -> CGFloat {
-        // everything except the chart keeps its measured height
-        // the chart then fills whatever height remains
-        let fixedHeight = fixedRowHeights.values.reduce(0, +)
-        let visibleRowCount = showsTherapyRow ? 5 : 4
-        let spacingHeight = CGFloat(max(visibleRowCount - 1, 0)) * rowSpacing
-
-        return max(containerHeight - fixedHeight - spacingHeight, minimumChartHeight)
-    }
-
-}
-
-private enum MainViewFixedRow: Hashable {
-    case header
-    case aidStatus
-    case dataSource
-    case info
-}
-
-private struct MainViewFixedRowHeightPreferenceKey: PreferenceKey {
-    static let defaultValue: [MainViewFixedRow: CGFloat] = [:]
-
-    static func reduce(value: inout [MainViewFixedRow: CGFloat], nextValue: () -> [MainViewFixedRow: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, newValue in newValue })
-    }
-}
-
-private extension View {
-    func measureFixedRow(_ row: MainViewFixedRow) -> some View {
-        background {
-            GeometryReader { geometry in
-                // use a background preference so measuring the row does not affect the row's layout
-                Color.clear.preference(key: MainViewFixedRowHeightPreferenceKey.self, value: [row: geometry.size.height])
-            }
+        // A centered timestamp can use the space below the carousel's full-width
+        // safe area. Reserve a margin for the glass and keep it clear of the corners.
+        .padding(.bottom, 12)
+        .ignoresSafeArea(.container, edges: .bottom)
+        .onReceive(watchState.timer) { date in
+            guard isVisible else { return }
+            // Only local presentation changes here. Keep missing measurements
+            // visibly behind the chart edge; remap its range at most once a minute.
+            if date.timeIntervalSince(chartRangeEndDate) >= 60 { chartRangeEndDate = date }
+            watchState.timerControlDate = date
+            watchState.refreshDirectLibreReadingFreshness(at: date)
+        }
+        .onAppear {
+            guard isVisible else { return }
+            chartRangeEndDate = Date()
+        }
+        .onChange(of: isVisible) { visible in
+            if visible { chartRangeEndDate = Date() }
+        }
+        .onChange(of: watchState.bgReadingDates.first) { _ in
+            if isVisible { chartRangeEndDate = Date() }
         }
     }
 }
-
 
 // MARK: -  Preview
 struct ContentView_Previews: PreviewProvider {

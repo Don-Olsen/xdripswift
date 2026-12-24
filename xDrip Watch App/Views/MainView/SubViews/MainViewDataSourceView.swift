@@ -9,35 +9,24 @@
 import Foundation
 import SwiftUI
 
-#if canImport(WatchKit)
-import WatchKit
-#elseif canImport(UIKit)
-import UIKit
-#endif
-
 struct MainViewDataSourceView: View {
     @EnvironmentObject var watchState: WatchStateModel
     
-    let isSmallScreen = {
-        #if canImport(WatchKit)
-        return WKInterfaceDevice.current().screenBounds.size.width < ConstantsAppleWatch.pixelWidthLimitForSmallScreen
-        #elseif canImport(UIKit)
-        return UIScreen.main.bounds.size.width < ConstantsAppleWatch.pixelWidthLimitForSmallScreen
-        #else
-        return false
-        #endif
-    }()
-    
+    // A noise indicator and a two-digit day count share this row with the name.
+    private let compact = ConstantsAppleWatch.screenWidth() < 200
+
     var body: some View {
         VStack(spacing: 2) {
-            let textSize: CGFloat = isSmallScreen ? 12 : 14
+            let textSize: CGFloat = compact ? 12 : 14
             
-            if (watchState.activeSensorDescription != "" || watchState.sensorAgeInMinutes > 0) || !watchState.isMaster {
-                sensorLifetimeProgressView
-                
-                HStack(alignment: .center, spacing: 3) {
+            let hasSource = !watchState.activeSensorDescription.isEmpty || watchState.sensorAgeInMinutes > 0 || !watchState.isMaster
+            let sensor = watchState.activeSensorProgress()
+            sensorLifetimeProgressView(progress: hasSource ? sensor.progress : 0)
+
+            if hasSource {
+                HStack(alignment: .center, spacing: compact ? 6 : 10) {
                     if !watchState.isMaster {
-                        HStack(alignment: .center, spacing: isSmallScreen ? 2 : 4) {
+                        HStack(alignment: .center, spacing: compact ? 2 : 4) {
                             Circle()
                                 .fill(watchState.followerConnectionIndicatorColor())
                                 .frame(width: 8, height: 8)
@@ -55,10 +44,11 @@ struct MainViewDataSourceView: View {
                                 .font(.system(size: textSize, weight: .medium))
                                 .minimumScaleFactor(0.85)
                                 .allowsTightening(true)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
                         }
                     } else {
-                        HStack(alignment: .center, spacing: isSmallScreen ? 2 : 4) {
+                        HStack(alignment: .center, spacing: compact ? 2 : 4) {
                             if let sensorNoiseIndicatorColor = watchState.sensorNoiseIndicatorColor() {
                                 Circle()
                                     .fill(sensorNoiseIndicatorColor)
@@ -75,11 +65,10 @@ struct MainViewDataSourceView: View {
                                 .font(.system(size: textSize, weight: .medium))
                                 .minimumScaleFactor(0.85)
                                 .allowsTightening(true)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
                         }
                     }
-                    
-                    Spacer(minLength: 0)
 
                     if watchState.sensorAgeInMinutes > 0 {
                         Text(watchState.activeSensorLifetimeText())
@@ -88,30 +77,25 @@ struct MainViewDataSourceView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                             .layoutPriority(1)
-                            .foregroundStyle(watchState.activeSensorProgress().textColor)
+                            .foregroundStyle(sensor.textColor)
                     }
                 }
-                .padding([.leading, .trailing], isSmallScreen ? 6 : 8)
+                .padding(.horizontal, compact ? 6 : 8)
             } else {
-                ProgressView(value: 0)
-                    .tint(ConstantsHomeView.sensorProgressViewNormalColorSwiftUI)
-                    .scaleEffect(x: 1, y: 0.3, anchor: .center)
-                
-                HStack {
-                    Text(" ⚠️  " + Texts_HomeView.noDataSourceConnectedWatch)
-                        .font(.system(size: textSize)).bold()
-                    
-                    Spacer()
-                }
-                .padding([.leading, .trailing], 10)
+                Text("⚠️  " + Texts_HomeView.noDataSourceConnectedWatch)
+                    .font(.system(size: textSize, weight: .bold))
+                    .minimumScaleFactor(0.85)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 10)
             }
         }
     }
 
-    private var sensorLifetimeProgressView: some View {
+    private func sensorLifetimeProgressView(progress: Float) -> some View {
         // use the latest Watch state directly so status and countdown changes
         // update the progress bar without animation
-        ProgressView(value: watchState.activeSensorProgress().progress)
+        ProgressView(value: progress)
             .progressViewStyle(.linear)
             .tint(ConstantsHomeView.sensorProgressViewNormalColorSwiftUI)
             .frame(maxWidth: .infinity)

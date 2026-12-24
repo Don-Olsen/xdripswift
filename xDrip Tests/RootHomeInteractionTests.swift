@@ -40,6 +40,23 @@ final class RootHomeInteractionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), sentinel)
     }
 
+    /// The app's sync manager can consume the flag during the setter. Observe the
+    /// request itself, including the old value on an immediate reset, and its timestamp.
+    @MainActor
+    private func assertHomeRequestsSync(file: StaticString = #filePath, line: UInt = #line, _ refresh: () -> Void) {
+        let defaults = UserDefaults.standard
+        XCTAssertFalse(defaults.nightscoutSyncRequired, file: file, line: line)
+        XCTAssertNil(defaults.timeStampLatestNightscoutSyncRequest, file: file, line: line)
+        let requested = CurrentValueSubject<Bool, Never>(false)
+        let observation = defaults.observe(\.nightscoutSyncRequired, options: [.old, .new]) { _, change in
+            if change.newValue == true || change.oldValue == true { requested.send(true) }
+        }
+        refresh()
+        observation.invalidate()
+        XCTAssertTrue(requested.value, "The Home refresh must request a treatment sync", file: file, line: line)
+        XCTAssertNotNil(defaults.timeStampLatestNightscoutSyncRequest, file: file, line: line)
+    }
+
     @MainActor
     func testHomeBecomingVisibleKeepsControlsCurrentWithoutTwoExtraFullRefreshes() {
         withHomeRefreshDefaults {
@@ -60,7 +77,7 @@ final class RootHomeInteractionTests: XCTestCase {
             defer { observation.cancel() }
 
             UserDefaults.standard.enableSmoothing = true
-            coordinator.homeDidBecomeVisible()
+            assertHomeRequestsSync { coordinator.homeDidBecomeVisible() }
 
             XCTAssertEqual(publications.count, 4,
                 "Keep the chart reset and three existing full updates, without two redundant control updates")
@@ -72,8 +89,6 @@ final class RootHomeInteractionTests: XCTestCase {
             XCTAssertEqual(publishedStartDates, [nil, nil, sensorStart, sensorStart],
                 "The existing data-source update still publishes after updating sensor metadata")
             XCTAssertTrue(model.state.controls.postProcessingEnabled)
-            XCTAssertTrue(UserDefaults.standard.nightscoutSyncRequired)
-            XCTAssertNotNil(UserDefaults.standard.timeStampLatestNightscoutSyncRequest)
             XCTAssertFalse(coordinator.hasFollowerConnectionTimerForTesting)
 
             publications.removeAll()
@@ -103,7 +118,7 @@ final class RootHomeInteractionTests: XCTestCase {
 
             UserDefaults.standard.enableSmoothing = true
             UserDefaults.standard.isMaster = false
-            coordinator.refreshHomeOnForegroundForTesting()
+            assertHomeRequestsSync { coordinator.refreshHomeOnForegroundForTesting() }
 
             XCTAssertEqual(publications.count, 2, "One chart reset and one complete Home refresh")
             XCTAssertEqual(publications.map(\.chartResetToNowRevision), [1, 1])
@@ -112,8 +127,6 @@ final class RootHomeInteractionTests: XCTestCase {
             XCTAssertEqual(model.state.controls.snoozeSystemImage, "speaker.wave.2")
             XCTAssertFalse(model.state.controls.sensorButtonEnabled)
             XCTAssertTrue(coordinator.hasFollowerConnectionTimerForTesting)
-            XCTAssertTrue(UserDefaults.standard.nightscoutSyncRequired)
-            XCTAssertNotNil(UserDefaults.standard.timeStampLatestNightscoutSyncRequest)
 
             publications.removeAll()
             UserDefaults.standard.enableSmoothing = false
@@ -148,13 +161,12 @@ final class RootHomeInteractionTests: XCTestCase {
             defer { observation.cancel() }
 
             UserDefaults.standard.enableSmoothing = true
-            coordinator.completeForegroundHomeRefreshForTesting()
+            assertHomeRequestsSync { coordinator.completeForegroundHomeRefreshForTesting() }
             XCTAssertEqual(publications.count, 1, "Hidden statistics need only the complete Home update")
             XCTAssertEqual(publishedStartDates, [sensorStart])
             XCTAssertTrue(model.state.controls.postProcessingEnabled)
             XCTAssertFalse(model.state.visibility.showsStatistics)
             XCTAssertEqual(model.state.chartResetToNowRevision, 0)
-            XCTAssertTrue(UserDefaults.standard.nightscoutSyncRequired)
 
             publications.removeAll()
             publishedStartDates.removeAll()
@@ -236,16 +248,13 @@ final class RootHomeInteractionTests: XCTestCase {
             defer { observation.cancel() }
 
             UserDefaults.standard.enableSmoothing = true
-            coordinator.handleBgPostProcessingDidUpdateForTesting()
+            assertHomeRequestsSync { coordinator.handleBgPostProcessingDidUpdateForTesting() }
             XCTAssertEqual(publications.count, 2,
                 "The existing chart reset and one full Home refresh must each publish")
             XCTAssertEqual(publications.map(\.chartResetToNowRevision), [1, 1])
             XCTAssertEqual(publications.map { $0.controls.postProcessingSystemImage },
                 ["dial.low", "dial.low.fill"])
             XCTAssertTrue(model.state.controls.postProcessingEnabled)
-            XCTAssertTrue(UserDefaults.standard.nightscoutSyncRequired,
-                "The existing treatment-sync request must still run")
-            XCTAssertNotNil(UserDefaults.standard.timeStampLatestNightscoutSyncRequest)
 
             publications.removeAll()
             UserDefaults.standard.enableSmoothing = false
