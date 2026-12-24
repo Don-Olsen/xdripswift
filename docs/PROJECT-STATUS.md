@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4413:start -->
+### TestFlight 7.1.1 (4413)
+
+- Kildecommit og tag: `4c50a88bb07edb8c223593cdfe8904eb602fed78` / `testflight-7.1.1-4413`.
+- Tests: 2482/2482 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-24T09:05:55.161214+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/b384fd0c-49e0-4ed5-abe5-a687880273f7).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4413:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ### 24. december 2026 · Apple Watch efter 4412
 
 På begge grafsider følger grafens højde den plads, der er tilbage efter
