@@ -567,6 +567,14 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         pauseConnectionWithoutReconnect {}
     }
 
+    @nonobjc func canResumeAfterWatch(_ session: LibreWatchDirectSession) -> Bool {
+        watchOwnershipSessionID == session.id && session.isValid &&
+            UserDefaults.standard.libreSensorUID == session.sensorUID &&
+            UserDefaults.standard.librePatchInfo == session.patchInfo
+    }
+
+    static let directFrameProcessed = Notification.Name("LibrePhoneDirectFrameProcessed")
+
     @nonobjc func returnSensorToPhone(sessionID: UUID) -> Bool {
         guard watchOwnershipSessionID == sessionID else { return false }
         watchOwnershipSessionID = nil
@@ -799,6 +807,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
 
                 self.processFrameOnMain(
                     decryptedFrame,
+                    sensorUID: sensorUID,
                     frameArrivalDate: frameArrivalDate,
                     assemblyDuration: assemblyDuration
                 )
@@ -815,6 +824,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
 
     private func processFrameOnMain(
         _ decryptedFrame: Data,
+        sensorUID: Data,
         frameArrivalDate: Date,
         assemblyDuration: TimeInterval
     ) {
@@ -854,6 +864,10 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
 
         var copy = parsedBLEData.bleGlucose
         cgmTransmitterDelegate?.cgmTransmitterInfoReceived(glucoseData: &copy, transmitterBatteryInfo: nil, sensorAge: TimeInterval(minutes: Double(parsedBLEData.sensorTimeInMinutes)))
+        if watchOwnershipSessionID == nil, parsedBLEData.bleGlucose.first?.timeStamp == frameArrivalDate {
+            NotificationCenter.default.post(name: Self.directFrameProcessed, object: self,
+                userInfo: ["received": frameArrivalDate, "uid": sensorUID])
+        }
         cGMLibre2TransmitterDelegate?.received(sensorTimeInMinutes: Int(parsedBLEData.sensorTimeInMinutes), from: self)
     }
 

@@ -4,6 +4,106 @@ import XCTest
 final class LibreWatchConnectionPresentationTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testOlderPhoneAndStaleCapabilityCannotArmNewWatchTakeover() {
+        let session = UUID()
+        let marker = LibrePhoneReturnCheck.capability(session: session, revision: 23)
+        XCTAssertFalse(LibrePhoneReturnCheck.supportsReturn(nil, session: session, revision: 23))
+        XCTAssertFalse(LibrePhoneReturnCheck.supportsReturn(marker, session: UUID(), revision: 23))
+        XCTAssertFalse(LibrePhoneReturnCheck.supportsReturn(marker, session: session, revision: 24))
+        XCTAssertTrue(LibrePhoneReturnCheck.supportsReturn(marker, session: session, revision: 23))
+    }
+
+    func testReturnAcknowledgementAndHistoricalBackfillDoNotProveFreshPhoneMeasurement() {
+        let session = UUID()
+        var check = LibrePhoneReturnCheck(sessionID: session, requestID: UUID(), startedAt: now)
+        let frame = now.addingTimeInterval(60)
+        XCTAssertFalse(check.matchesProof(check, currentSession: session, now: frame))
+        for (sensor, received, accepted, checked) in [
+            (UUID(), frame, frame, frame),
+            (session, now, now, frame),
+            (session, frame, now.addingTimeInterval(-60), frame),
+            (session, frame, frame, now),
+            (session, frame, frame, frame.addingTimeInterval(180))
+        ] {
+            XCTAssertFalse(check.confirm(session: sensor, frameAt: received, acceptedAt: accepted,
+                                         notificationsEnabled: true, now: checked))
+            XCTAssertNil(check.confirmedAt)
+        }
+        XCTAssertTrue(check.confirm(session: session, frameAt: frame, acceptedAt: frame,
+                                    notificationsEnabled: false, now: frame))
+        XCTAssertEqual(check.confirmedAt, frame)
+        XCTAssertEqual(check.notificationsEnabled, false)
+    }
+
+    func testOnlyMatchingPhoneProofCanClearWarningAcrossRestartAndLostResponse() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = UUID(), id = UUID()
+        let intent = LibrePhoneReturnCheck(sessionID: session, requestID: id, startedAt: now)
+        LibrePhoneReturnCheck.save(intent, defaults: defaults)
+        let restored = try XCTUnwrap(LibrePhoneReturnCheck.load(defaults: defaults))
+        let frame = now.addingTimeInterval(60)
+        var proof = LibrePhoneReturnCheck(sessionID: session, requestID: id, startedAt: now.addingTimeInterval(2))
+        XCTAssertTrue(proof.confirm(session: session, frameAt: frame, acceptedAt: frame,
+                                    notificationsEnabled: true, now: frame))
+        let newer = LibrePhoneReturnCheck(sessionID: session, requestID: UUID(), startedAt: frame)
+        XCTAssertNotEqual(restored.warningID, newer.warningID)
+        XCTAssertFalse(newer.matchesProof(proof, currentSession: session, now: frame))
+        XCTAssertFalse(restored.matchesProof(proof, currentSession: UUID(), now: frame))
+        XCTAssertTrue(restored.matchesProof(proof, currentSession: session, now: frame))
+        LibrePhoneReturnCheck.save(proof, defaults: defaults)
+        XCTAssertEqual(LibrePhoneReturnCheck.load(defaults: defaults), proof)
+        LibrePhoneReturnCheck.save(nil, defaults: defaults)
+        XCTAssertNil(LibrePhoneReturnCheck.load(defaults: defaults))
+    }
+
+    func testDelayedReturnProofCannotCancelWarningButFreshDirectFrameCan() {
+        let session = UUID(), frame = now.addingTimeInterval(60)
+        let intent = LibrePhoneReturnCheck(sessionID: session, requestID: UUID(), startedAt: now)
+        var proof = intent
+        XCTAssertTrue(proof.confirm(session: session, frameAt: frame, acceptedAt: frame,
+                                    notificationsEnabled: true, now: frame))
+        let delayed = frame.addingTimeInterval(180)
+        XCTAssertFalse(intent.matchesProof(proof, currentSession: session, now: now))
+        XCTAssertTrue(intent.matchesProof(proof, currentSession: session, now: delayed.addingTimeInterval(-1)))
+        XCTAssertFalse(intent.matchesProof(proof, currentSession: session, now: delayed))
+        XCTAssertFalse(proof.confirm(session: session, frameAt: delayed, acceptedAt: delayed,
+                                     notificationsEnabled: true, now: delayed))
+        XCTAssertTrue(proof.confirm(session: session, frameAt: delayed, acceptedAt: delayed,
+                                    notificationsEnabled: true, now: delayed, requestedRefresh: true))
+        XCTAssertTrue(intent.matchesProof(proof, currentSession: session, now: delayed))
+    }
+
+    func testNotificationRecoveryRequiresNewReadingAndPublishesOnlyOnce() {
+        let session = UUID(), frame = now.addingTimeInterval(60)
+        var proof = LibrePhoneReturnCheck(sessionID: session, requestID: UUID(), startedAt: now)
+        XCTAssertTrue(proof.confirm(session: session, frameAt: frame, acceptedAt: frame,
+                                    notificationsEnabled: false, now: frame))
+        let disabled = proof
+        let next = frame.addingTimeInterval(60)
+        XCTAssertFalse(proof.confirm(session: session, frameAt: next, acceptedAt: next,
+                                     notificationsEnabled: false, now: next))
+        XCTAssertFalse(proof.confirm(session: session, frameAt: frame, acceptedAt: frame,
+                                     notificationsEnabled: true, now: next))
+        XCTAssertTrue(proof.confirm(session: session, frameAt: next, acceptedAt: next,
+                                    notificationsEnabled: true, now: next))
+        XCTAssertTrue(disabled.matchesProof(proof, currentSession: session, now: next))
+        XCTAssertFalse(proof.matchesProof(disabled, currentSession: session, now: next))
+        XCTAssertFalse(proof.matchesProof(proof, currentSession: session, now: next))
+    }
+
+    func testReturnTapExpiresBeforeReleaseWithoutTimingOutAnAlreadySubmittedHandoff() {
+        let session = UUID()
+        let intent = LibrePhoneReturnCheck(sessionID: session, requestID: UUID(), startedAt: now)
+        XCTAssertTrue(intent.isCurrentIntent(session: session, at: now.addingTimeInterval(19)))
+        XCTAssertFalse(intent.isCurrentIntent(session: UUID(), at: now))
+        XCTAssertFalse(intent.isCurrentIntent(session: nil, at: now))
+        XCTAssertFalse(intent.isCurrentIntent(session: session, at: now.addingTimeInterval(-1)))
+        XCTAssertFalse(intent.isCurrentIntent(session: session, at: now.addingTimeInterval(20)))
+        XCTAssertNil(intent.confirmedAt)
+    }
+
     private func presentation(ownership: LibreWatchOwnership = .watch,
                               stage: LibreWatchDirectStage = .receiving,
                               age: TimeInterval? = 60,

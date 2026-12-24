@@ -178,6 +178,28 @@ final class WatchStateModel: NSObject, ObservableObject {
     @Published private(set) var directLibreReadingIsStale = false
     @Published private(set) var libreWatchStorageIssue: String?
     @Published private(set) var libreWatchTakeoverIssue: String?
+    @Published private(set) var phoneReturnCheck = LibrePhoneReturnCheck.load()
+    private var earlyPhoneReturnProof: Data?
+    private var lastReturnRefresh: Date?
+
+    private func rememberReturnSupport(_ payload: [String: Any], snapshot: LibreWatchHandoffSnapshot) {
+        let marker = payload[LibrePhoneReturnCheck.supportKey] as? String
+        let defaults = UserDefaults.standard
+        guard defaults.string(forKey: LibrePhoneReturnCheck.supportKey) != marker else { return }
+        if LibrePhoneReturnCheck.supportsReturn(marker, session: snapshot.session.id, revision: snapshot.revision) {
+            defaults.set(marker, forKey: LibrePhoneReturnCheck.supportKey)
+            if libreWatchTakeoverIssue == Self.updatePhoneForReturn { libreWatchTakeoverIssue = nil }
+        } else {
+            defaults.removeObject(forKey: LibrePhoneReturnCheck.supportKey)
+        }
+    }
+    static let updatePhoneForReturn = "Opdatér xDrip på iPhone og ur til samme version. Åbn begge apps tæt på hinanden før overtagelse."
+    var supportsPhoneReturn: Bool {
+        LibrePhoneReturnCheck.supportsReturn(UserDefaults.standard.string(forKey: LibrePhoneReturnCheck.supportKey),
+            session: libreWatchDirectSession?.id, revision: acceptedHandoffRevision)
+    }
+    @Published private(set) var returnPreparation: LibrePhoneReturnCheck?
+    @Published private(set) var returnIssue: String?
     @Published private(set) var localAlarmStatus = "Watch-alarmer: venter på iPhone-indstillinger"
     @Published private(set) var localAlarmReadinessWarning: String?
     @Published private(set) var canRequestLocalAlarmPermission = false
@@ -234,7 +256,7 @@ final class WatchStateModel: NSObject, ObservableObject {
     private var offlineTakeover = LibreWatchSessionStore.loadOfflineTakeover()
     private var offlineTakeoverSendToken: UUID?
     private var offlineTakeoverPreparationID: UUID?
-    private var offlineReturnContinuation: (() -> Void)?
+    private var offlineReturnContinuation: (intent: LibrePhoneReturnCheck, resume: () -> Void)?
     private var offlineTakeoverRecordIsUnreadable = false
     private var lastOfflineTakeoverSendAt: Date?
     private var pendingPhoneReturn = LibreWatchSessionStore.loadPhoneReturn()
@@ -265,6 +287,7 @@ final class WatchStateModel: NSObject, ObservableObject {
         libreWatchOwnership = LibreWatchSessionStore.loadOwnership()
         libreWatchCalibrationSnapshot = LibreWatchSessionStore.loadCalibration()
         super.init()
+        if phoneReturnCheck?.sessionID != libreWatchDirectSession?.id { clearReturnCheck() }
 
         do {
             pendingManualTreatments = try Self.loadManualTreatments()
@@ -287,7 +310,7 @@ final class WatchStateModel: NSObject, ObservableObject {
         if offlineTakeoverRecordIsUnreadable {
             libreWatchOwnership = .recovery
             LibreWatchSessionStore.saveOwnership(.recovery)
-            libreWatchTakeoverIssue = "Åbn xDrip på iPhone, og vælg Watch takes Libre igen for at gendanne sensoroplysningerne."
+            libreWatchTakeoverIssue = "Åbn xDrip på iPhone, og vælg Tag uret med igen for at gendanne sensoroplysningerne."
         }
         if let pending = offlineTakeover {
             let superseded = acceptedHandoffSnapshot.map {
@@ -743,7 +766,7 @@ final class WatchStateModel: NSObject, ObservableObject {
 
     func requestLibreWatchOwnership(completion: @escaping (Bool, String?) -> Void) {
         guard !offlineTakeoverRecordIsUnreadable || phoneIsReachable else {
-            completion(false, "Åbn xDrip på iPhone, og vælg Watch takes Libre igen for at gendanne sensoroplysningerne.")
+            completion(false, "Åbn xDrip på iPhone, og vælg Tag uret med igen for at gendanne sensoroplysningerne.")
             return
         }
         guard offlineTakeoverPreparationID == nil else { return }
@@ -756,12 +779,19 @@ final class WatchStateModel: NSObject, ObservableObject {
             completion(false, LibreWatchDirectFailure.noSession.rawValue)
             return
         }
+        guard supportsPhoneReturn else {
+            libreWatchTakeoverIssue = Self.updatePhoneForReturn
+            requestWatchStateUpdate()
+            completion(false, Self.updatePhoneForReturn)
+            return
+        }
         guard phoneIsReachable else {
             beginOfflineLibreTakeover(preparedSession: preparedSession, completion: completion)
             return
         }
 
         let startingRevision = acceptedHandoffRevision
+        WatchMirror.requestAccess()
         setLibreWatchOwnership(.releasingToWatch)
         sendLibreWatchCommand(.requestOwnership, sessionID: preparedSession.id) { [weak self] success, error in
             guard let self else { return }
@@ -880,12 +910,103 @@ final class WatchStateModel: NSObject, ObservableObject {
         retryOfflineTakeoverReconciliation()
     }
 
-    /// A user return remains one action when the phone reappears before the claim receipt.
-    /// Keep receiving while that exact claim is reconciled, then use the existing return.
+    func reportReturnIssue(_ issue: String?) { returnIssue = issue }
+
+    private func clearReturnCheck() {
+        earlyPhoneReturnProof = nil
+        lastReturnRefresh = nil
+        if let check = phoneReturnCheck { localAlarms.cancelPhoneReturnWarning(check) }
+        phoneReturnCheck = nil
+        LibrePhoneReturnCheck.save(nil)
+    }
+
+    func preparePhoneReturn(_ attempt: LibreWatchReturnAttempt, disconnect: @escaping () -> Void) {
+        guard returnPreparation == nil, let sessionID = attempt.sessionID,
+              libreWatchDirectSession?.id == sessionID, libreWatchOwnership == .watch else { return }
+        let intent = LibrePhoneReturnCheck(sessionID: sessionID, requestID: attempt.id, startedAt: attempt.startedAt)
+        returnPreparation = intent
+        returnIssue = nil
+        let fail: (String) -> Void = { [weak self] reason in
+            guard let self, self.returnPreparation == intent else { return }
+            self.returnPreparation = nil
+            self.returnIssue = reason
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
+            fail("Intet svar fra iPhone. Prøv skiftet igen.")
+        }
+        let message = [LibrePhoneReturnCheck.prepareKey: intent.requestID.uuidString,
+                       LibreWatchMessageKey.sessionID: sessionID.uuidString]
+        session.sendMessage(message, replyHandler: { [weak self] reply in
+            DispatchQueue.main.async {
+                guard let self, self.returnPreparation == intent else { return }
+                guard reply[LibrePhoneReturnCheck.prepareKey] as? String == intent.requestID.uuidString else {
+                    fail(reply[LibreWatchMessageKey.error] as? String ?? "Opdatér xDrip på iPhone og ur til samme version og prøv igen.")
+                    return
+                }
+                self.localAlarms.armPhoneReturnWarning(intent) { [weak self] armed in
+                    guard let self else { return }
+                    guard armed else { fail("Tillad beskeder fra xDrip på uret før skiftet."); return }
+                    guard self.returnPreparation == intent,
+                          intent.isCurrentIntent(session: self.libreWatchDirectSession?.id, at: Date()),
+                          self.libreWatchOwnership == .watch, self.phoneIsReachable else {
+                        self.localAlarms.cancelPhoneReturnWarning(intent)
+                        fail("Skiftet udløb. Prøv igen.")
+                        return
+                    }
+                    self.returnPreparation = nil
+                    self.clearReturnCheck()
+                    self.phoneReturnCheck = intent
+                    LibrePhoneReturnCheck.save(intent)
+                    disconnect()
+                }
+            }
+        }, errorHandler: { _ in
+            DispatchQueue.main.async { fail("Ingen kontakt til iPhone. Prøv skiftet igen.") }
+        })
+    }
+
+    private func receivePhoneReturnProof(_ payload: [String: Any]) {
+        guard let data = payload[LibrePhoneReturnCheck.proofKey] as? Data,
+              let proof = try? JSONDecoder().decode(LibrePhoneReturnCheck.self, from: data),
+              let pending = phoneReturnCheck, pending.notificationsEnabled != true,
+              pending.sessionID == libreWatchDirectSession?.id, pending.sessionID == proof.sessionID,
+              pending.requestID == proof.requestID,
+              libreWatchOwnership == .iphone || libreWatchOwnership == .releasingToPhone else { return }
+        let now = Date()
+        guard pending.matchesProof(proof, currentSession: libreWatchDirectSession?.id, now: now) else {
+            if proof.confirmedAt != nil, !proof.isFresh(at: now), phoneIsReachable,
+               now.timeIntervalSince(lastReturnRefresh ?? .distantPast) >= 60 {
+                lastReturnRefresh = now
+                session.sendMessage([LibrePhoneReturnCheck.refreshKey: proof.requestID.uuidString],
+                                    replyHandler: nil, errorHandler: nil)
+            }
+            return
+        }
+        guard libreWatchOwnership == .iphone else {
+            earlyPhoneReturnProof = data
+            return
+        }
+        phoneReturnCheck = proof
+        LibrePhoneReturnCheck.save(proof)
+        if proof.notificationsEnabled == true, libreWatchOwnership == .iphone {
+            localAlarms.cancelPhoneReturnWarning(pending)
+        }
+    }
+
+    /// Keep receiving while this exact offline claim is reconciled. The tap expires,
+    /// but a release already submitted to the phone must still be resolved.
     func reconcileOfflineTakeoverBeforeReturn(_ continuation: @escaping () -> Void) -> Bool {
         guard offlineTakeoverNeedsReconciliation else { return false }
         guard phoneIsReachable, !offlineTakeoverRecordIsUnreadable else { return true }
-        offlineReturnContinuation = continuation
+        guard let id = libreWatchDirectSession?.id else { return true }
+        let intent = LibrePhoneReturnCheck(sessionID: id, requestID: UUID())
+        offlineReturnContinuation = (intent, continuation)
+        returnIssue = "Afstemmer med iPhone …"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.offlineReturnContinuation?.intent == intent else { return }
+            self.offlineReturnContinuation = nil
+            self.returnIssue = "Skiftet udløb. Prøv igen."
+        }
         lastOfflineTakeoverSendAt = nil
         retryOfflineTakeoverReconciliation()
         return true
@@ -994,7 +1115,8 @@ final class WatchStateModel: NSObject, ObservableObject {
             var releaseSession = preparedSession
             releaseSession.unlockCount = max(preparedSession.unlockCount, unlockCounter ?? 0)
             pendingPhoneReturn = LibreWatchPhoneReturnTransaction(session: releaseSession,
-                cutoff: Date(), startingRevision: acceptedHandoffRevision)
+                cutoff: Date(), startingRevision: acceptedHandoffRevision,
+                id: phoneReturnCheck?.requestID ?? UUID())
             LibreWatchSessionStore.savePhoneReturn(pendingPhoneReturn)
         }
         setLibreWatchOwnership(.releasingToPhone)
@@ -1062,11 +1184,15 @@ final class WatchStateModel: NSObject, ObservableObject {
         // remaining transaction; a missing transaction with .releasingToPhone cannot.
         setLibreWatchOwnership(owner)
         if owner == .iphone {
+            if let earlyPhoneReturnProof {
+                self.earlyPhoneReturnProof = nil
+                receivePhoneReturnProof([LibrePhoneReturnCheck.proofKey: earlyPhoneReturnProof])
+            }
             if LibreWatchSessionStore.saveOfflineTakeover(nil) {
                 offlineTakeover = nil
                 offlineTakeoverSendToken = nil
             } else {
-                libreWatchTakeoverIssue = "Sensoren er tilbage på iPhone. Oprydning af overtagelsen afventer."
+                libreWatchTakeoverIssue = "iPhone har overtaget forbindelsen. Oprydning afventer."
             }
         }
         pendingPhoneReturn = nil
@@ -1172,7 +1298,18 @@ final class WatchStateModel: NSObject, ObservableObject {
             return false
         }
         confirmOfflineLibreDirectFrame(reading, at: now)
+        if let check = phoneReturnCheck, reading.receivedAt > check.startedAt,
+           check.sessionID == directSession.id, libreWatchOwnership == .watch,
+           localAlarms.alarmsAreDelegatedToWatch, localAlarms.notificationsAreAuthorized {
+            clearReturnCheck()
+        }
         flushWatchConnectivityOutbox()
+        if libreWatchOwnership == .watch, directReadingHistory.first?.id == reading.id,
+           let glucose = snapshot.displayedGlucose(for: reading) {
+            WatchMirror.publish(.init(channel: WatchMirror.channel(for: reading.sessionID),
+                                      mgdl: glucose, time: Int(reading.receivedAt.timeIntervalSince1970)),
+                                session: reading.sessionID)
+        }
         // Diagnostic work starts only after this exact payload was durably saved
         // and the existing publication and outbox dispatch have returned. Acceptance
         // remains independent of the optional diagnostic callback.
@@ -1294,7 +1431,8 @@ final class WatchStateModel: NSObject, ObservableObject {
     }
 
     func directLibrePresentation(stage: LibreWatchDirectStage, at date: Date) -> LibreWatchConnectionPresentation {
-        LibreWatchConnectionPresentation(ownership: libreWatchOwnership,
+        let waiting = libreWatchOwnership == .iphone && phoneReturnCheck != nil && phoneReturnCheck?.confirmedAt == nil
+        return LibreWatchConnectionPresentation(ownership: waiting ? .releasingToPhone : libreWatchOwnership,
             stage: offlineTakeoverNeedsFreshFrame && stage == .receiving ? .connecting : stage,
             directReadingAt: isShowingDirectLibreReading && !offlineTakeoverNeedsFreshFrame ? bgReadingDate() : nil,
             directReadingIsCurrent: directLibreReadingIsCurrent(at: date), at: date)
@@ -1691,7 +1829,9 @@ final class WatchStateModel: NSObject, ObservableObject {
                 // and owner would also accept conflicting calibration/alarm/unlock data.
                 // A pre-upgrade installation has no such evidence and waits for the
                 // next real authoritative revision rather than inventing acceptance.
-                return acceptedHandoffSnapshot == snapshot
+                guard acceptedHandoffSnapshot == snapshot else { return false }
+                rememberReturnSupport(incomingPayload, snapshot: snapshot)
+                return true
             }
             guard snapshot.canApply(after: acceptedHandoffRevision) else { return false }
             payload[LibreWatchMessageKey.session] = try? JSONEncoder().encode(snapshot.session)
@@ -1728,6 +1868,10 @@ final class WatchStateModel: NSObject, ObservableObject {
         let sessionChanged = libreWatchDirectSession?.id != preparedSession.id ||
             libreWatchDirectSession?.representsSameSensor(as: preparedSession) == false
         if sessionChanged {
+            offlineReturnContinuation = nil
+            returnPreparation = nil
+            returnIssue = nil
+            clearReturnCheck()
             pendingPhoneReturn = nil
             phoneReturnSendToken = nil
             phoneReturnCompletion = nil
@@ -1785,6 +1929,7 @@ final class WatchStateModel: NSObject, ObservableObject {
         // its authoritative owner have both been persisted.
         if sessionChanged { LibreWatchSessionStore.savePhoneReturn(nil) }
         if let applyingSnapshot, let data = try? JSONEncoder().encode(applyingSnapshot) {
+            rememberReturnSupport(incomingPayload, snapshot: applyingSnapshot)
             acceptedHandoffSnapshot = applyingSnapshot
             UserDefaults.standard.set(data, forKey: acceptedHandoffSnapshotKey)
         }
@@ -1798,7 +1943,13 @@ final class WatchStateModel: NSObject, ObservableObject {
         }
         if !offlineTakeoverNeedsReconciliation, let continuation = offlineReturnContinuation {
             offlineReturnContinuation = nil
-            DispatchQueue.main.async(execute: continuation)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.libreWatchOwnership == .watch,
+                      continuation.intent.isCurrentIntent(session: self.libreWatchDirectSession?.id, at: Date()),
+                      self.phoneIsReachable else { return }
+                self.returnIssue = nil
+                continuation.resume()
+            }
         }
         return true
     }
@@ -2085,7 +2236,7 @@ final class WatchStateModel: NSObject, ObservableObject {
             return
         }
         guard phoneIsReachable else {
-            watchPenCalculationIssue = "Ikke forbundet med iPhone – logger uden beregning"
+            watchPenCalculationIssue = "Ingen kontakt til iPhone. Beregningen har ikke gemt noget."
             requestSessionActivationIfNeeded()
             return
         }
@@ -2120,13 +2271,13 @@ final class WatchStateModel: NSObject, ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.watchPenRequestID == request.requestID else { return }
                 self.invalidateWatchPenCalculation()
-                self.watchPenCalculationIssue = "Ikke forbundet med iPhone – logger uden beregning"
+                self.watchPenCalculationIssue = "Intet svar fra iPhone. Beregningen har ikke gemt noget."
             }
         })
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self, self.watchPenRequestID == request.requestID else { return }
             self.invalidateWatchPenCalculation()
-            self.watchPenCalculationIssue = "Ikke forbundet med iPhone – logger uden beregning"
+            self.watchPenCalculationIssue = "Intet svar fra iPhone. Beregningen har ikke gemt noget."
         }
     }
 
@@ -2181,11 +2332,18 @@ final class WatchStateModel: NSObject, ObservableObject {
             return false
         }
         let frozenProfile = insulinUnits > 0 ? watchPenProfileSettings : nil
+        let requestsReminder = split && phoneIsReachable && watchPenProfileSettings?.splitEnabled == true &&
+            carbohydrateGrams > 0 && mealKindRaw == "slow"
+        var reminder = requestsReminder ? watchPenProfileSettings?.splitReminder : nil
+        if requestsReminder, copiedRequestID != nil, let calculation = watchPenCalculation,
+           let minutes = calculation.pizzaReminderMinutes,
+           let percentage = calculation.pizzaPercentageNow ?? reminder?.percentageNow {
+            reminder = WatchSplitReminder(minutes: minutes, percentageNow: percentage)
+        }
         let operation = WatchBolusOperation(operationID: UUID(), insulinID: UUID(), carbsID: UUID(),
             recordedAt: recordedAt, insulinUnits: insulinUnits, carbohydrateGrams: carbohydrateGrams,
             mealKindRaw: mealKindRaw,
-            pizzaReminderRequested: split && phoneIsReachable && watchPenProfileSettings?.splitEnabled == true &&
-                carbohydrateGrams > 0 && mealKindRaw == "slow",
+            pizzaReminderRequested: requestsReminder,
             manualWithoutCurrentSuggestion: insulinUnits > 0 && copiedRequestID == nil,
             penStepUnits: frozenProfile?.penStepUnits, maximumUnits: frozenProfile?.maximumUnits,
             profileSignature: frozenProfile?.profileSignature,
@@ -2193,7 +2351,8 @@ final class WatchStateModel: NSObject, ObservableObject {
                 pendingManualTreatments.isEmpty && !connectivityOutbox.items.contains(where: { $0.reading != nil }) &&
                 (libreWatchOwnership == .iphone || (libreWatchOwnership == .watch &&
                     isShowingDirectLibreReading && bgReadingDate() != nil)),
-            latestWatchReadingAt: isShowingDirectLibreReading ? bgReadingDate() : nil)
+            latestWatchReadingAt: isShowingDirectLibreReading ? bgReadingDate() : nil,
+            splitReminder: reminder)
         guard operation.isValid(at: recordedAt) else {
             bolusStorageIssue = "Indtast kulhydrater eller insulin med gyldige mængder."
             return false
@@ -2635,6 +2794,7 @@ final class WatchStateModel: NSObject, ObservableObject {
         }
         if let releaseCutoff {
             message[LibreWatchMessageKey.releaseCutoff] = releaseCutoff.timeIntervalSince1970
+            message[LibrePhoneReturnCheck.requestKey] = pendingPhoneReturn?.id.uuidString
         }
         if let diagnosticEvent {
             message[LibreWatchMessageKey.diagnosticEvent] = diagnosticEvent
@@ -3098,6 +3258,8 @@ extension WatchStateModel: WCSessionDelegate {
         DispatchQueue.main.async {
             if disconnected || !self.phoneIsReachable {
                 self.invalidateWatchPenCalculation()
+            } else if self.libreWatchOwnership == .watch {
+                WatchMirror.requestAccess()
             }
             self.retryOfflineTakeoverReconciliation()
             self.retryPendingPhoneReturn()
@@ -3114,6 +3276,14 @@ extension WatchStateModel: WCSessionDelegate {
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         DispatchQueue.main.async {
+            if message[LibrePhoneReturnCheck.proofKey] != nil {
+                self.receivePhoneReturnProof(message)
+                return
+            }
+            if let data = message[WatchMirror.configKey] as? Data {
+                _ = WatchMirror.receive(data)
+                return
+            }
             if WatchDeliveryEvidenceTransfer.shared.handleRequest(message, session: session, reply: nil) { return }
             if self.processManualTreatmentReceipt(message) { return }
             if self.processWatchPenLogReceipt(message) { return }
@@ -3154,6 +3324,7 @@ extension WatchStateModel: WCSessionDelegate {
     ) {
         DispatchQueue.main.async {
             self.phoneRefresh.receivePush(applicationContext)
+            self.receivePhoneReturnProof(applicationContext)
         }
     }
 

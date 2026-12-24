@@ -55,11 +55,9 @@ struct RootHomeRepeatMeal {
     /// its ingredients, never a linked bolus. A stale selection opens no draft.
     @MainActor static func prepare(_ displayed: YesterdayMealShortcut, in model: PenDoseCalculatorViewModel,
                                    core: CoreDataManager, at now: Date) -> Bool {
-        guard model.insulinToLogText.isEmpty, model.carbohydratesText.isEmpty,
-              candidate(in: model, at: now) == displayed,
-              let entry = TreatmentEntryAccessor(coreDataManager: core).getTreatment(objectID: displayed.objectID),
-              model.useDiaryMeal(entry, now: now), model.repeatedMeal == displayed else { return false }
-        return true
+        guard !displayed.objectID.isTemporaryID, let entry = TreatmentEntryAccessor(coreDataManager: core)
+            .getTreatment(objectID: displayed.objectID) else { return false }
+        return model.useHomeMeal(displayed, entry: entry, now: now)
     }
 }
 

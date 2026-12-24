@@ -16,6 +16,11 @@ struct WalkPlan: Codable, Equatable {
         self.started = started
     }
 
+    var estimatedEnd: Date { start.addingTimeInterval(Double(minutes) * 60) }
+    func needsEndCheck(at now: Date) -> Bool { started && isCurrent(at: now) && now >= estimatedEnd }
+    static func pausesSuggestions(known: Bool, plan: WalkPlan?, at now: Date) -> Bool {
+        !known || plan?.isCurrent(at: now) == true
+    }
     var requestID: String { WalkNotification.prefix + id.uuidString }
     func isCurrent(at now: Date) -> Bool {
         let age = now.timeIntervalSince(start)
@@ -50,6 +55,16 @@ struct WalkDiary: Codable, Equatable {
               end.timeIntervalSince(item.start) <= 6 * 3600 else { return false }
         recorded.append(DateInterval(start: item.start, end: end))
         plan = nil
+        return true
+    }
+
+    /// A historical entry is not a live plan. Reject duplicate intervals before saving.
+    mutating func recordPastWalk(start: Date, end: Date, now: Date) -> Bool {
+        guard end > start, end <= now, start >= now.addingTimeInterval(-90 * 86400),
+              end.timeIntervalSince(start) <= 21600,
+              plan?.started != true || end <= (plan?.start ?? .distantPast),
+              !(recorded + imported).contains(where: { $0.start < end && start < $0.end }) else { return false }
+        recorded.append(DateInterval(start: start, end: end))
         return true
     }
 
@@ -91,13 +106,25 @@ final class WalkPlanStore: ObservableObject {
     private var scheduling: Task<Void, Never>?
     var hasPendingOpen: Bool { requestedID.map(matches) == true }
     func consumeOpen() { requestedID = nil }
-    static var hasOpenWalk: Bool { shared.diary.plan?.isCurrent(at: Date()) == true }
+    static var hasOpenWalk: Bool {
+        WalkPlan.pausesSuggestions(known: shared.loaded, plan: shared.diary.plan, at: Date())
+    }
     @Published private(set) var diary = WalkDiary()
     @Published private(set) var issue: String?
     @Published private(set) var lastAction: String?
-    private var loaded = false
+    @Published private(set) var loaded = false
+    private var unlockObserver: NSObjectProtocol?
 
-    private init() { reloadIfNeeded() }
+    private init() {
+        reloadIfNeeded()
+        if !loaded {
+            unlockObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reloadIfNeeded() }
+            }
+        }
+    }
 
     nonisolated private static func file() throws -> URL {
         try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -118,9 +145,11 @@ final class WalkPlanStore: ObservableObject {
         guard !loaded else { return }
         do {
             diary = try Self.read()
+            let retry = issue != nil
             loaded = true
             issue = nil
-        } catch { issue = "Kunne ikke læse gåture. Lås telefonen op og prøv igen." }
+            if retry { NotificationCenter.default.post(name: Notification.Name("xDripWalkPlanDidChange"), object: nil) }
+        } catch { issue = "Aktivitet afventer kontrol. Forslag er sat på pause. Lås telefonen op og prøv igen." }
     }
 
     @discardableResult private func commit(_ value: WalkDiary) -> Bool {
@@ -164,11 +193,23 @@ final class WalkPlanStore: ObservableObject {
         store.commit(next)
     }
 
-    func setPlan(_ value: WalkPlan?) {
+    func setPlan(_ value: WalkPlan?, keepPreferred: Bool = false) {
         var next = diary
         next.plan = value
-        if let value { next.preferredMinutes = value.minutes }
+        if let value, !keepPreferred { next.preferredMinutes = value.minutes }
         if commit(next), value == nil { lastAction = "Turen er fjernet. Dine registreringer er uændrede." }
+    }
+
+    func recordPastWalk(start: Date, end: Date) -> Bool {
+        var next = diary
+        guard next.recordPastWalk(start: start, end: end, now: Date()) else {
+            issue = "Vælg en afsluttet tur på højst seks timer inden for de sidste 90 dage, som ikke allerede er registreret."
+            return false
+        }
+        guard commit(next) else { return false }
+        issue = nil
+        lastAction = "Tidligere gåtur er gemt."
+        return true
     }
 
     func finish(at end: Date) {
@@ -283,10 +324,15 @@ struct WalkHomeStatus: View {
     @ObservedObject private var store = WalkPlanStore.shared
     @State private var opened = false
     var body: some View {
-        if let plan = store.diary.plan {
+        if !store.loaded {
+            Button("Aktivitet afventer kontrol · Prøv igen") { store.reloadIfNeeded() }
+                .foregroundStyle(.orange).font(.subheadline)
+        } else if let plan = store.diary.plan {
             Button { opened = true } label: {
                 HStack {
-                    Label(plan.summary, systemImage: "figure.walk")
+                    TimelineView(.everyMinute) { tick in
+                        Label(plan.needsEndCheck(at: tick.date) ? "Er gåturen slut?" : plan.summary, systemImage: "figure.walk")
+                    }
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption)
                 }
@@ -308,6 +354,9 @@ struct WalkEditor: View {
     @State private var delay = 30
     @State private var adjusting = false
     @State private var correctEnd = false
+    @State private var addingPastWalk = false
+    @State private var pastStart = Date().addingTimeInterval(-1200)
+    @State private var pastEnd = Date()
     @State private var end = Date()
     @State private var confirmDiscard = false
     @State private var snapshot: PenDoseInputSnapshot?
@@ -325,7 +374,9 @@ struct WalkEditor: View {
                 } else if let last = store.lastAction, store.diary.plan == nil {
                     Text(last).font(.subheadline)
                 }
-                if let plan = store.diary.plan, plan.started {
+                if !store.loaded {
+                    Button("Prøv igen") { store.reloadIfNeeded() }
+                } else if let plan = store.diary.plan, plan.started {
                     running(plan)
                 } else if let plan = store.diary.plan, !adjusting {
                     pending(plan)
@@ -333,18 +384,28 @@ struct WalkEditor: View {
                     options
                 }
                 Section {
+                    if store.loaded {
+                        DisclosureGroup("Registrér tidligere gåtur", isExpanded: $addingPastWalk) {
+                            DatePicker("Start", selection: $pastStart, in: ...Date())
+                            DatePicker("Slut", selection: $pastEnd, in: ...Date())
+                            Text("Kun historik. Ændrer ingen plan eller forslag.").font(.footnote).foregroundStyle(.secondary)
+                            Button("Gem gåtur") {
+                                if store.recordPastWalk(start: pastStart, end: pastEnd) { addingPastWalk = false }
+                            }.disabled(pastEnd <= pastStart)
+                        }
+                    }
                     HealthDayLink()
                     let walks = store.diary.completed(at: Date())
                     if !walks.isEmpty {
                         DisclosureGroup("Seneste gåture") {
                             ForEach(walks.suffix(7).reversed(), id: \.start) { walk in
                                 LabeledContent(walk.start.formatted(date: .abbreviated, time: .shortened),
-                                    value: "\(Int(walk.duration / 60)) min")
+                                    value: "\(Int(walk.duration / 60)) min i alt")
                             }
                         }
                     }
                 } footer: {
-                    Text("Automatisk udfyldning af insulin er sat på pause ved en aktiv eller planlagt tur. Dine alarmer fortsætter. Brug din aftalte plan for motion.")
+                    Text("En planlagt eller aktiv tur sætter insulinforslag på pause. Varigheden er et skøn. Afslut turen selv. Efter seks timer udløber pausen. Dine glukosealarmer fortsætter.")
                 }
             }
             .navigationTitle("Gåtur")
@@ -359,7 +420,7 @@ struct WalkEditor: View {
         .onReceive(NotificationCenter.default.publisher(for: TherapyMetricsManager.changed)
             .receive(on: RunLoop.main)) { _ in revision &+= 1 }
         .onChange(of: phase) { value in
-            if value == .active { revision &+= 1 } else { snapshot = nil }
+            if value == .active { store.reloadIfNeeded(); revision &+= 1 } else { snapshot = nil }
         }
         .onChange(of: store.diary.plan) { _ in
             adjusting = false
@@ -441,15 +502,28 @@ struct WalkEditor: View {
 
     private func running(_ plan: WalkPlan) -> some View {
         Section {
-            if plan.isCurrent(at: Date()) {
-                Button("Afslut tur nu") { store.finish(at: Date()) }
+            TimelineView(.everyMinute) { tick in
+                if plan.isCurrent(at: tick.date) {
+                    if plan.needsEndCheck(at: tick.date) {
+                        Text("Er du færdig?").font(.headline)
+                        Button("Fortsæt 15 min mere") {
+                            let now = Date()
+                            guard store.diary.plan == plan, plan.needsEndCheck(at: now) else { return }
+                            let duration = min(360, Int(ceil(now.timeIntervalSince(plan.start) / 60)) + 15)
+                            store.setPlan(WalkPlan(start: plan.start, minutes: duration, started: true), keepPreferred: true)
+                        }.buttonStyle(.borderless)
+                    }
+                    Button("Afslut tur nu") {
+                        if store.diary.plan == plan { store.finish(at: Date()) }
+                    }.buttonStyle(.borderless)
+                }
             }
             if correctEnd {
                 DatePicker("Slut", selection: $end, displayedComponents: [.date, .hourAndMinute])
                 Button("Gem sluttid") { store.finish(at: end) }
             } else {
                 Button("Vælg sluttid") {
-                    end = min(Date(), plan.start.addingTimeInterval(Double(plan.minutes) * 60))
+                    end = min(Date(), plan.start.addingTimeInterval(6 * 3600))
                     correctEnd = true
                 }
             }

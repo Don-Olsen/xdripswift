@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -7,6 +8,11 @@ import UIKit
 struct MealAssistantRelay: Codable, Equatable, Sendable {
     let host: String
     private let pass: String
+    // Provisioning capability is scoped to the private mirror. No meal token goes to the Watch.
+    var watchInvitation: String {
+        WatchMirror.hex(HMAC<SHA256>.authenticationCode(for: Data("xdrip-watch-v1".utf8),
+                                                        using: SymmetricKey(data: Data(pass.utf8))))
+    }
     // Missing in older Keychain records. A manual connection never implies consent.
     private var autoPhotos: Bool?
     var recognizesAutomatically: Bool { autoPhotos == true }

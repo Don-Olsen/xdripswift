@@ -3,7 +3,7 @@ import ImageIO
 
 /// One decision per capture, before the editable draft is shown.
 struct AutomaticMealPhoto {
-    enum Source: Equatable { case localOnly, interrupted, openAI, fallback }
+    enum Source: Equatable { case localOnly, interrupted, openAI, fallback, noMatch }
     private var attempted: UUID?
 
     mutating func begin(id: UUID, server: MealAssistantRelay?, label: FoodLabelRead?,
@@ -39,7 +39,7 @@ struct AutomaticMealPhoto {
                 if let response, let items = try? MealAssistantRelay.items(response) {
                     if items.isEmpty {
                         finished = true
-                        return ([], .openAI)
+                        return ([], .noMatch)
                     }
                     earlyNames = items
                 }
@@ -63,7 +63,7 @@ struct AutomaticMealPhoto {
                 }), FoodReview(label: .init(), meals: [], items: local).reviewedMeal() != nil else { return nil }
             }
             finished = true
-            guard !earlyNames.isEmpty else { return (local, .fallback) }
+            guard !earlyNames.isEmpty else { return (local, local.isEmpty ? .noMatch : .fallback) }
             return (FoodPlateRecognition.combiningAutomaticItems(earlyNames, local: local), .openAI)
         }
     }
@@ -260,6 +260,9 @@ struct FoodScanView: View {
 
     @ViewBuilder static func sourceLabel(_ source: AutomaticMealPhoto.Source) -> some View {
         switch source {
+        case .noMatch:
+            Label("Ingen sikre forslag", systemImage: "magnifyingglass")
+                .font(.subheadline).foregroundStyle(.secondary)
         case .openAI:
             Label("Forslag fra OpenAI", systemImage: "sparkles")
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -667,7 +670,7 @@ struct FoodReviewView: View {
 
     @ViewBuilder private func reviewSummary(_ reader: ScrollViewProxy) -> some View {
         if let meal = review.reviewedMeal(forCalculator: true) {
-            let total = review.hasEstimate && review.useCorrection != true
+            let total = review.hasEstimate
                 ? Self.estimatedCarbsText(meal.grams) : meal.gramsInput + " g"
             VStack(spacing: 8) {
                 let layout = typeSize.isAccessibilitySize
@@ -1060,7 +1063,7 @@ struct FoodReviewView: View {
 
     private func foodHeading(_ line: FoodLine) -> some View {
         let contribution = line.part.flatMap { $0.basis.grams(for: $0.quantity) }.map {
-            (line.portionSource == nil ? PenDoseDisplayFormatter.carbs(($0 * 100).rounded() / 100) + " g" : Self.estimatedCarbsText($0)) + " kulhydrat"
+            (!line.isEstimatedPortion ? PenDoseDisplayFormatter.carbs(($0 * 100).rounded() / 100) + " g" : Self.estimatedCarbsText($0)) + " kulhydrat"
         }
         return HStack(spacing: 8) {
             if !line.savedBasis && !options(for: line).isEmpty {
@@ -1434,7 +1437,7 @@ private extension FoodBasis {
 }
 
 extension FoodReview {
-    fileprivate var hasEstimate: Bool { lines.contains { $0.portionSource != nil } }
+    var hasEstimate: Bool { useCorrection != true && lines.contains(where: \.isEstimatedPortion) }
 
     var photoHeading: String? {
         guard fromPhoto, let first = lines.first, !first.name.isEmpty, first.name != "Vælg madvare" else { return nil }
@@ -1706,7 +1709,7 @@ private struct MealIngredientRow: View {
             .accessibilityHint("Ret, udskift eller fjern ingrediensen")
             VStack(alignment: .trailing, spacing: 4) {
                 HStack(spacing: 4) {
-                    if line.portionSource != nil {
+                    if line.isEstimatedPortion {
                         Text("ca.").font(.footnote).foregroundStyle(.secondary)
                     }
                     TextField("—", text: $line.quantity)
@@ -1723,7 +1726,7 @@ private struct MealIngredientRow: View {
                     if focused { RoundedRectangle(cornerRadius: 12).stroke(Color.accentColor).allowsHitTesting(false) }
                 }
                 if let part = line.part, let carbs = part.basis.grams(for: part.quantity) {
-                    let contribution = line.portionSource == nil
+                    let contribution = !line.isEstimatedPortion
                         ? PenDoseDisplayFormatter.carbs((carbs * 100).rounded() / 100) + " g"
                         : FoodReviewView.estimatedCarbsText(carbs)
                     Text(contribution + " kulhydrat")

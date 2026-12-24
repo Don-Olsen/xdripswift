@@ -234,7 +234,7 @@ private struct WatchManualTreatmentsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                 if !watchState.phoneIsReachable {
-                    Text("Ikke forbundet med iPhone – logger uden beregning")
+                    Text("Ingen kontakt til iPhone. Beregning kræver forbindelse.")
                         .font(.footnote).foregroundStyle(.orange)
                 }
                 VStack(alignment: .leading, spacing: 8) {

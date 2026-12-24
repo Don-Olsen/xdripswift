@@ -34,7 +34,10 @@ import XCTest
         }
         let empty = try resolved(local: local, remote: Data(#"{"foods":[],"isolated":false}"#.utf8))
         XCTAssertTrue(empty.items.isEmpty)
-        XCTAssertEqual(empty.source, .openAI)
+        XCTAssertEqual(empty.source, .noMatch)
+        let draft = FoodReview(label: .init(), meals: [], items: empty.items)
+        XCTAssertTrue(draft.pendingPhotoInput?.needsFoodChoice == true)
+        XCTAssertEqual(try resolved(local: [], remote: nil).source, .noMatch)
         let citrus = Data(#"{"foods":[{"name":"Mandarin","partial":true,"uncertain":false}],"isolated":false}"#.utf8)
         let result = try resolved(local: local, remote: citrus)
         XCTAssertEqual(result.items.map(\.name), ["Mandarin"])
@@ -487,7 +490,7 @@ import XCTest
         var emptyRemote = AutomaticMealPhoto.Answers()
         let empty = Data(#"{"foods":[],"isolated":false}"#.utf8)
         let result = try XCTUnwrap(emptyRemote.receive(.remote(empty)))
-        XCTAssertEqual(result.source, .openAI)
+        XCTAssertEqual(result.source, .noMatch)
         XCTAssertTrue(result.items.isEmpty)
         XCTAssertNil(emptyRemote.receive(.local([FoodPlateItem(name: "Banan")])))
     }

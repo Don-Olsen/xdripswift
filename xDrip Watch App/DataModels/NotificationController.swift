@@ -297,6 +297,30 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
         }
     }
 
+    // Independent of glucose alarms. Their normal cancellation on release must
+    // never remove the last warning about a missing handoff confirmation.
+    func armPhoneReturnWarning(_ check: LibrePhoneReturnCheck, completion: @escaping (Bool) -> Void) {
+        center.getNotificationSettings { [weak self] settings in
+            guard let self, settings.authorizationStatus == .authorized, settings.alertSetting == .enabled else {
+                DispatchQueue.main.async { completion(false) }
+                return
+            }
+            let content = UNMutableNotificationContent()
+            content.title = "Tjek sensoren på iPhone"
+            content.body = "Skiftet er ikke fuldt bekræftet. Åbn xDrip på iPhone og tjek målinger og alarmer."
+            content.sound = .default
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: LibrePhoneReturnCheck.warningDelay, repeats: false)
+            self.center.add(UNNotificationRequest(identifier: check.warningID, content: content, trigger: trigger)) { error in
+                DispatchQueue.main.async { completion(error == nil) }
+            }
+        }
+    }
+
+    func cancelPhoneReturnWarning(_ check: LibrePhoneReturnCheck) {
+        center.removePendingNotificationRequests(withIdentifiers: [check.warningID])
+        center.removeDeliveredNotifications(withIdentifiers: [check.warningID])
+    }
+
     func ownershipDidChange(_ ownership: LibreWatchOwnership) {
         let becameWatchOwner = !watchOwnsSensor && ownership == .watch
         watchOwnsSensor = ownership == .watch

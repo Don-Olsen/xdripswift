@@ -34,16 +34,33 @@ class TreatmentTimeline:
     unlocated: bool
 
 
-def observations(directory):
+def pen_problem(row):
+    if row.get("status") not in ("matched", "differentDose", "plannedMeal", "unavailable",
+                                 "stale", "noSuggestion", "manualGlucose", "blocked"):
+        return "missing or invalid status"
+    if row.get("recordType") != "penObservation" or row.get("schemaVersion") != 1:
+        return "unknown record or schema"
+    if not isinstance(row.get("bolusUUID"), str) or not row["bolusUUID"].strip():
+        return "missing or invalid bolusUUID"
+    if row.get("sensorID") is not None and not isinstance(row["sensorID"], str):
+        return "invalid sensorID"
+    return alerts.time_problem(row, ("loggedAt", "committedAt"), ("mealDate", "referenceDate"))
+
+
+def observations(directory, issues=None):
     by_id, counts, unresolved = {}, Counter(), []
-    for row in alerts.records(sorted(directory.glob("*.pen.jsonl"))):
+    def invalid(row):
+        counts["invalid_record"] += 1
+        unresolved.append(row)
         key = row.get("bolusUUID")
-        if (row.get("recordType") != "penObservation" or row.get("schemaVersion") != 1
-                or not isinstance(key, str) or not key.strip()):
-            counts["unknown_record"] += 1
-            if row.get("recordType") == "penObservation":
-                unresolved.append(row)
-        elif key not in by_id:
+        if isinstance(key, str) and key:
+            if by_id.get(key):
+                unresolved.append(by_id[key])
+            by_id[key] = None
+
+    for row in alerts.records(sorted(directory.glob("*.pen.jsonl")), issues, pen_problem, invalid):
+        key = row.get("bolusUUID")
+        if key not in by_id:
             by_id[key] = row
         elif by_id[key] == row:
             counts["duplicate_rows"] += 1
@@ -82,7 +99,15 @@ def predictions(row, start):
     return ref + 2 * HOUR, minima, curves
 
 
-def treatment_context(directory, boluses, unresolved):
+def snapshot_problem(row):
+    if row.get("recordType") != "alertObservation" or row.get("treatmentsKnown") is not True:
+        return None
+    if row.get("sensorID") is not None and not isinstance(row["sensorID"], str):
+        return "invalid sensorID"
+    return alerts.time_problem(row, ("at",), ("lastFood", "lastBolus"))
+
+
+def treatment_context(directory, boluses, unresolved, issues=None):
     # One journal-wide treatment timeline. A manual reading can leave sensorID
     # absent even on a confirmed pen entry. Only the coverage check and actual
     # glucose require continuity on the original sensor.
@@ -101,11 +126,12 @@ def treatment_context(directory, boluses, unresolved):
             events["unresolved"].add((meal.stamp(row["loggedAt"]), at))
             if row.get("mealDate") and row.get("status") != "plannedMeal":
                 events["unresolved"].add((meal.stamp(row["mealDate"]), at))
-        except (KeyError, TypeError, ValueError, AttributeError):
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
             # There is no trustworthy time range to exclude more narrowly.
             unlocated = True
     files = sorted(directory.glob("*.alerts.jsonl")) or sorted(directory.glob("alert-observations.jsonl"))
-    for r in alerts.records(files):
+    previous_errors = len(issues or ())
+    for r in alerts.records(files, issues, snapshot_problem):
         if r.get("recordType") != "alertObservation" or r.get("treatmentsKnown") is not True:
             continue
         at = meal.stamp(r["at"])
@@ -115,6 +141,7 @@ def treatment_context(directory, boluses, unresolved):
                 t = meal.stamp(r[key])
                 if t <= at:
                     events[key].add((t, at))
+    unlocated = unlocated or len(issues or ()) > previous_errors
     return TreatmentTimeline({key: sorted(v) for key, v in events.items()},
                              {s: sorted(v) for s, v in known.items()}, unlocated)
 
@@ -140,10 +167,11 @@ def measurement(sensor, context, sensor_id, start, end):
         return any(seen_at <= end for _, seen_at in candidates)
 
     known = context.coverage_by_sensor.get(sensor_id, [])
+    uncertain = context.unlocated or later("unresolved")
     return dict(minimum=min(values), maximum=max(values),
                 later_food=later("lastFood"), later_bolus=later("lastBolus"),
-                unresolved_treatment=context.unlocated or later("unresolved"),
-                treatment_coverage=continuous(window(known, start, end), start, end))
+                unresolved_treatment=uncertain,
+                treatment_coverage=not uncertain and continuous(window(known, start, end), start, end))
 
 
 def point_errors(sensor, end, committed, curves):
@@ -245,7 +273,7 @@ def report(rows, sensors, context, lo, hi, zone):
             continue
         try:
             end, minima, curves = predictions(row, start)
-        except (KeyError, TypeError, ValueError, AttributeError):
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
             exclusions["invalid_pair"] += 1
             continue
         sensor = row["sensorID"]
@@ -275,8 +303,9 @@ def report(rows, sensors, context, lo, hi, zone):
 def evaluate(directory, actual_csv, change_at=None, timezone="Europe/Copenhagen"):
     if not directory.is_dir():
         raise NotADirectoryError(directory)
-    rows, discarded, unresolved = observations(directory)
-    context = treatment_context(directory, rows, unresolved)
+    issues = []
+    rows, discarded, unresolved = observations(directory, issues)
+    context = treatment_context(directory, rows, unresolved, issues)
     sensors = {sensor: (sorted(samples), samples)
                for (source, sensor), samples in meal.exported_observations(actual_csv).items()
                if source == "sensor:" + sensor}
@@ -284,7 +313,7 @@ def evaluate(directory, actual_csv, change_at=None, timezone="Europe/Copenhagen"
     if change_at is not None:
         periods = {label: (change_at + i * 14 * DAY, change_at + (i + 1) * 14 * DAY)
                    for i, label in enumerate(("before", "after", "holdout"), -1)}
-    return dict(discarded=dict(discarded), timezone=timezone,
+    return dict(discarded=dict(discarded), timezone=timezone, journal_issues=issues,
                 periods={name: report(rows, sensors, context, *bounds, ZoneInfo(timezone)) for name, bounds in periods.items()})
 
 

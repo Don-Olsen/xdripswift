@@ -22,7 +22,8 @@ struct LibreDirectView: View {
                     .font(.title2)
                     .foregroundStyle(statusColor)
 
-                Text(Texts_WatchApp.directConnectionTitle(presentation))
+                Text(watchState.libreWatchOwnership == .iphone && watchState.phoneReturnCheck?.confirmedAt == nil &&
+                     watchState.phoneReturnCheck != nil ? "iPhone forsøger" : Texts_WatchApp.directConnectionTitle(presentation))
                     .font(.headline)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(statusColor)
@@ -68,10 +69,27 @@ struct LibreDirectView: View {
                     }
                 }
 
-                Text(collector.state.detailText)
+                if let check = watchState.phoneReturnCheck, watchState.libreWatchOwnership == .iphone {
+                    if let date = check.confirmedAt {
+                        Text("Ny måling på iPhone kl. \(date.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption)
+                        if check.notificationsEnabled != true {
+                            Text("Tjek beskedtilladelse på iPhone").font(.caption.bold()).foregroundStyle(.orange)
+                        }
+                    } else {
+                        Text("Ny måling mangler. Tjek Bluetooth og åbn xDrip på iPhone.")
+                            .font(.caption.bold()).foregroundStyle(.orange)
+                    }
+                } else {
+                    Text(collector.state.detailText)
                     .font(.caption)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
+                }
+
+                if let issue = watchState.returnIssue, watchState.libreWatchOwnership == .watch {
+                    Text(issue).font(.caption).foregroundStyle(.orange)
+                }
 
                 if let error = watchState.libreWatchTakeoverIssue ?? collector.state.lastBluetoothError {
                     Text(error)
@@ -97,6 +115,14 @@ struct LibreDirectView: View {
                         .accessibilityLabel("Alarmadvarsel: \(warning)")
                 }
 
+                if watchState.libreWatchOwnership == .watch, WatchMirror.load() != nil {
+                    let last = UserDefaults.standard.object(forKey: "watchMirrorLastAccepted") as? Date
+                    Text(last.map { now.timeIntervalSince($0) > 180
+                         ? "Deling forsinket · senest " + $0.formatted(date: .abbreviated, time: .shortened)
+                         : "Sendt til server kl. " + $0.formatted(date: .omitted, time: .shortened) }
+                         ?? "Deling afventer første måling")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
                 Text(watchState.localAlarmStatus)
                     .font(.caption2)
                     .multilineTextAlignment(.center)
@@ -136,7 +162,7 @@ struct LibreDirectView: View {
             displayDate = Date()
             watchState.refreshDirectLibreReadingFreshness(at: displayDate)
         }
-        .onChange(of: scenePhase) { phase in
+        .onChange(of: scenePhase) { _, phase in
             if phase == .active { displayDate = Date() }
         }
         .onReceive(displayTimer) { date in
@@ -149,7 +175,7 @@ struct LibreDirectView: View {
     private var controls: some View {
         switch watchState.libreWatchOwnership {
         case .iphone:
-            Button("Watch takes Libre") {
+            Button("Tag uret med") {
                 collector.takeOverLibre()
             }
             .buttonStyle(.borderedProminent)
@@ -163,28 +189,32 @@ struct LibreDirectView: View {
                 .buttonStyle(.borderedProminent)
             }
 
-            Button("Return to iPhone") {
+            Button(watchState.returnPreparation != nil ? "Tjekker iPhone …" :
+                   (watchState.returnIssue == nil ? "Skift til iPhone" : "Prøv skift igen")) {
                 collector.returnLibreToPhone()
             }
-            .tint(.red)
+            .disabled(watchState.returnPreparation != nil || collector.state.stage == .returningToPhone)
 
         case .releasingToWatch:
             ProgressView("Releasing iPhone")
 
         case .releasingToPhone:
-            ProgressView("Restoring iPhone")
-            Button("Retry confirmation") {
+            ProgressView("Afventer iPhone")
+            Text("Uret er frakoblet. Åbn xDrip på iPhone og tjek målinger og alarmer.")
+                .font(.caption).foregroundStyle(.orange)
+            Button("Tjek skift igen") {
                 collector.returnLibreToPhone()
             }
             .disabled(!watchState.phoneIsReachable)
 
         case .recovery:
             if watchState.libreWatchPreparationNeedsRecovery {
-                Button("Watch takes Libre") { collector.takeOverLibre() }
+                Button("Tag uret med") { collector.takeOverLibre() }
                     .buttonStyle(.borderedProminent)
             } else {
-                Button("Return to iPhone") { collector.returnLibreToPhone() }
-                    .tint(.red)
+                Text("Åbn xDrip på iPhone og kontrollér sensoren under Enheder.")
+                    .font(.caption).foregroundStyle(.orange)
+                Button("Hent status") { watchState.requestWatchStateUpdate() }
             }
         }
     }

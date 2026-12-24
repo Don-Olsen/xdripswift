@@ -72,12 +72,27 @@ enum BasalReminderPlanner {
         injections.contains { $0.date >= dueAt.addingTimeInterval(-recentInjectionInterval) && $0.date <= dueAt }
     }
 
+    static func relevantInjection(for dueAt: Date, now: Date,
+                                  injections: [BasalReminderInjection]) -> BasalReminderInjection? {
+        injections.filter { $0.date >= dueAt.addingTimeInterval(-recentInjectionInterval) && $0.date <= now }
+            .max(by: { $0.date < $1.date })
+    }
+
+    /// Validate the occurrence, not just the day. An older tap can arrive after
+    /// a time-zone or settings change, a later injection or a cold launch.
+    static func isCurrent(dayKey: String, dueAt: Date, now: Date, settings: BasalReminderSettings,
+                          calendar: Calendar, injections: [BasalReminderInjection]) -> Bool {
+        settings.isEnabled && dueAt <= now && now < dueAt.addingTimeInterval(24 * 60 * 60) &&
+            dayKey == self.dayKey(for: dueAt, calendar: calendar) &&
+            dueDate(on: dueAt, minuteOfDay: settings.minuteOfDay, calendar: calendar) == dueAt &&
+            relevantInjection(for: dueAt, now: now, injections: injections) == nil
+    }
+
     static func canSnooze(dayKey: String, dueAt: Date, now: Date,
                           alreadySnoozed: Set<String>, injections: [BasalReminderInjection]) -> Bool {
         !alreadySnoozed.contains(dayKey) && dueAt <= now &&
             now < dueAt.addingTimeInterval(24 * 60 * 60) &&
-            !hasRecentInjection(for: dueAt, injections: injections) &&
-            !injections.contains { $0.date > dueAt && $0.date <= now }
+            relevantInjection(for: dueAt, now: now, injections: injections) == nil
     }
 
     static func plan(now: Date, settings: BasalReminderSettings,
@@ -109,6 +124,7 @@ enum BasalReminderPermission {
 /// Keep a notification action received during a cold launch until the treatment store is ready.
 enum BasalReminderPendingSnoozes {
     private static let key = "basalReminderPendingSnoozes"
+    private static let deadlineKey = "basalReminderSnoozeDeadlines"
 
     static func load(defaults: UserDefaults = .standard) -> [String: Date] {
         let raw = defaults.dictionary(forKey: key) ?? [:]
@@ -118,18 +134,28 @@ enum BasalReminderPendingSnoozes {
         }
     }
 
-    static func enqueue(dayKey: String, dueAt: Date, defaults: UserDefaults = .standard) {
-        guard dueAt.timeIntervalSince1970.isFinite else { return }
+    static func enqueue(dayKey: String, dueAt: Date, tappedAt: Date = .now, defaults: UserDefaults = .standard) {
+        guard dueAt.timeIntervalSince1970.isFinite, tappedAt.timeIntervalSince1970.isFinite else { return }
         var pending = load(defaults: defaults)
         guard pending[dayKey] == nil else { return }
+        var deadlines = defaults.dictionary(forKey: deadlineKey) ?? [:]
+        deadlines[dayKey] = tappedAt.addingTimeInterval(30 * 60)
+        defaults.set(deadlines, forKey: deadlineKey)
         pending[dayKey] = dueAt
         defaults.set(pending.mapValues(\.timeIntervalSince1970), forKey: key)
+    }
+
+    static func deadline(dayKey: String, defaults: UserDefaults = .standard) -> Date? {
+        defaults.dictionary(forKey: deadlineKey)?[dayKey] as? Date
     }
 
     static func remove(dayKey: String, defaults: UserDefaults = .standard) {
         var pending = load(defaults: defaults)
         pending[dayKey] = nil
         defaults.set(pending.mapValues(\.timeIntervalSince1970), forKey: key)
+        var deadlines = defaults.dictionary(forKey: deadlineKey) ?? [:]
+        deadlines[dayKey] = nil
+        defaults.set(deadlines, forKey: deadlineKey)
     }
 }
 
@@ -161,24 +187,10 @@ enum BasalReminderPendingSnoozes {
         refresh()
     }
 
-    func refreshAfterTreatmentChange(coreDataManager: CoreDataManager, savedBasalAt: Date? = nil) {
+    func refreshAfterTreatmentChange(coreDataManager: CoreDataManager, savedBasalAt _: Date? = nil) {
         guard self.coreDataManager === coreDataManager else { return }
-        if let savedBasalAt {
-            // The expected day may be today or tomorrow when a dose is logged late at night.
-            // Cancel before a new calendar plan is read; the fresh read will restore any day
-            // that is still eligible after this verified treatment save.
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = .autoupdatingCurrent
-            let today = calendar.startOfDay(for: savedBasalAt)
-            let days = [calendar.date(byAdding: .day, value: -1, to: today),
-                        today, calendar.date(byAdding: .day, value: 1, to: today)].compactMap { $0 }
-            let ids = days.flatMap { day -> [String] in
-                let key = BasalReminderPlanner.dayKey(for: day, calendar: calendar)
-                return [Self.dailyIdentifier(for: key), Self.snoozeIdentifier(for: key)]
-            }
-            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
-        }
+        // Only reconcile against committed injections. Clearing adjacent days here
+        // could permanently discard a still-valid snooze after a history edit.
         refresh()
     }
 
@@ -220,7 +232,13 @@ enum BasalReminderPendingSnoozes {
         }
         guard revision == refreshRevision else { return }
 
-        let deliveredIDs = Set(delivered.map { $0.request.identifier })
+        let staleDelivered = delivered.map(\.request).filter { request in
+            request.identifier.hasPrefix(Self.identifierPrefix) &&
+                !Self.isCurrent(request, now: now, settings: settings, calendar: calendar, injections: injections)
+        }
+        let staleDeliveredIDs = Set(staleDelivered.map(\.identifier))
+        center.removeDeliveredNotifications(withIdentifiers: Array(staleDeliveredIDs))
+        let deliveredIDs = Set(delivered.map { $0.request.identifier }).subtracting(staleDeliveredIDs)
         let snoozedDays = Set(UserDefaults.standard.stringArray(forKey: Self.snoozedDaysKey) ?? [])
         let eligiblePlan = plan.filter { occurrence in
             let id = Self.dailyIdentifier(for: occurrence.dayKey)
@@ -246,9 +264,7 @@ enum BasalReminderPendingSnoozes {
 
         let pendingSnoozes = pending.filter { $0.identifier.hasPrefix(Self.snoozePrefix) }
         let staleSnoozes = pendingSnoozes.filter { request in
-            guard let dueAt = request.content.userInfo["basalDueAt"] as? Date else { return true }
-            return BasalReminderPlanner.hasRecentInjection(for: dueAt, injections: injections) ||
-                injections.contains { $0.date > dueAt && $0.date <= now }
+            !Self.isCurrent(request, now: now, settings: settings, calendar: calendar, injections: injections)
         }
         let staleIDs = staleSnoozes.map(\.identifier)
         center.removePendingNotificationRequests(withIdentifiers: staleIDs)
@@ -269,6 +285,16 @@ enum BasalReminderPendingSnoozes {
             if !added { addFailed = true }
         }
         issueMessage = addFailed ? "Basalpåmindelsen kunne ikke planlægges. Prøv igen." : nil
+    }
+
+    static func isCurrent(_ request: UNNotificationRequest, now: Date, settings: BasalReminderSettings,
+                          calendar: Calendar, injections: [BasalReminderInjection]) -> Bool {
+        guard let dayKey = request.content.userInfo["basalDayKey"] as? String,
+              let dueAt = request.content.userInfo["basalDueAt"] as? Date,
+              request.identifier == dailyIdentifier(for: dayKey) ||
+                request.identifier == snoozeIdentifier(for: dayKey) else { return false }
+        return BasalReminderPlanner.isCurrent(dayKey: dayKey, dueAt: dueAt, now: now,
+            settings: settings, calendar: calendar, injections: injections)
     }
 
     private static func matches(_ request: UNNotificationRequest,
@@ -316,7 +342,8 @@ enum BasalReminderPendingSnoozes {
             BasalReminderPendingSnoozes.enqueue(dayKey: dayKey, dueAt: dueAt)
             processPendingSnoozes()
         } else if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
-            Self.recordTap()
+            guard let dueAt = request.content.userInfo["basalDueAt"] as? Date else { return true }
+            Self.recordTap(identifier: request.identifier, dueAt: dueAt)
         }
         return true
     }
@@ -330,12 +357,24 @@ enum BasalReminderPendingSnoozes {
             return
         }
         let snoozed = Set(defaults.stringArray(forKey: Self.snoozedDaysKey) ?? [])
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
         for (dayKey, dueAt) in pending {
             guard !snoozesInFlight.contains(dayKey) else { continue }
-            guard BasalReminderSettings.load().isEnabled,
-                  BasalReminderPlanner.canSnooze(dayKey: dayKey, dueAt: dueAt, now: Date(),
-                                                  alreadySnoozed: snoozed, injections: injections) else {
+            let now = Date()
+            guard !snoozed.contains(dayKey),
+                  BasalReminderPlanner.isCurrent(dayKey: dayKey, dueAt: dueAt, now: now,
+                    settings: .load(), calendar: calendar, injections: injections) else {
                 BasalReminderPendingSnoozes.remove(dayKey: dayKey)
+                continue
+            }
+            // Legacy pending entries lack a tap date. Never silently give a delayed
+            // action another 30 minutes on startup.
+            let deadline = BasalReminderPendingSnoozes.deadline(dayKey: dayKey) ?? dueAt.addingTimeInterval(1800)
+            let remaining = deadline.timeIntervalSince(now)
+            guard remaining.isFinite, remaining > 0 else {
+                BasalReminderPendingSnoozes.remove(dayKey: dayKey)
+                issueMessage = "Tidspunktet for den udsatte basalpåmindelse er passeret."
                 continue
             }
             snoozesInFlight.insert(dayKey)
@@ -346,7 +385,7 @@ enum BasalReminderPendingSnoozes {
             content.sound = .default
             content.userInfo = ["basalDayKey": dayKey, "basalDueAt": dueAt]
             let request = UNNotificationRequest(identifier: Self.snoozeIdentifier(for: dayKey), content: content,
-                trigger: UNTimeIntervalNotificationTrigger(timeInterval: 30 * 60, repeats: false))
+                trigger: UNTimeIntervalNotificationTrigger(timeInterval: remaining, repeats: false))
             UNUserNotificationCenter.current().add(request) { error in
                 Task { @MainActor in
                     self.snoozesInFlight.remove(dayKey)
@@ -355,6 +394,8 @@ enum BasalReminderPendingSnoozes {
                         completed.insert(dayKey)
                         defaults.set(Array(completed).sorted(), forKey: Self.snoozedDaysKey)
                         BasalReminderPendingSnoozes.remove(dayKey: dayKey)
+                        // A dose, configuration or day may have changed during add().
+                        self.refresh()
                     } else {
                         self.issueMessage = "Den nye påmindelse kunne ikke planlægges. Prøv igen."
                     }
@@ -369,7 +410,8 @@ enum BasalReminderPendingSnoozes {
     }
 
     static func storedInjections(coreDataManager: CoreDataManager) throws -> [BasalReminderInjection] {
-        guard let coordinator = coreDataManager.privateManagedObjectContext.persistentStoreCoordinator else {
+        guard let coordinator = coreDataManager.privateManagedObjectContext.persistentStoreCoordinator,
+              !coordinator.persistentStores.isEmpty else {
             throw BasalReminderStoreError.unavailable
         }
         let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
@@ -395,17 +437,81 @@ enum BasalReminderPendingSnoozes {
     /// This is a prefill preference only; opening the editor never writes a treatment.
     static func prepareDraftPrefill(coreDataManager: CoreDataManager, now: Date = .now) -> Bool {
         guard let injections = try? storedInjections(coreDataManager: coreDataManager) else { return false }
+        prefill(injections: injections, now: now)
+        return true
+    }
+
+    private static func prefill(injections: [BasalReminderInjection], now: Date) {
         let latest = injections.first { $0.date <= now }
         UserDefaults.standard.lastBasalInjectionUnits = latest?.units ?? 0
         UserDefaults.standard.lastBasalInjectionInsulinDescription = latest?.insulinDescription ?? ""
-        return true
     }
 
     private enum BasalReminderStoreError: Error { case unavailable }
 
-    static var hasPendingOpen: Bool { UserDefaults.standard.bool(forKey: pendingOpenKey) }
-    static func recordTap() {
-        UserDefaults.standard.set(true, forKey: pendingOpenKey)
+    enum OpenReview: Equatable {
+        case draft
+        case recorded(BasalReminderInjection)
+        case expired
+        case unavailable
+    }
+
+    static func reviewTap(identifier: String, dueAt: Date, now: Date, settings: BasalReminderSettings,
+                          calendar: Calendar, injections: [BasalReminderInjection], snoozed: Set<String>) -> OpenReview {
+        guard dueAt.timeIntervalSince1970.isFinite, dueAt <= now else { return .expired }
+        let day = BasalReminderPlanner.dayKey(for: dueAt, calendar: calendar)
+        guard identifier == dailyIdentifier(for: day) || identifier == snoozeIdentifier(for: day) else {
+            return .expired
+        }
+        if let injection = BasalReminderPlanner.relevantInjection(for: dueAt, now: now, injections: injections) {
+            return .recorded(injection)
+        }
+        guard identifier != dailyIdentifier(for: day) || !snoozed.contains(day),
+              BasalReminderPlanner.isCurrent(dayKey: day, dueAt: dueAt, now: now, settings: settings,
+                calendar: calendar, injections: injections) else { return .expired }
+        return .draft
+    }
+
+    /// Use the same committed snapshot for both the duplicate check and the draft.
+    static func preparePendingOpen(coreDataManager: CoreDataManager, now: Date = .now) -> OpenReview {
+        guard hasPendingOpen else { return .expired }
+        guard let injections = try? storedInjections(coreDataManager: coreDataManager) else { return .unavailable }
+        let defaults = UserDefaults.standard
+        if let details = defaults.dictionary(forKey: pendingOpenKey) {
+            guard let identifier = details["id"] as? String, let dueAt = details["dueAt"] as? Date else {
+                return .expired
+            }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .autoupdatingCurrent
+            let snoozed = Set(defaults.stringArray(forKey: snoozedDaysKey) ?? [])
+                .union(BasalReminderPendingSnoozes.load().keys)
+            let review = reviewTap(identifier: identifier, dueAt: dueAt, now: now, settings: .load(),
+                calendar: calendar, injections: injections, snoozed: snoozed)
+            guard review == .draft else { return review }
+        } else if let recent = BasalReminderPlanner.relevantInjection(for: now, now: now, injections: injections) {
+            // Legacy pending taps stored only a Boolean.
+            return .recorded(recent)
+        }
+        prefill(injections: injections, now: now)
+        return .draft
+    }
+
+    static var hasPendingOpen: Bool {
+        UserDefaults.standard.dictionary(forKey: pendingOpenKey) != nil ||
+            UserDefaults.standard.bool(forKey: pendingOpenKey)
+    }
+    static func recordTap(identifier: String? = nil, dueAt: Date? = nil) {
+        let defaults = UserDefaults.standard
+        if let identifier, let dueAt {
+            if let pending = defaults.dictionary(forKey: pendingOpenKey),
+               let existing = pending["dueAt"] as? Date,
+               existing > dueAt || (existing == dueAt && (pending["id"] as? String)?.hasPrefix(snoozePrefix) == true) {
+                return
+            }
+            defaults.set(["id": identifier, "dueAt": dueAt] as [String: Any], forKey: pendingOpenKey)
+        } else {
+            defaults.set(true, forKey: pendingOpenKey)
+        }
         NotificationCenter.default.post(name: openRequested, object: nil)
     }
     static func consumePendingOpen() -> Bool {

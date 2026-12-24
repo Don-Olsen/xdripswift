@@ -1,3 +1,24 @@
+### 24. december 2026 · Skift mellem ur og telefon efter 4413
+
+- Opdatér begge apps og åbn dem sammen før første tur. Ved retur tjekker uret
+  telefonen, før det giver slip, og forsøger at planlægge et særskilt varsel
+  efter tre minutter. Telefonens kvittering for forbindelsesforsøget er adskilt
+  fra en ny direkte måling. Beskedtilladelse er ingen garanti for alarmlevering.
+- [Valgfri netvisning](../scripts/watch/README.md) er fra start slået fra.
+  En syntetisk test af den separate HTTPS-tjeneste bekræftede parring,
+  læsning, skrivning og tilbagekaldelse. Ingen patientmålinger blev brugt.
+- Rettet frister ved forsinket levering, gennemgang af basalbeskeder, valg af
+  insulinforslag ved genberegning, decimaltrin, madvalg og visning af skøn.
+  Historiske gåture starter ingen pause. Manglende adgang til gåtursfilen
+  afventer kontrol. Alarmer for målte værdier har uændrede grænser.
+- Foreløbig kørsel 20261224T094402Z-48002 bestod med 2.493 af 2.493 XCTest.
+  Efterfølgende rettelser kræver egen testkvittering på udgivelsens kildekode.
+- Test med fysisk ur udestår. Kontrollér mistet forespørgsel og mistet svar
+  separat, beskedtilladelse, manglende net, låst skærm, aktuel måling og
+  batteri med og uden deling. Følg WATCH-DIRECT-RUNTIME-TEST.md. Automatisk
+  overdragelse ved nærhed og nye sensorhistorikprøver er ikke aktiveret.
+  De må ikke forveksles med efterlevering af allerede modtagne målinger.
+
 <!-- testflight-7.1.1-4413:start -->
 ### TestFlight 7.1.1 (4413)
 

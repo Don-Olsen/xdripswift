@@ -176,6 +176,13 @@ struct FoodLine: Identifiable, Hashable {
     /// Origin of the currently selected weight. Typing a weight replaces its origin,
     /// while the original full-portion proposal stays available for the fraction buttons.
     private(set) var portionSource: Source?
+    /// An inherited photo estimate remains approximate without becoming a new observation.
+    var isEstimatedPortion: Bool {
+        switch portionSource ?? savedSource {
+        case .weighed, .edited, nil: return false
+        case .photo, .vision, .depth, .usual, .previous, .standard, .piece: return true
+        }
+    }
     private(set) var confirmedWeight = false
     private(set) var scaleGrams: Int?
     private(set) var visibleCount: Int?

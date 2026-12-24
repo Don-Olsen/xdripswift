@@ -856,6 +856,10 @@ struct PenDoseCalculatorScreen: View {
                 }
             }
 
+            if viewModel.glucoseChoice != .currentCGM || viewModel.glucoseStatusMessage != nil {
+                Text("Manuel måling og måling uden trend giver intet prognosetjek. Du kan ikke kopiere et forslag.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if viewModel.glucoseChoice == .manual {
                 input("Blodsukker", unit: viewModel.glucoseUnitIsMgdl ? "mg/dL" : "mmol/L",
                       text: $viewModel.manualGlucoseText, field: .glucose)
@@ -892,7 +896,9 @@ struct PenDoseCalculatorScreen: View {
             }
             HStack {
                 if viewModel.glucoseChoice != .currentCGM {
-                    Button("Brug CGM") { viewModel.selectCurrentCGM() }
+                    Button(viewModel.canReturnToFreshCGM ? "Brug ny sensormåling" : "Brug CGM") {
+                        viewModel.selectCurrentCGM()
+                    }
                 }
                 if viewModel.glucoseChoice == .confirmStaleCGM || viewModel.glucoseStatusMessage != nil {
                     Button("Indtast selv") {
@@ -1420,8 +1426,7 @@ struct PenDoseCalculatorScreen: View {
             }
             .font(.subheadline.weight(.semibold))
             .frame(maxWidth: .infinity, alignment: .leading)
-            // A meal can have a zero suggestion. After clearing a manual entry,
-            // reselecting it is how the user opts back in to automatic updates.
+            // A meal can have a zero suggestion. Selection binds to the displayed amount.
             if !automatic, let units = viewModel.suggestedUnits, viewModel.canCopySuggestion,
                units > 0 || !viewModel.insulinToLogText.isEmpty || !viewModel.carbohydratesText.isEmpty {
                 Button {
@@ -1587,6 +1592,10 @@ struct PenDoseCalculatorScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if viewModel.canLog {
+                if viewModel.isLoggingOwnDose {
+                    Label("Du logger din egen mængde", systemImage: "pencil")
+                        .font(.footnote.weight(.semibold))
+                }
                 Text(viewModel.isPlannedMeal
                      ? "Planlæg maden. Log kun insulin, du har taget. Appen giver aldrig insulin."
                      : viewModel.foodOnly ? "Kun måltidet bliver registreret."

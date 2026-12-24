@@ -46,6 +46,9 @@ struct BluetoothPeripheralDetailView: View {
                 }
             }
 
+            if state.sections.contains(where: { $0.rows.contains(where: { $0.id == "libre-2-watch-direct-owner" }) }) {
+                WatchMirrorSettings()
+            }
             ForEach(state.sections) { section in
                 Section {
                     ForEach(section.rows) { row in

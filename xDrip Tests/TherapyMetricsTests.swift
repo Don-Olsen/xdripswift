@@ -68,6 +68,24 @@ final class TherapyMetricsTests: XCTestCase {
         }
     }
 
+    func testCalculatedTicksReachDecimalCeilingWithoutAcceptingAnythingAboveIt() throws {
+        for tenths in 10...250 {
+            let maximum = Double(tenths) / 10
+            for step in [0.1, 0.25, 0.5, 1.0] {
+                let increment = Int((step * 100).rounded())
+                let expected = Double((tenths * 10) / increment * increment) / 100
+                let proposed = try XCTUnwrap(PenDoseStep.roundedProposal(maximum, step: step, maximum: maximum))
+                XCTAssertEqual(proposed, expected)
+                let profile = WatchPenProfileSettings(penStepUnits: step, maximumUnits: maximum, profileSignature: "test")
+                XCTAssertTrue(profile.accepts(proposed))
+                XCTAssertFalse(profile.accepts(maximum.nextUp))
+                XCTAssertEqual(PenDoseStep.number(PenDoseDisplayFormatter.insulinInput(proposed)), proposed)
+            }
+        }
+        XCTAssertEqual(PenDoseStep.roundedProposal(1.2, step: 0.1, maximum: 1.2.nextDown), 1.1)
+        XCTAssertNil(PenDoseStep.roundedProposal(.nan, step: 0.1, maximum: 1.2))
+    }
+
     func testPenProfileDanishDraftPreservesQuarterStepAndPreciseConfirmedValues() {
         var profile = PenDoseProfile.prefilledUnconfirmed
         profile.settings.penStepUnits = 0.25
@@ -1651,6 +1669,13 @@ final class PenBolusCalculatorTests: XCTestCase {
             glucose: .currentCGM, newCarbs: .unrecorded(grams: 500),
             safetyForecast: nil, at: now)
         XCTAssertEqual(capped.suggestedUnits, 25)
+        var fractional = profile()
+        fractional.settings.maximumSuggestionUnits = 1.2
+        fractional.settings.penStepUnits = 0.1
+        XCTAssertTrue(fractional.confirm(at: now))
+        let tenthCap = PenBolusCalculator.calculate(snapshot: input, profile: fractional,
+            glucose: .currentCGM, newCarbs: .unrecorded(grams: 500), safetyForecast: nil, at: now)
+        XCTAssertEqual(tenthCap.suggestedUnits, 1.2)
     }
 
     func testBolusAndConsumedCarbohydrateContributeOnlyThroughIOBAndCOB() throws {
@@ -3186,7 +3211,7 @@ private actor DelayedPenDoseSnapshotFeed {
         XCTAssertTrue(viewModel.canLog)
     }
 
-    func testExplicitCopyCanResumeAutofillAfterManualOverride() async throws {
+    func testExplicitMealChoiceSurvivesOnlyAnUnchangedSuggestionAfterManualOverride() async throws {
         let fixture = ScenarioFixture(); defer { fixture.cleanup() }
         let now = Date()
         let feed = PenDoseSnapshotFeed(samples: [31.0, 26, 21, 16, 11, 6, 1].map {
@@ -3202,14 +3227,53 @@ private actor DelayedPenDoseSnapshotFeed {
         await viewModel.calculate()
         viewModel.insulinToLogText = "2,0"
         XCTAssertFalse(viewModel.usesAutomaticMealDose)
+        XCTAssertTrue(viewModel.isLoggingOwnDose)
         viewModel.copySuggestion()
         XCTAssertTrue(viewModel.usesAutomaticMealDose)
+        XCTAssertFalse(viewModel.isLoggingOwnDose)
         XCTAssertEqual(viewModel.insulinToLogText,
             PenDoseDisplayFormatter.insulinInput(try XCTUnwrap(viewModel.suggestedUnits)))
+        let chosen = viewModel.insulinToLogText
+        await viewModel.calculate()
+        XCTAssertEqual(viewModel.insulinToLogText, chosen)
+        XCTAssertTrue(viewModel.canLog)
         viewModel.carbohydratesText = "60"
         await viewModel.calculate()
+        XCTAssertTrue(viewModel.insulinToLogText.isEmpty)
+        XCTAssertTrue(viewModel.statusMessage?.contains("ændret") == true)
+        XCTAssertFalse(viewModel.canLog)
+        XCTAssertFalse(viewModel.requestLog())
+        XCTAssertNil(viewModel.confirmationDraft)
+        await viewModel.calculate()
+        XCTAssertTrue(viewModel.insulinToLogText.isEmpty)
+        viewModel.copySuggestion()
+        XCTAssertTrue(viewModel.canLog)
+        XCTAssertNotEqual(chosen, viewModel.insulinToLogText)
         XCTAssertEqual(viewModel.insulinToLogText,
             PenDoseDisplayFormatter.insulinInput(try XCTUnwrap(viewModel.suggestedUnits)))
+    }
+
+    func testMissingSensorAllowsExplicitFoodOnlyWithoutCommittingBlankAutomaticInsulin() async {
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let profile = confirmedProfile()
+        let model = PenDoseCalculatorViewModel(coreDataManager: core,
+            profileProvider: { profile }, sourceReadyOverride: { true },
+            snapshotProvider: { _, _ in .failure(.missingGlucose) },
+            automaticallyFillMealDose: true, forecastDefaults: fixture.defaults)
+        model.carbohydratesText = "30"
+        await model.calculate()
+        XCTAssertTrue(model.insulinToLogText.isEmpty)
+        XCTAssertFalse(model.canLog)
+        XCTAssertFalse(model.requestLog())
+        XCTAssertNil(model.confirmationDraft)
+        model.isPlannedMeal = true
+        XCTAssertFalse(model.canChooseFoodOnly)
+        model.isPlannedMeal = false
+        XCTAssertTrue(model.requestFoodOnlyLog())
+        XCTAssertEqual(model.confirmationDraft?.carbohydrateGrams, 30)
+        XCTAssertEqual(model.confirmationDraft?.insulinUnits, 0)
+        XCTAssertFalse(model.requestFoodOnlyLog())
     }
 
     func testDefaultWatchAndEmptyOrReassessmentPhoneDoNotAutofill() async throws {

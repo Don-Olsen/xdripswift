@@ -3696,6 +3696,30 @@ extension RootHomeInteractionTests {
             XCTAssertGreaterThanOrEqual(measured.height, 44)
             XCTAssertLessThanOrEqual(measured.width, 265)
         }
+        // Both candidate times are in a single Home cache interval. Re-ranking
+        // must never replace or reject the already displayed, unmodified portion.
+        let laterDate = date.addingTimeInterval(20 * 60)
+        let later = TreatmentEntry(date: laterDate, value: 30, treatmentType: .Carbs, nightscoutEventType: nil,
+                                   enteredBy: "Synthetic", nsManagedObjectContext: context)
+        let laterID = UUID().uuidString
+        later.localTreatmentUUID = laterID
+        later.mealKindRaw = TreatmentMealKind.normal.rawValue
+        later.carbohydrateDurationMinutes = NSNumber(value: TreatmentMealKind.normal.durationMinutes)
+        later.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+        try context.obtainPermanentIDs(for: [later])
+        XCTAssertTrue(core.saveChangesSynchronously())
+        try store.stage(.init(mealUUID: laterID, bolusUUID: nil, loggedAt: laterDate, plannedAt: nil,
+            grams: 30, pizzaSettings: nil, mealKind: .normal, mealName: "Andet måltid"))
+        let atTap = now.addingTimeInterval(19 * 60)
+        XCTAssertEqual(RootHomeRepeatMeal.candidate(in: calculator(), at: now.addingTimeInterval(60)), shown)
+        XCTAssertEqual(RootHomeRepeatMeal.candidate(in: calculator(), at: atTap)?.objectID, later.objectID)
+        let chosen = calculator()
+        XCTAssertTrue(RootHomeRepeatMeal.prepare(shown, in: chosen, core: core, at: atTap))
+        XCTAssertEqual(chosen.repeatedMeal, shown)
+        XCTAssertNil(chosen.yesterdayMeal)
+        XCTAssertTrue(chosen.insulinToLogText.isEmpty)
+        XCTAssertFalse(RootHomeRepeatMeal.prepare(shown, in: calculator(), core: core,
+                                                  at: now.addingTimeInterval(4 * 3600)))
         entry.value = 25
         XCTAssertTrue(core.saveChangesSynchronously())
         let stale = calculator()

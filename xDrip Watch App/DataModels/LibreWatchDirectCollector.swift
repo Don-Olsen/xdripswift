@@ -344,6 +344,8 @@ final class LibreWatchDirectCollector: NSObject, ObservableObject {
 
     func returnLibreToPhone(origin: LibreWatchReturnDiagnostic.Origin = .user) {
         guard let watchState else { return }
+        guard watchState.returnPreparation == nil,
+              !deliberatelyDisconnecting || watchState.libreWatchOwnership == .releasingToPhone else { return }
         if watchState.phoneIsReachable,
            watchState.reconcileOfflineTakeoverBeforeReturn({ [weak self] in self?.returnLibreToPhone(origin: origin) }) {
             return
@@ -371,13 +373,17 @@ final class LibreWatchDirectCollector: NSObject, ObservableObject {
             record: { stage, reason in
                 self.reportReturnDiagnostic(attempt, stage: stage, reason: reason)
             },
-            disconnect: { self.beginReturnToPhone(attempt: attempt) }
+            disconnect: {
+                watchState.preparePhoneReturn(attempt) { [weak self] in
+                    guard let self, self.preparedSession?.id == attempt.sessionID else { return }
+                    self.beginReturnToPhone(attempt: attempt)
+                }
+            }
         )
         if failure == .notWatchOwner {
             ownershipDidChange(.iphone)
         } else if failure != nil {
-            state.fail(.phoneUnavailable,
-                error: "iPhone app is not reachable. Sensor stays on Watch. Open xDrip on iPhone, then retry Return to iPhone.")
+            watchState.reportReturnIssue("Ingen kontakt til iPhone. Åbn xDrip på iPhone og prøv skiftet igen.")
         }
     }
 

@@ -396,6 +396,14 @@ class BluetoothTransmitter: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         false
     }
 
+    /// Ask the radio queue without blocking a WatchConnectivity callback or the main queue.
+    final func checkRadioForPhoneReturn(_ completion: @escaping (Bool) -> Void) {
+        runOnCentralQueue { [weak self] in
+            let ready = self?.centralManager?.state == .poweredOn
+            DispatchQueue.main.async { completion(ready) }
+        }
+    }
+
     /// gets peripheral connection status, nil if peripheral not existing yet
     func getConnectionStatus() -> CBPeripheralState? {
         return peripheral?.state

@@ -652,6 +652,10 @@ struct MealPlanMetadata: Codable, Equatable {
                         PizzaSplitReminder.schedule(request, mealUUID: mealUUID,
                             coreDataManager: coreDataManager, expectedDate: meal.date,
                             expectedDue: due, store: store, onIssue: onIssue)
+                    } else if confirmedAt != nil, let due = metadata.pizzaReminderAt, due <= now {
+                        // First delivery (including recovery) only. Routine reconciliation
+                        // must not repeatedly warn about historical meals.
+                        return MealReminderIssueCenter.overdue
                     }
                 } else {
                     PizzaSplitReminder.cancel(uuid: mealUUID)
@@ -728,20 +732,34 @@ struct MealPlanMetadata: Codable, Equatable {
     }
 }
 
-private enum MealNotificationRequest {
-    static func add(_ request: UNNotificationRequest, isStillCurrent: @escaping () -> Bool,
+enum MealNotificationRequest {
+    /// Rebuild the relative trigger only after the asynchronous settings and store
+    /// checks. Event time is immutable and must never become a new waiting period.
+    static func atSubmission(_ request: UNNotificationRequest, dueAt: Date,
+                             now: Date = .now) -> UNNotificationRequest? {
+        let remaining = dueAt.timeIntervalSince(now)
+        guard remaining.isFinite, remaining > 0 else { return nil }
+        return UNNotificationRequest(identifier: request.identifier, content: request.content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: remaining, repeats: false))
+    }
+
+    static func add(_ request: UNNotificationRequest, dueAt: Date, isStillCurrent: @escaping () -> Bool,
                     onStale: @escaping () -> Void, onIssue: ((String) -> Void)?) {
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             DispatchQueue.main.async {
                 guard isStillCurrent() else { return }
+                guard let current = atSubmission(request, dueAt: dueAt) else {
+                    onIssue?(MealReminderIssueCenter.overdue)
+                    return
+                }
                 guard settings.authorizationStatus == .authorized ||
                         settings.authorizationStatus == .provisional ||
                         settings.authorizationStatus == .ephemeral else {
                     onIssue?("Påmindelsen kunne ikke oprettes. Tillad notifikationer for xDrip i iOS-indstillinger.")
                     return
                 }
-                center.add(request) { error in
+                center.add(current) { error in
                     DispatchQueue.main.async {
                         if !isStillCurrent() {
                             // An older add callback can arrive after a newer request with the
@@ -772,6 +790,7 @@ private enum MealReminderNumber {
 
 enum MealReminderIssueCenter {
     static let reported = Notification.Name("xdrip.mealReminder.issueReported")
+    static let overdue = "Tidspunktet for påmindelsen er passeret. Kontrollér måltidet i Historik."
     static func report(_ message: String) {
         NotificationCenter.default.post(name: reported, object: message)
     }
@@ -826,7 +845,7 @@ enum PlannedMealReminder {
                                     expectedGrams: Double, expectedBolus: Double?, expectedDue: Date,
                                     store: MealPlanMetadataStore,
                                     onIssue: ((String) -> Void)? = nil) {
-        MealNotificationRequest.add(request, isStillCurrent: {
+        MealNotificationRequest.add(request, dueAt: expectedDue, isStillCurrent: {
             guard case .planned = MealPlanReminderCoordinator.status(coreDataManager: coreDataManager,
                                                                       uuid: mealUUID),
                   let rows = try? MealPlanReminderCoordinator.storedTreatments(
@@ -915,7 +934,7 @@ enum PizzaSplitReminder {
                                     coreDataManager: CoreDataManager, expectedDate: Date,
                                     expectedDue: Date, store: MealPlanMetadataStore,
                                     onIssue: ((String) -> Void)? = nil) {
-        MealNotificationRequest.add(request, isStillCurrent: {
+        MealNotificationRequest.add(request, dueAt: expectedDue, isStillCurrent: {
             guard case .confirmed = MealPlanReminderCoordinator.status(coreDataManager: coreDataManager,
                                                                         uuid: mealUUID),
                   let rows = try? MealPlanReminderCoordinator.storedTreatments(

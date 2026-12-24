@@ -1171,6 +1171,7 @@ struct PenDoseScenarioForecast {
 
     func clearMealSelection() {
         guard !isSaving, confirmationDraft == nil else { return }
+        let needsSuggestions = isOpen && repeatedMeal != nil && suggestionCache == nil
         resetMealDetails()
         selectedFavorite = nil
         repeatedMeal = nil
@@ -1182,6 +1183,7 @@ struct PenDoseScenarioForecast {
         expiredPlan = false
         splitRequested = false
         favoriteSplitWasEdited = false
+        if needsSuggestions { refreshYesterdayMeal(force: true) }
     }
     private var scannedFood: (reviewed: PenFavoriteMeal, original: PenFavoriteMeal?, libraryOnly: Bool)?
     @Published private(set) var yesterdayMeal: YesterdayMealShortcut?
@@ -1286,7 +1288,7 @@ struct PenDoseScenarioForecast {
     private var pizzaCheck: (metadataRevision: UInt, treatmentRevision: Int, checkedAt: Date, due: Date?)?
     // A copy is tied to one calculation. Only typed amounts and a confirmed
     // cartridge allocation represent the user's own record across refreshes.
-    private enum InsulinEntry: Equatable { case automatic, copied(Int), expiredCopy, manual }
+    private enum InsulinEntry: Equatable { case automatic, selectedMeal(Double), copied(Int), expiredCopy, manual }
     private var insulinEntry = InsulinEntry.automatic
     private var hasManualInsulinEntry: Bool { insulinEntry == .manual }
     private var isUpdatingAutomaticInsulin = false
@@ -1381,7 +1383,20 @@ struct PenDoseScenarioForecast {
         // Opting out of a split must not silently place the larger full proposal in the insulin field.
         return !showsSplitChoice || splitRequested
     }
-    var usesAutomaticMealDose: Bool { allowsMealAutofill && insulinEntry == .automatic }
+    var usesAutomaticMealDose: Bool {
+        guard allowsMealAutofill else { return false }
+        switch insulinEntry {
+        case .automatic, .selectedMeal: return true
+        default: return false
+        }
+    }
+    var isLoggingOwnDose: Bool { hasManualInsulinEntry && (parsedUnits ?? 0) > 0 }
+
+    var canReturnToFreshCGM: Bool {
+        guard glucoseChoice != .currentCGM, let latest = latestGlucoseSamples.last,
+              (0...PenBolusCalculator.freshCGMSeconds).contains(currentTime.timeIntervalSince(latest.date)) else { return false }
+        return PenBolusCalculator.twentyMinuteChange(latestGlucoseSamples, at: latest.date) != nil
+    }
     private var canPrefillInsulin: Bool {
         guard case .checked? = calculation?.safety, !hasOpenWalk, !rescueHold,
               !lowRiskConflict, isReviewCurrent else { return false }
@@ -1394,7 +1409,9 @@ struct PenDoseScenarioForecast {
     }
 
     var suggestionHoldMessage: String? {
-        if hasOpenWalk { return Self.walkNotice }
+        if hasOpenWalk {
+            return WalkPlanStore.shared.loaded ? Self.walkNotice : "Aktivitet afventer kontrol. Insulinforslag er sat på pause."
+        }
         guard isReviewCurrent else {
             return insulinEntry == .expiredCopy ? "Det kopierede forslag er udløbet." : nil
         }
@@ -1548,6 +1565,10 @@ struct PenDoseScenarioForecast {
         guard let carbs = parsedCarbs else { return "Kulhydrat skal være 0–500 g" }
         if carbs > 0 && !mealDetailsValid { return "Kontrollér fedt og protein" }
         if insulinEntry == .expiredCopy { return "Vælg nyt forslag eller indtast dosis" }
+        if case .selectedMeal(let chosen) = insulinEntry,
+           !canPrefillInsulin || !allowsMealAutofill || suggestedUnits != chosen || insulinToLogText.isEmpty {
+            return "Kontrollér forslaget igen"
+        }
         if units > 0 && !hasManualInsulinEntry && !canPrefillInsulin {
             return "Afventer nyt forslag"
         }
@@ -1587,13 +1608,15 @@ struct PenDoseScenarioForecast {
         logValidationMessage == nil
     }
 
-    /// Alternate action after an explicit choice to omit a nonzero dose.
+    /// Alternate action to omit a dose or proceed while no checked proposal is available.
     /// No pending cartridge allocation, reminder or plan may be discarded.
     var canChooseFoodOnly: Bool {
         guard !foodOnly, !didLogFromReview, !isSaving, confirmationDraft == nil,
               !isPlannedMeal, !expiredPlan, reminderMealUUID == nil,
               logOperation == nil, cartridgeAllocation == nil,
-              let units = parsedUnits, units > 0, let carbs = parsedCarbs, carbs > 0,
+              let units = parsedUnits, let carbs = parsedCarbs, carbs > 0,
+              units > 0 || (insulinToLogText.isEmpty && !hasManualInsulinEntry &&
+                (insulinEntry == .expiredCopy || (usesAutomaticMealDose && !isReviewCurrent))),
               mealDetailsValid, storageGateState == .ready, localLoggingIsActive else { return false }
         return logJournal.recoveryState(coreDataManager: coreDataManager) == .ready
     }
@@ -1641,21 +1664,14 @@ struct PenDoseScenarioForecast {
         if showsCombinedInsulinSuggestion != isPending { showsCombinedInsulinSuggestion = isPending }
     }
 
-    /// A small bounded read on opening, minute/calendar changes, committed treatment changes
-    /// or source changes. Ordinary CGM refreshes and the 15-second clock reuse the snapshot.
-    func refreshYesterdayMeal(now: Date = .now, force: Bool = false) {
-        guard reminderMealUUID == nil, now.timeIntervalSince1970.isFinite else {
-            publishYesterdayMealIfChanged(nil)
-            clearMealSuggestions()
-            return
-        }
+    private func mealSourceKey(at now: Date) -> MealShortcutRefreshKey {
         let calendar = mealShortcutCalendar()
         let defaults = mealShortcutDefaults
         let policy = defaults.dataFlowPolicy
         let importer = HealthKitTherapyImportManager.shared
         let cutover = TreatmentSourceCutover.current(defaults: defaults)
         let manager = mealShortcutTherapyManager
-        let key = MealShortcutRefreshKey(minute: Int(now.timeIntervalSince1970 / 60),
+        return MealShortcutRefreshKey(minute: Int(now.timeIntervalSince1970 / 60),
             metadataRevision: metadataStore.revision,
             calendar: calendar, revision: manager.treatmentChangeRevision,
             pending: manager.hasUncommittedTreatmentChanges,
@@ -1666,8 +1682,20 @@ struct PenDoseScenarioForecast {
             importsCarbs: importer.isEnabled(.carbohydrates), cutover: cutover,
             sourceIsConsistent: TherapyMetricsManager.cutoverPolicyIsConsistent(policy,
                 cutover: cutover, defaults: defaults))
+    }
+
+    /// A small bounded read on opening, minute/calendar changes, committed treatment changes
+    /// or source changes. Ordinary CGM refreshes and the 15-second clock reuse the snapshot.
+    func refreshYesterdayMeal(now: Date = .now, force: Bool = false) {
+        guard reminderMealUUID == nil, now.timeIntervalSince1970.isFinite else {
+            publishYesterdayMealIfChanged(nil)
+            clearMealSuggestions()
+            return
+        }
+        let key = mealSourceKey(at: now)
         guard force || key != mealShortcutRefreshKey else { return }
         mealShortcutRefreshKey = key
+        let calendar = key.calendar
         guard !key.pending, key.sourceIsConsistent,
               let window = YesterdayMealShortcut.window(at: now, calendar: calendar),
               let yesterday = calendar.date(byAdding: .day, value: -1, to: now) else {
@@ -1679,8 +1707,8 @@ struct PenDoseScenarioForecast {
             fromDate: window.start, toDate: window.end, on: coreDataManager.mainManagedObjectContext)
         let target = YesterdayMealShortcut.clockSeconds(now, calendar: calendar)
         let eligible = TherapyMetricsManager.eligibleTreatments(rows,
-            policy: policy, insulinSource: nil, carbsSource: key.carbsSource,
-            insulinEnabled: false, carbsEnabled: key.importsCarbs, cutover: cutover)
+            policy: mealShortcutDefaults.dataFlowPolicy, insulinSource: nil, carbsSource: key.carbsSource,
+            insulinEnabled: false, carbsEnabled: key.importsCarbs, cutover: key.cutover)
         // Fast absorption is not a repeat-meal shortcut. This only filters the suggestion;
         // it neither classifies hypo treatment nor changes the recorded meal or its COB.
         let candidates = eligible.filter {
@@ -1708,6 +1736,9 @@ struct PenDoseScenarioForecast {
             candidate = match
         }
         publishYesterdayMealIfChanged(candidate)
+        // The ranked list is hidden while editing a repeated meal. Defer a cold
+        // 90-day scan until the selection is cleared. Min mad loads its own list.
+        if repeatedMeal != nil && suggestionCache == nil { return }
         refreshMealSuggestions(at: now, key: key, force: force)
     }
 
@@ -1907,9 +1938,24 @@ struct PenDoseScenarioForecast {
         return applyRepeatMeal(meal)
     }
 
+    /// A cached Home choice need not still win the ranking. Validate that one
+    /// committed portion, including its provenance and metadata, before mutation.
+    func useHomeMeal(_ displayed: YesterdayMealShortcut, entry: TreatmentEntry, now: Date) -> Bool {
+        guard storageGateState == .ready, reminderMealUUID == nil, !isSaving, confirmationDraft == nil,
+              selectedFavorite == nil, repeatedMeal == nil, carbohydratesText.isEmpty, insulinToLogText.isEmpty,
+              now.timeIntervalSince1970.isFinite, displayed.originalMealUUID?.isEmpty == false,
+              entry.objectID == displayed.objectID else { return false }
+        let key = mealSourceKey(at: now)
+        guard !MealSuggestionRanking.suggestions(from: [displayed], at: now, calendar: key.calendar,
+                                                 excluding: nil).isEmpty,
+              diaryShortcut(for: entry, now: now, sourceKey: key) == displayed else { return false }
+        return applyRepeatMeal(displayed)
+    }
+
     private func diaryShortcut(for row: TreatmentEntry, now: Date,
+                               sourceKey: MealShortcutRefreshKey? = nil,
                                committedContext: NSManagedObjectContext? = nil) -> YesterdayMealShortcut? {
-        guard let key = mealShortcutRefreshKey, !key.pending, key.sourceIsConsistent,
+        guard let key = sourceKey ?? mealShortcutRefreshKey, !key.pending, key.sourceIsConsistent,
               row.managedObjectContext === (committedContext ?? coreDataManager.mainManagedObjectContext),
               !row.objectID.isTemporaryID, !row.hasChanges, !row.isDeleted, !row.treatmentdeleted,
               row.treatmentType == .Carbs, row.isConfirmedMeal, row.date <= now,
@@ -2036,7 +2082,7 @@ struct PenDoseScenarioForecast {
         calculationGeneration &+= 1
         let generation = calculationGeneration
         calculatedDraftSignature = nil
-        invalidateAutomaticInsulin()
+        invalidateAutomaticInsulin(recalculating: true)
         isCalculating = true
         updateScenarioDraft(at: .now)
         debounceTask?.cancel()
@@ -2053,7 +2099,7 @@ struct PenDoseScenarioForecast {
         calculationGeneration &+= 1
         debounceTask?.cancel()
         calculatedDraftSignature = nil
-        invalidateAutomaticInsulin()
+        invalidateAutomaticInsulin(recalculating: true)
         isCalculating = true
         updateScenarioDraft(at: .now)
         await calculateForGeneration(calculationGeneration)
@@ -2133,10 +2179,10 @@ struct PenDoseScenarioForecast {
         let pizza = effectivePizzaSettings
         let pizzaApplies = pizza.isEnabled && (parsedCarbs ?? 0) > 0
         let walking = hasOpenWalk
-        let suggestionNow = walking ? nil : result.suggestedUnits.map { suggestion in
-            pizzaApplies ? floor((suggestion * Double(pizza.percentageNow) / 100) /
-                chosenProfile.settings.penStepUnits + 1e-10) * chosenProfile.settings.penStepUnits
-                : suggestion
+        let suggestionNow: Double? = walking ? nil : result.suggestedUnits.flatMap { suggestion in
+            guard pizzaApplies else { return suggestion }
+            return PenDoseStep.roundedProposal(suggestion * Double(pizza.percentageNow) / 100,
+                step: chosenProfile.settings.penStepUnits, maximum: chosenProfile.settings.maximumSuggestionUnits)
         }
         let values = chosenProfile.values(at: now)
         calculation = result
@@ -2347,7 +2393,7 @@ struct PenDoseScenarioForecast {
     func copySuggestion() {
         guard canCopySuggestion, let units = suggestedUnits else { return }
         if insulinEntry == .expiredCopy { statusMessage = nil }
-        insulinEntry = allowsMealAutofill ? .automatic : .copied(calculationGeneration)
+        insulinEntry = allowsMealAutofill ? .selectedMeal(units) : .copied(calculationGeneration)
         setAutomaticInsulin(PenDoseDisplayFormatter.insulinInput(units))
         updateScenarioDraft(at: .now)
     }
@@ -2358,18 +2404,31 @@ struct PenDoseScenarioForecast {
         isUpdatingAutomaticInsulin = false
     }
 
-    private func invalidateAutomaticInsulin() {
+    private func invalidateAutomaticInsulin(recalculating: Bool = false) {
         guard !hasManualInsulinEntry, !isSaving, confirmationDraft == nil else { return }
         if case .copied = insulinEntry { insulinEntry = .expiredCopy }
+        if case .selectedMeal = insulinEntry, !recalculating { insulinEntry = .expiredCopy }
         guard !insulinToLogText.isEmpty else { return }
         setAutomaticInsulin("")
     }
 
     private func refreshAutomaticInsulin() {
-        guard automaticallyFillMealDose, insulinEntry == .automatic,
-              !isSaving, confirmationDraft == nil else { return }
+        guard automaticallyFillMealDose, !isSaving, confirmationDraft == nil else { return }
         // A meal can commit while the asynchronous dose calculation is in flight.
         refreshPendingPizza(now: .now)
+        // An explicit choice survives a refresh only if exactly the same checked
+        // amount is still offered. Never substitute another amount or a blank zero.
+        if case .selectedMeal(let chosen) = insulinEntry {
+            guard allowsMealAutofill, canPrefillInsulin, let current = suggestedUnits else {
+                invalidateAutomaticInsulin()
+                return
+            }
+            guard chosen == current else {
+                invalidateAutomaticInsulin()
+                statusMessage = "Forslaget er ændret fra \(PenDoseDisplayFormatter.insulinInput(chosen)) E til \(PenDoseDisplayFormatter.insulinInput(current)) E. Vælg igen."
+                return
+            }
+        } else if insulinEntry != .automatic { return }
         guard usesAutomaticMealDose, canPrefillInsulin, let units = suggestedUnits,
               units.isFinite, units >= 0 else {
             setAutomaticInsulin("")
@@ -2543,7 +2602,7 @@ struct PenDoseScenarioForecast {
         let result = PenDoseTreatmentLogger.log(coreDataManager: coreDataManager,
             insulinUnits: draft.insulinUnits, carbohydrateGrams: draft.carbohydrateGrams,
             mealKind: draft.mealKind, plannedDate: draft.plannedDate,
-            operation: draft.operation, now: draft.loggedAt, journal: logJournal,
+            operation: draft.operation, now: draft.loggedAt, reminderClock: now, journal: logJournal,
             penSettings: profile.settings,
             pizzaSettings: draft.pizzaSettings, favoriteID: draft.favoriteID, mealName: draft.mealName,
             diary: draft.diary, metadataStore: metadataStore,
@@ -2891,7 +2950,8 @@ struct PenDoseScenarioForecast {
             pizzaReminderMinutes: available ? details?.pizzaReminderMinutes : nil,
             profileSignature: profileSignature, dataSignature: dataSignature,
             limitReached: calculation?.limitReached, trendMinutes: calculation?.trendMinutes,
-            profileMismatch: differences?.ratio != nil || differences?.correction != nil)
+            profileMismatch: differences?.ratio != nil || differences?.correction != nil,
+            pizzaPercentageNow: available ? details?.pizzaPercentageNow : nil)
     }
 }
 
@@ -3355,6 +3415,7 @@ struct PenDoseLogIntent: Codable, Equatable {
                     carbohydrateGrams: Double, mealKind: TreatmentMealKind,
                     plannedDate: Date?, operation: PenDoseLogOperation = .init(),
                     now: Date = .now, knownAt: Date? = nil,
+                    reminderClock: Date? = nil,
                     journal: PenDoseLogJournal? = nil,
                     penSettings: PenDoseProfile.Settings? = nil,
                     frozenPenStepUnits: Double? = nil,
@@ -3491,7 +3552,7 @@ struct PenDoseLogIntent: Codable, Equatable {
         }
         let reminderWarning = carbohydrateGrams > 0 ? MealPlanReminderCoordinator.refresh(
             coreDataManager: coreDataManager, mealUUID: operation.mealUUID,
-            confirmedAt: plannedDate == nil ? now : nil, now: now,
+            confirmedAt: plannedDate == nil ? now : nil, now: reminderClock ?? knownAt,
             store: metadataStore, onIssue: onReminderIssue) : nil
         return .success(PenDoseLogReceipt(insertedBolus: insulinUnits > 0 && priorBolus == nil,
             confirmedMealUUID: plannedDate == nil && carbohydrateGrams > 0 ? operation.mealUUID : nil,

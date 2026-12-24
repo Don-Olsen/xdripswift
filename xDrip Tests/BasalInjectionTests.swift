@@ -107,13 +107,43 @@ final class BasalInjectionTests: XCTestCase {
                        "xdrip.basalReminder.snooze.2026-10-05")
     }
 
+    @MainActor func testHistoricalBasalEditPreservesCurrentSnoozeAndNewInjectionStopsIt() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Copenhagen"))
+        let due = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 10, day: 5, hour: 20)))
+        let now = due.addingTimeInterval(300)
+        let settings = BasalReminderSettings(isEnabled: true, minuteOfDay: 1200)
+        let day = BasalReminderPlanner.dayKey(for: due, calendar: calendar)
+        let identifier = BasalReminderScheduler.snoozeIdentifier(for: day)
+        let content = UNMutableNotificationContent()
+        content.userInfo = ["basalDayKey": day, "basalDueAt": due]
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        let prior = try XCTUnwrap(BasalReminderInjection(date: due.addingTimeInterval(-86400), units: 18,
+            insulinDescription: nil))
+        let current = try XCTUnwrap(BasalReminderInjection(date: now, units: 18, insulinDescription: nil))
+        XCTAssertTrue(BasalReminderScheduler.isCurrent(request, now: now, settings: settings,
+            calendar: calendar, injections: [prior]))
+        XCTAssertFalse(BasalReminderScheduler.isCurrent(request, now: now, settings: settings,
+            calendar: calendar, injections: [prior, current]))
+        XCTAssertEqual(BasalReminderScheduler.reviewTap(identifier: identifier, dueAt: due, now: now,
+            settings: settings, calendar: calendar, injections: [prior], snoozed: [day]), .draft)
+        XCTAssertEqual(BasalReminderScheduler.reviewTap(identifier: identifier, dueAt: due, now: now,
+            settings: settings, calendar: calendar, injections: [prior, current], snoozed: [day]), .recorded(current))
+        XCTAssertEqual(BasalReminderScheduler.reviewTap(identifier: BasalReminderScheduler.dailyIdentifier(for: day),
+            dueAt: due, now: now, settings: settings, calendar: calendar, injections: [prior], snoozed: [day]), .expired)
+        XCTAssertEqual(BasalReminderScheduler.reviewTap(identifier: identifier, dueAt: due, now: now,
+            settings: .init(isEnabled: true, minuteOfDay: 1220), calendar: calendar, injections: [], snoozed: []), .expired)
+        XCTAssertEqual(BasalReminderScheduler.reviewTap(identifier: identifier, dueAt: due,
+            now: due.addingTimeInterval(86400), settings: settings, calendar: calendar, injections: [], snoozed: []), .expired)
+    }
+
     func testBasalSnoozeActionSurvivesColdStartUntilStoreIsReady() throws {
         let suiteName = "BasalPendingSnoozeTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let first = Date(timeIntervalSince1970: 1_791_220_000)
         let otherDay = first.addingTimeInterval(24 * 60 * 60)
-        BasalReminderPendingSnoozes.enqueue(dayKey: "2026-10-05", dueAt: first, defaults: defaults)
+        BasalReminderPendingSnoozes.enqueue(dayKey: "2026-10-05", dueAt: first, tappedAt: first, defaults: defaults)
         BasalReminderPendingSnoozes.enqueue(dayKey: "2026-10-05",
                                              dueAt: first.addingTimeInterval(60), defaults: defaults)
         BasalReminderPendingSnoozes.enqueue(dayKey: "2026-10-06", dueAt: otherDay, defaults: defaults)
@@ -121,7 +151,10 @@ final class BasalInjectionTests: XCTestCase {
         let restored = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         XCTAssertEqual(BasalReminderPendingSnoozes.load(defaults: restored),
                        ["2026-10-05": first, "2026-10-06": otherDay])
+        XCTAssertEqual(BasalReminderPendingSnoozes.deadline(dayKey: "2026-10-05", defaults: restored),
+                       first.addingTimeInterval(1800))
         BasalReminderPendingSnoozes.remove(dayKey: "2026-10-05", defaults: restored)
+        XCTAssertNil(BasalReminderPendingSnoozes.deadline(dayKey: "2026-10-05", defaults: restored))
         XCTAssertEqual(BasalReminderPendingSnoozes.load(defaults: defaults),
                        ["2026-10-06": otherDay])
     }
@@ -1022,6 +1055,27 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         XCTAssertEqual(UserDefaults.standard.quickCarbohydrateGrams, 12.5)
         UserDefaults.standard.quickCarbohydrateGrams = .infinity
         XCTAssertNil(UserDefaults.standard.quickCarbohydrateGrams)
+    }
+
+    func testMealRequestUsesDeadlineAtSubmissionEvenAfterDelayedPermissions() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let id = UUID().uuidString
+        let due = start.addingTimeInterval(90 * 60)
+        let split = try XCTUnwrap(PizzaSplitReminder.request(uuid: id, at: due, now: start))
+        let mealTime = start.addingTimeInterval(15 * 60)
+        let followTime = start.addingTimeInterval(30 * 60)
+        let meal = try XCTUnwrap(PlannedMealReminder.request(uuid: id, grams: 30, bolusUnits: 1, at: mealTime, now: start))
+        let follow = try XCTUnwrap(PlannedMealReminder.followupRequest(uuid: id, bolusUnits: 1, at: followTime, now: start))
+        for (request, deadline, delay, remaining) in [(split, due, 0, 90), (split, due, 20, 70),
+                                                        (meal, mealTime, 4, 11), (follow, followTime, 4, 26)] {
+            let submitted = try XCTUnwrap(MealNotificationRequest.atSubmission(request, dueAt: deadline,
+                now: start.addingTimeInterval(TimeInterval(delay * 60))))
+            XCTAssertEqual(submitted.identifier, request.identifier)
+            XCTAssertEqual((submitted.trigger as? UNTimeIntervalNotificationTrigger)?.timeInterval,
+                TimeInterval(remaining * 60))
+            XCTAssertNil(MealNotificationRequest.atSubmission(request, dueAt: deadline, now: deadline))
+        }
+        XCTAssertNil(MealNotificationRequest.atSubmission(split, dueAt: due, now: start.addingTimeInterval(100 * 60)))
     }
 
     func testPizzaReminderPromptsFreshCalculationWithoutEmbeddingDose() throws {
@@ -2044,6 +2098,35 @@ private final class BasalInjectionTestURLProtocol: URLProtocol {
             profileSignature: "confirmed-on-watch")
         XCTAssertEqual(submit(conflicting, using: reopenedLedger), .conflictingOperation)
         XCTAssertEqual(try core.mainManagedObjectContext.fetch(TreatmentEntry.fetchRequest()).count, 2)
+    }
+
+    func testDelayedWatchSplitPreservesDeadlineAcrossSettingsChangeAndLostReceipt() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let receipts = root.appendingPathComponent("receipts")
+        let ledger = WatchPenOperationLedger(directory: receipts)
+        let journal = PenDoseLogJournal(directory: root)
+        let metadata = MealPlanMetadataStore(directory: root)
+        let now = Date()
+        let when = now.addingTimeInterval(-100 * 60)
+        var frozen = operation(insulin: 2.5, carbs: 30, meal: "slow", pizzaReminder: true, recordedAt: when)
+        frozen.splitReminder = WatchSplitReminder(minutes: 90, percentageNow: 65)
+        let wire = try JSONDecoder().decode(WatchBolusOperation.self, from: JSONEncoder().encode(frozen))
+        let changed = PizzaSplitSettings(isEnabled: false, percentageNow: 80, reminderMinutes: 45)
+        guard case .pending(let reserved) = ledger.reserve(wire, pizzaSettings: changed) else {
+            return XCTFail("First delivery should reserve the confirmed settings")
+        }
+        XCTAssertEqual(reserved, PizzaSplitSettings(isEnabled: true, percentageNow: 65, reminderMinutes: 90))
+        for _ in 0..<2 {
+            XCTAssertEqual(WatchPenPhoneService.log(wire, coreDataManager: core,
+                ledger: WatchPenOperationLedger(directory: receipts), journal: journal, metadataStore: metadata,
+                sourceReadyOverride: { true }, now: now), .stored)
+            let plan = try XCTUnwrap(metadata.metadata(for: wire.carbsID.uuidString))
+            XCTAssertEqual(plan.pizzaReminderAt, when.addingTimeInterval(90 * 60))
+            XCTAssertEqual(plan.pizzaPercentageNow, 65)
+            XCTAssertEqual(try core.mainManagedObjectContext.fetch(TreatmentEntry.fetchRequest()).count, 2)
+        }
     }
 
     func testDurableWatchLogRecoveryRefreshesFrozenPizzaReminderWithoutNewRows() throws {

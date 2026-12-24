@@ -22,6 +22,24 @@ enum PenDoseStep {
         count(units, step: step) != nil
     }
 
+    /// Only for calculated proposals. Preserve the existing floor rule, then
+    /// materialize whole ticks in decimal so 12 × 0.1 is exactly the same
+    /// input as "1.2". Typed and received amounts still face strict bounds.
+    static func roundedProposal(_ bounded: Double, step: Double, maximum: Double) -> Double? {
+        let locale = Locale(identifier: "en_US_POSIX")
+        guard validBounds(step: step, maximum: maximum), bounded.isFinite, bounded >= 0,
+              let ticks = Int(exactly: floor(min(bounded, maximum) / step + 1e-10)),
+              let increment = Decimal(string: String(step), locale: locale),
+              let ceiling = Decimal(string: String(maximum), locale: locale) else { return nil }
+        var amount = Decimal(ticks) * increment
+        // The small floor tolerance must never permit a tick beyond a
+        // deliberately chosen maximum just below the next step.
+        if amount > ceiling { amount -= increment }
+        guard let units = Double(NSDecimalNumber(decimal: amount).stringValue),
+              (0...maximum).contains(units), isValid(units, step: step) else { return nil }
+        return units
+    }
+
     static func number(_ text: String) -> Double? {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: ",", with: ".")
@@ -58,11 +76,21 @@ enum WatchPenMessageKey {
     static let dataSignature = "watchPenDataSignature"
 }
 
+/// Remember what the user confirmed, independently of later phone settings.
+/// The immutable recordedAt + minutes determines the deadline, including on retries.
+struct WatchSplitReminder: Codable, Equatable {
+    let minutes: Int
+    let percentageNow: Int
+
+    var isValid: Bool { (15...240).contains(minutes) && (10...100).contains(percentageNow) }
+}
+
 struct WatchPenProfileSettings: Codable, Equatable {
     let penStepUnits: Double
     let maximumUnits: Double
     let profileSignature: String
     var splitEnabled: Bool? = nil
+    var splitReminder: WatchSplitReminder? = nil
 
     var isValid: Bool {
         PenDoseStep.validBounds(step: penStepUnits, maximum: maximumUnits) && !profileSignature.isEmpty
@@ -116,6 +144,7 @@ struct WatchPenCalculationResponse: Codable, Equatable {
     var profileMismatch: Bool? = nil
     var splitRequested: Bool? = nil
     var validUntil: Date? = nil
+    var pizzaPercentageNow: Int? = nil
 
     /// Status and glucose arrive independently. A backfill can change the
     /// context without changing the most recent measurement.
@@ -171,6 +200,8 @@ struct WatchBolusOperation: Codable, Equatable, Identifiable {
     var allowsMealQuietStart: Bool? = nil
     /// The same freshness anchor used by Watch calculation requests, frozen before queueing.
     var latestWatchReadingAt: Date? = nil
+    /// Optional for operations written by a previous version.
+    var splitReminder: WatchSplitReminder? = nil
 
     var id: UUID { operationID }
 

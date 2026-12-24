@@ -132,6 +132,20 @@ final class HighSoonNotificationTests: XCTestCase {
         XCTAssertEqual(harness.clearCount, 0)
     }
 
+    func testStartingWalkInsideRepeatLimitWithdrawsCorrectionText() async throws {
+        let harness = Harness()
+        defer { harness.finish() }
+        harness.evaluate(try outcome(at: now), at: now)
+        let original = try XCTUnwrap(harness.requests.first)
+        try XCTUnwrap(harness.completions.first)(nil)
+        await drainCallbacks()
+        let later = now.addingTimeInterval(60)
+        harness.evaluate(try outcome(at: later), at: later, hasOpenWalk: true)
+        XCTAssertEqual(harness.requests.count, 1)
+        XCTAssertEqual(harness.clearCount, 1)
+        XCTAssertFalse(AlertManager.isCurrentHighSoonNotification(original.content, defaults: harness.defaults, at: later))
+    }
+
     func testWalkKeepsHighWarningAndFollowUpWithoutCorrectionAdvice() async throws {
         let harness = Harness()
         defer { harness.finish() }

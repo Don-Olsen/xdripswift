@@ -666,8 +666,8 @@ enum PenBolusCalculator {
                     duration: treatment.carbohydrateDuration(or: snapshot.therapySettings.carbDuration)) > 0
         }
         let bounded = min(profile.settings.maximumSuggestionUnits, max(0, raw))
-        let roundedDown = floor((bounded / profile.settings.penStepUnits) + 1e-10) *
-            profile.settings.penStepUnits
+        let roundedDown = PenDoseStep.roundedProposal(bounded, step: profile.settings.penStepUnits,
+                                                     maximum: profile.settings.maximumSuggestionUnits)
         return PenDoseCalculation(suggestedUnits: blocks || heldForRescue ? nil : roundedDown,
             lines: heldForRescue ? nil : lines, safety: safety, unavailableReason: nil,
             glucoseMgdl: glucoseValue, glucoseMeasuredAt: glucoseDate,

@@ -30,6 +30,19 @@ def personal(row, side, wants=False, delay=1, key="approved"):
 
 
 class AlertLeadTests(unittest.TestCase):
+    def test_incomplete_journal_does_not_produce_paired_scores_or_echo_data(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "alerts.jsonl"
+            path.write_bytes(b'\n{"readingID":"private"}\n\xff\n{"readingID":"sensitive"')
+            result = study.evaluate(path, Path(temp) / "unused.csv")
+            self.assertEqual(result["status"], "unresolved")
+            self.assertNotIn("high_initial", result)
+            self.assertEqual([item["line"] for item in result["journal_issues"]], [2, 3, 4])
+            self.assertEqual(result["journal_issues"][0]["file"], path.name)
+            self.assertNotIn("private", json.dumps(result))
+            self.assertNotIn("sensitive", json.dumps(result))
+            self.assertNotIn(temp, json.dumps(result))
+
     def test_only_new_observation_triggered_after_recovery(self):
         for side in ("high", "low"):
             rows = [decision(m, side, (45,)) for m in (0, 5, 10)]

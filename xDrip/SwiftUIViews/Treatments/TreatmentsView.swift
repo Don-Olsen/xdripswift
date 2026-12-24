@@ -239,13 +239,21 @@ struct TreatmentsView: View {
     private func openRequestedBasal() {
         guard BasalReminderScheduler.hasPendingOpen, !basalReadFailed,
               treatmentEditorState == nil, !showsPenCalculator else { return }
-        guard BasalReminderScheduler.prepareDraftPrefill(coreDataManager: viewModel.coreDataManager) else {
+        switch BasalReminderScheduler.preparePendingOpen(coreDataManager: viewModel.coreDataManager) {
+        case .unavailable:
             basalReadFailed = true
             basalNotice = "Seneste registrerede basal kunne ikke læses. Prøv igen."
-            return
+        case .recorded(let injection):
+            _ = BasalReminderScheduler.consumePendingOpen()
+            let time = injection.date.formatted(date: .abbreviated, time: .shortened)
+            basalNotice = "Der er allerede registreret basal \(time). \(injection.historyText)."
+        case .expired:
+            _ = BasalReminderScheduler.consumePendingOpen()
+            basalNotice = "Påmindelsen gælder ikke længere. Kontrollér registreringerne i Historik."
+        case .draft:
+            // Keep the durable request until the actual editor appears.
+            treatmentEditorState = .basal
         }
-        // Keep the durable request until the actual editor appears.
-        treatmentEditorState = .basal
     }
 }
 

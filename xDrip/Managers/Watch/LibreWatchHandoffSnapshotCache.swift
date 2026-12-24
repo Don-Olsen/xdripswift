@@ -64,6 +64,8 @@ final class LibreWatchHandoffSnapshotCache {
         guard snapshot.isValid, let session = try? JSONEncoder().encode(snapshot.session),
               let handoff = try? JSONEncoder().encode(snapshot) else { return nil }
         var payload: [String: Any] = [LibreWatchMessageKey.session: session,
+            LibrePhoneReturnCheck.supportKey: LibrePhoneReturnCheck.capability(
+                session: snapshot.session.id, revision: snapshot.revision),
             LibreWatchMessageKey.ownership: snapshot.ownership.rawValue,
             LibreWatchMessageKey.handoffSnapshot: handoff]
         if let calibration = snapshot.calibration {

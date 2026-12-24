@@ -47,6 +47,39 @@ class PenOutcomes(unittest.TestCase):
         self.write("alerts", *(dict(recordType="alertObservation", at=utc(t), sensorID=sensor,
             treatmentsKnown=True, lastFood=utc(0), lastBolus=utc(0)) for t in range(5, 116, 5)))
 
+    def test_truncated_last_row_marks_unlocated_periods_without_echoing_content(self):
+        self.readings(range(0, 301, 5))
+        self.snapshots()
+        self.write("pen", observation())
+        for kind in ("pen", "alerts"):
+            path = self.root / ("synthetic." + kind + ".jsonl")
+            original = path.read_bytes()
+            path.write_bytes(original + b'{"bolusUUID":"do-not-echo"')
+            raw = study.evaluate(self.root, self.csv)
+            path.write_bytes(original)
+            self.assertEqual(raw["journal_issues"], [dict(file=path.name, line=original.count(b"\n") + 1,
+                                                         reason="invalid or truncated JSON")])
+            self.assertNotIn("do-not-echo", json.dumps(raw))
+            period = raw["periods"]["all"]
+            self.assertEqual(period["through_reference_plus_120"]["unresolved_treatment"], 1)
+            self.assertEqual(period["through_reference_plus_120"]["treatment_coverage"], 0)
+            self.assertEqual(period["early_with_no_later_treatment_seen"]["n"], 0)
+
+    def test_missing_status_is_scoped_but_unknown_time_excludes_all_clean_windows(self):
+        self.readings(range(0, 301, 5))
+        self.snapshots()
+        for field, minute, clean in (("status", 119, 0), ("status", 121, 1),
+                                     ("loggedAt", 121, 0), ("committedAt", 121, 0)):
+            row = observation("never-echo", minute)
+            del row[field]
+            self.write("pen", observation(), row)
+            result = study.evaluate(self.root, self.csv)
+            issue, = result["journal_issues"]
+            self.assertIn(field, issue["reason"])
+            self.assertEqual(issue["line"], 2)
+            self.assertNotIn("never-echo", json.dumps(result))
+            self.assertEqual(result["periods"]["all"]["early_with_no_later_treatment_seen"]["n"], clean)
+
     def test_confirmed_manual_bolus_after_last_snapshot(self):
         self.readings(range(0, 301, 5))
         self.snapshots()

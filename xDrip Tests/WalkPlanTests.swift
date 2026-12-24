@@ -4,6 +4,50 @@ import XCTest
 final class WalkPlanTests: XCTestCase {
     let now = Date(timeIntervalSince1970: 1755000000)
 
+    func testUnknownWalkStateNeverEnablesAutomaticSuggestions() {
+        XCTAssertTrue(WalkPlan.pausesSuggestions(known: false, plan: nil, at: now))
+        XCTAssertFalse(WalkPlan.pausesSuggestions(known: true, plan: nil, at: now))
+        let item = WalkPlan(start: now, minutes: 20, started: true)
+        XCTAssertFalse(item.needsEndCheck(at: now.addingTimeInterval(1199)))
+        XCTAssertTrue(item.needsEndCheck(at: now.addingTimeInterval(1200)))
+        XCTAssertTrue(WalkPlan.pausesSuggestions(known: true, plan: item, at: now.addingTimeInterval(1300)))
+        XCTAssertFalse(item.needsEndCheck(at: now.addingTimeInterval(21601)))
+    }
+
+    func testWatchMirrorRequiresFreshMatchingSessionAndWriterOnlyAccess() throws {
+        let session = UUID()
+        let channel = WatchMirror.channel(for: session)
+        let value = WatchMirror.Sample(channel: channel, mgdl: 101, time: Int(now.timeIntervalSince1970))
+        XCTAssertTrue(value.valid(for: session, at: now))
+        XCTAssertFalse(value.valid(for: UUID(), at: now))
+        XCTAssertFalse(value.valid(for: session, at: now.addingTimeInterval(181)))
+        XCTAssertFalse(value.valid(for: session, at: now.addingTimeInterval(-16)))
+        let access = WatchMirror.Access(host: "example.invalid", write: String(repeating: "a", count: 64),
+                                        read: String(repeating: "b", count: 64))
+        XCTAssertTrue(access.valid)
+        XCTAssertNil(access.writer.read)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(access.writer), as: UTF8.self).contains(try XCTUnwrap(access.read)))
+        XCTAssertEqual(WatchMirror.endpoint(access.host)?.absoluteString, "https://example.invalid/v1/watch")
+        for host in ["example.org?x", "host@evil.invalid", "host:80", "127.0.0.1", "localhost", "example.io/other"] {
+            XCTAssertNil(WatchMirror.endpoint(host))
+        }
+        XCTAssertFalse(WatchMirror.validKey("x"))
+    }
+
+    func testPastWalkNeverStartsAPauseOrOverwritesCurrentPlan() {
+        var diary = WalkDiary()
+        let start = now.addingTimeInterval(-1200)
+        XCTAssertTrue(diary.recordPastWalk(start: start, end: now, now: now))
+        XCTAssertNil(diary.plan)
+        XCTAssertFalse(diary.recordPastWalk(start: start, end: now, now: now))
+        let plan = WalkPlan(start: now, minutes: 20, started: true)
+        diary.plan = plan
+        XCTAssertTrue(diary.recordPastWalk(start: start.addingTimeInterval(-600), end: start, now: now))
+        XCTAssertEqual(diary.plan, plan)
+        XCTAssertFalse(diary.recordPastWalk(start: now, end: now.addingTimeInterval(60), now: now))
+        XCTAssertFalse(diary.recordPastWalk(start: now, end: now.addingTimeInterval(60), now: now.addingTimeInterval(120)))
+    }
+
     func testPlanNeverCountsAsAMeasuredOrCompletedWalk() throws {
         let plan = WalkPlan(start: now, minutes: 20)
         var diary = WalkDiary(plan: plan)

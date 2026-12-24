@@ -8,6 +8,77 @@
 
 import Foundation
 
+/// Acknowledging a handoff grants permission to connect. Only the phone's
+/// direct receiver can attest that a new, usable sample actually arrived.
+struct LibrePhoneReturnCheck: Codable, Equatable {
+    static let prepareKey = "libreReturnPrepare.v1"
+    static let supportKey = "libreReturnSupport.v1"
+    static func capability(session: UUID, revision: UInt64) -> String {
+        session.uuidString + "." + String(revision)
+    }
+
+    static func supportsReturn(_ marker: String?, session: UUID?, revision: UInt64) -> Bool {
+        guard let session, revision > 0 else { return false }
+        return marker == capability(session: session, revision: revision)
+    }
+    static let proofKey = "libreReturnProof.v1"
+    static let refreshKey = "libreReturnRefresh.v1"
+    static let requestKey = "libreReturnRequest.v1"
+    static let storageKey = "librePhoneReturnCheck.v1"
+    static let warningDelay: TimeInterval = 180
+    let sessionID: UUID
+    let requestID: UUID
+    let startedAt: Date
+    private(set) var confirmedAt: Date?
+    private(set) var notificationsEnabled: Bool?
+
+    init(sessionID: UUID, requestID: UUID, startedAt: Date = Date()) {
+        self.sessionID = sessionID
+        self.requestID = requestID
+        self.startedAt = startedAt
+    }
+
+    var warningID: String { "libreReturnWarning." + requestID.uuidString }
+
+    func isCurrentIntent(session: UUID?, at now: Date) -> Bool {
+        sessionID == session && confirmedAt == nil && (0..<20).contains(now.timeIntervalSince(startedAt))
+    }
+
+    mutating func confirm(session: UUID, frameAt: Date, acceptedAt: Date,
+                          notificationsEnabled: Bool, now: Date, requestedRefresh: Bool = false) -> Bool {
+        guard sessionID == session,
+              confirmedAt == nil || (self.notificationsEnabled == false && notificationsEnabled) || requestedRefresh,
+              frameAt > (confirmedAt ?? startedAt),
+              frameAt > startedAt, abs(acceptedAt.timeIntervalSince(frameAt)) < 0.001,
+              (0..<Self.warningDelay).contains(now.timeIntervalSince(frameAt)) else { return false }
+        confirmedAt = frameAt
+        self.notificationsEnabled = notificationsEnabled
+        return true
+    }
+
+    func isFresh(at now: Date) -> Bool {
+        guard let date = confirmedAt, date > startedAt else { return false }
+        return (0..<Self.warningDelay).contains(now.timeIntervalSince(date))
+    }
+
+    func matchesProof(_ proof: Self, currentSession: UUID?, now: Date) -> Bool {
+        guard sessionID == currentSession, proof.sessionID == sessionID, proof.requestID == requestID,
+              proof.isFresh(at: now), let date = proof.confirmedAt, date > (confirmedAt ?? startedAt),
+              confirmedAt == nil || (notificationsEnabled == false && proof.notificationsEnabled == true),
+              proof.notificationsEnabled != nil else { return false }
+        return true
+    }
+
+    static func load(defaults: UserDefaults = .standard) -> Self? {
+        defaults.data(forKey: storageKey).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+    }
+
+    static func save(_ value: Self?, defaults: UserDefaults = .standard) {
+        guard let value else { defaults.removeObject(forKey: storageKey); return }
+        defaults.set(try? JSONEncoder().encode(value), forKey: storageKey)
+    }
+}
+
 protocol WatchPayload: Codable {
     var asDictionary: [String: Any]? { get }
 }

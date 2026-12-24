@@ -237,6 +237,7 @@ public class AlertManager: NSObject {
     /// constant for key in ApplicationManager.shared.addClosureToRunWhenAppWillEnterForeground - for closure that will stop playing sound
     private let applicationManagerKeyStopPlayingSound = "AlertManager-stopplayingsound"
     private var watchAlarmDelegationObserver: NSObjectProtocol?
+    private var walkObserver: NSObjectProtocol?
     private var mealQuietObserver: NSObjectProtocol?
     private var mealQuietGenerations: [AlertKind: Int] = [:]
     private var mealQuietRequestIDs: [AlertKind: UUID] = [:]
@@ -299,6 +300,15 @@ public class AlertManager: NSObject {
             self?.clearSelectiveSilenceNotifications()
         }
         clearSelectiveSilenceNotifications()
+        // A walk can start while the optional forecast text is on screen or awaiting iOS.
+        // Never clear a measured high/low alert here.
+        walkObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("xDripWalkPlanDidChange"), object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let self, WalkPlanStore.hasOpenWalk { self.withdrawHighSoonAdvice(defaults: self.silenceDefaults) }
+            }
+        }
         mealQuietObserver = NotificationCenter.default.addObserver(
             forName: Notification.Name("xdrip.mealQuiet.changed"), object: nil, queue: .main
         ) { [weak self] _ in
@@ -619,7 +629,7 @@ public class AlertManager: NSObject {
                        schedule: ((UNNotificationRequest, @escaping @Sendable (Error?) -> Void) -> Void)? = nil,
                        clearNotifications: (@MainActor () -> Void)? = nil,
                        mealQuietState: (@MainActor () -> (suppressed: Bool, revision: Int))? = nil,
-                       walkStatus: @MainActor () -> Bool = { WalkPlanStore.hasOpenWalk },
+                       walkStatus: @escaping @MainActor () -> Bool = { WalkPlanStore.hasOpenWalk },
                        observedLimit: ((Double) -> Void)? = nil, observe: ForecastStageObserver? = nil) {
         let quietState: @MainActor () -> (suppressed: Bool, revision: Int) = mealQuietState ?? { [self] in
             let suppressed = MealQuietManager.shared.shouldSuppressHighSoon()
@@ -660,9 +670,13 @@ public class AlertManager: NSObject {
         } ?? false
         let isFollowUp = isContinuous && highSoonAssessment?.hasNotice == true &&
             defaults.string(forKey: Self.highSoonCurrentRequestKey)?.isEmpty == false
+        let walking = walkStatus()
         if !HighSoonAdvisoryPolicy.maySchedule(lastScheduled: previousReservation, at: now) {
             observe?(.skipped, "repeatLimit", now)
-            if !isContinuous { withdraw() }
+            if !isContinuous || (walking && !defaults.bool(forKey: "highSoonPausedForWalk")) {
+                withdraw()
+                return
+            }
             highSoonAssessment = (expectedReferenceDate, expectedSensorID, isFollowUp)
             return
         }
@@ -673,7 +687,7 @@ public class AlertManager: NSObject {
         content.userInfo = [Self.highSoonCurrentRequestKey: requestID]
         content.body = Self.highSoonNotificationBody(prediction, usesMgDl: defaults.bloodGlucoseUnitIsMgDl,
             isFollowUp: isFollowUp && defaults.string(forKey: Self.highSoonPendingRequestKey) == nil,
-            hasOpenWalk: walkStatus())
+            hasOpenWalk: walking)
         content.categoryIdentifier = HighSoonAdvisoryPolicy.categoryIdentifier
         HighSoonAdvisorySound.apply(to: content, defaults: defaults)
         let request = UNNotificationRequest(identifier: HighSoonAdvisoryPolicy.notificationIdentifier,
@@ -686,6 +700,7 @@ public class AlertManager: NSObject {
         highSoonAssessment = (expectedReferenceDate, expectedSensorID, true)
         highSoonRequestRevision = outcome.highAdvisory.map { (requestID, $0.treatmentRevision) }
         defaults.set(requestID, forKey: Self.highSoonCurrentRequestKey)
+        defaults.set(walking, forKey: "highSoonPausedForWalk")
         defaults.set(requestID, forKey: Self.highSoonPendingRequestKey)
         defaults.set(now, forKey: HighSoonAdvisoryPolicy.lastScheduledKey)
         observe?(.requested, nil, Date())
@@ -695,6 +710,13 @@ public class AlertManager: NSObject {
                       (defaults.object(forKey: HighSoonAdvisoryPolicy.lastScheduledKey) as? Date) == now
                 else { observe?(.withdrawn, "supersededRequest", Date()); return }
                 let currentQuiet = quietState()
+                if !walking && walkStatus() {
+                    observe?(.withdrawn, "walk", Date())
+                    defaults.removeObject(forKey: Self.highSoonPendingRequestKey)
+                    _ = Self.markHighSoonWithdrawn(defaults: defaults)
+                    clear()
+                    return
+                }
                 if currentQuiet.suppressed || currentQuiet.revision != quietAtScheduling.revision
                     || SelectiveAlarmSilence.isActive(defaults: defaults)
                     || SelectiveAlarmSilence.revision(defaults: defaults) != silenceRevision {
@@ -1851,6 +1873,7 @@ public class AlertManager: NSObject {
     deinit {
         if let silenceObserver { NotificationCenter.default.removeObserver(silenceObserver) }
         if let watchAlarmDelegationObserver { NotificationCenter.default.removeObserver(watchAlarmDelegationObserver) }
+        if let walkObserver { NotificationCenter.default.removeObserver(walkObserver) }
         if let mealQuietObserver { NotificationCenter.default.removeObserver(mealQuietObserver) }
         UserDefaults.standard.removeObserver(self, forKeyPath: UserDefaults.Key.missedReadingAlertChanged.rawValue)
         UserDefaults.standard.removeObserver(self, forKeyPath: UserDefaults.Key.notLoopingAlertChanged.rawValue)

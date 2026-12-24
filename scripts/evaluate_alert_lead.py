@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import json
+import math
 from pathlib import Path
 from statistics import median
 
@@ -47,25 +48,83 @@ class Decision:
     ml: dict = None
 
 
-def records(paths):
+def time_problem(row, required, optional=()):
+    for field in (*required, *optional):
+        if row.get(field) is None and field not in required:
+            continue
+        try:
+            meal.stamp(row.get(field))
+        except (ValueError, TypeError, AttributeError, OverflowError, OSError):
+            return "missing or invalid " + field
+
+
+def records(paths, issues=None, validate=None, on_invalid=None):
+    """Keep location and a fixed reason only. Never return the offending data."""
+    def problem(path, number, reason, row=None):
+        if issues is None:
+            raise ValueError(f"{path.name}:{number}: {reason}") from None
+        issues.append(dict(file=path.name, line=number, reason=reason))
+        if on_invalid is not None:
+            on_invalid(row if isinstance(row, dict) else {})
+
     for path in paths:
-        with path.open() as handle:
-            for line in handle:
-                if line.strip():
-                    yield json.loads(line)
+        number = 0
+        try:
+            with path.open("rb") as handle:
+                for number, line in enumerate(handle, 1):
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line.decode("utf-8"))
+                    except (ValueError, RecursionError):
+                        problem(path, number, "invalid or truncated JSON")
+                        continue
+                    if not isinstance(row, dict):
+                        problem(path, number, "expected a JSON object")
+                        continue
+                    reason = validate(row) if validate else None
+                    if reason:
+                        problem(path, number, reason, row)
+                        continue
+                    yield row
+        except OSError:
+            problem(path, number + 1, "cannot read journal")
+
+
+def alert_problem(row):
+    for field in ("readingID", "recordType"):
+        if not isinstance(row.get(field), str) or not row[field]:
+            return "missing or invalid " + field
+    for field in ("sensorID", "reason", "mlModelID", "mlModelVersion"):
+        if row.get(field) is not None and not isinstance(row[field], str):
+            return "invalid " + field
+    for field in ("currentMgdl", "highLimitMgdl"):
+        value = row.get(field)
+        if value is not None and not (type(value) in (float, int) and 0 < value < math.inf):
+            return "invalid " + field
+    if row["recordType"] not in ("alertObservation", "alertStage", "alertML"):
+        return "invalid recordType"
+    if row["recordType"] == "alertStage":
+        if row.get("direction") not in ("high", "low") or not isinstance(row.get("stage"), str):
+            return "invalid alert stage"
+    windows = row.get("windows", [])
+    if not isinstance(windows, list) or any(not isinstance(w, dict) or
+            not isinstance(w.get("minutes"), int) for w in windows):
+        return "invalid windows"
+    return time_problem(row, ("at",), ("decisionAt", "reference", "lastFood", "lastBolus", "mlTrainedAt"))
 
 
 def optional_time(value):
     return meal.stamp(value) if value else None
 
 
-def prospective(paths):
+def prospective(paths, issues=None):
     """Join retries at their own decision time. Multiple journal deliveries are idempotent."""
     observations = {}
     stages = defaultdict(set)
     models = {}
     unavailable = Counter()
-    for r in records(paths):
+    for r in records(paths, issues, alert_problem):
         key = (r.get("sensorID"), r["readingID"], r.get("reference"), r.get("decisionAt") or r["at"])
         if r["recordType"] == "alertObservation":
             # A conflicting duplicate is not an opportunity with known inputs.
@@ -639,10 +698,15 @@ def compare_personal(decisions, samples, tx, cutoff, timezone_name):
 
 def evaluate(journal, actual_csv, old_forecasts=None, old_low=None, cutoff=None, timezone="Europe/Copenhagen"):
     if journal.is_dir():
-        paths = sorted(journal.glob("*.alerts.jsonl"))
+        paths = sorted(journal.glob("*.alerts.jsonl")) or sorted(journal.glob("alert-observations.jsonl"))
     else:
         paths = [journal]
-    decisions, reasons = prospective(paths)
+    issues = []
+    decisions, reasons = prospective(paths, issues)
+    # A missing alert can change both the threshold crossing and the repeat gate.
+    # Do not publish paired scores from an incomplete timeline.
+    if issues:
+        return dict(status="unresolved", journal_issues=issues)
     readings = meal.exported_observations(actual_csv)
     samples = defaultdict(lambda: defaultdict(set))
     for (source,sensor), obs in readings.items():

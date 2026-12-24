@@ -2634,9 +2634,12 @@ private extension BluetoothPeripheralDetailState {
     }
 
     func libreWatchDirectStatusText() -> String {
+        if let check = pendingPhoneReturnCheck {
+            return check.confirmedAt == nil ? "iPhone forsøger · afventer måling" : "Tjek beskeder på iPhone"
+        }
         switch LibreWatchSessionStore.loadOwnership() {
         case .watch:
-            return "Watch receives Libre directly"
+            return "Uret har sensoransvaret"
         case .releasingToWatch:
             return "Releasing iPhone connection"
         case .releasingToPhone:
@@ -2650,7 +2653,22 @@ private extension BluetoothPeripheralDetailState {
         }
     }
 
+    private var pendingPhoneReturnCheck: LibrePhoneReturnCheck? {
+        guard LibreWatchSessionStore.loadOwnership() == .iphone,
+              let check = LibrePhoneReturnCheck.load(),
+              check.sessionID == LibreWatchSessionStore.loadSession()?.id,
+              check.confirmedAt == nil || check.notificationsEnabled != true else { return nil }
+        return check
+    }
+
     func handleLibreWatchDirectConnection() {
+        if let check = pendingPhoneReturnCheck {
+            showInfo(title: "Skift til iPhone", message: check.confirmedAt == nil
+                ? "Der mangler en ny direkte måling. Tjek Bluetooth, hold iPhone tæt på sensoren og kontrollér alarmerne."
+                : "Kontrollér beskeder for xDrip under Indstillinger på iPhone.")
+            refresh()
+            return
+        }
         guard let transmitter = bluetoothPeripheralManager?.getCGMTransmitter() as? CGMLibre2Transmitter else {
             showInfo(title: "Apple Watch", message: "The active transmitter is not Libre 2.")
             return
@@ -2673,7 +2691,7 @@ private extension BluetoothPeripheralDetailState {
         if transmitter.prepareCurrentSensorForWatch() != nil {
             showInfo(
                 title: "Apple Watch",
-                message: "Open the Libre page in xDrip on Apple Watch and tap Watch takes Libre. Keep iPhone nearby during the hand-off."
+                message: "Åbn Libre i xDrip på uret og tryk på Tag uret med. Hold iPhone tæt på, indtil uret har modtaget en ny måling."
             )
         } else {
             showInfo(

@@ -922,6 +922,9 @@ struct RootHomeView: View {
                 RootHomeMealQuietStatusView(openSnooze: actions.showSnooze)
             }
             glucoseStatusRow
+            if !state.isScreenLocked, !loop.isHistorical, !state.usesScreenLockNightLayout {
+                WatchMirrorHome()
+            }
 
             mainChart
                 .frame(minHeight: chartHeight ?? 144, maxHeight: chartHeight ?? .infinity)

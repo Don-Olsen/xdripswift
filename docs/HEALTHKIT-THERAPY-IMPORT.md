@@ -68,8 +68,10 @@ Confirmed treatments entered directly in the iPhone app remain subject to
 the app's **existing** Nightscout treatment-upload setting. The new cutover
 does not create a network service or explicitly trigger an upload, but it
 does not promise that a locally entered treatment stays off Nightscout when
-that existing upload is enabled. Imported Health treatments and Watch-local
-entries retain their separate exclusion rules.
+that existing upload is enabled. Imported Health treatments and legacy
+Watch-local entries retain their separate exclusion rules. The Watch calculator
+can produce ordinary iPhone records, subject to the same export settings,
+permissions and source rules as entries made on the phone.
 
 A full xDrip backup from a phone that had already switched records the source
 cutoff as provenance. If that backup is restored onto a phone without an active
@@ -88,7 +90,9 @@ keeps the ID and increments the version so HealthKit replaces the previous
 sample. The Health write queue tracks the pending version so a previously acknowledged
 parent-context write cannot hide a newer edit. Planned and cancelled meals are
 not written as consumed food, and
-Watch registrations keep their existing local-only rule. The app excludes its
+only legacy Watch-local records have a separate local-only rule. The newer
+Watch calculator can create records eligible for Health write-back on iPhone.
+The app excludes its
 own samples from the Health import ledger. Health write permission is required
 on the iPhone; if it is denied, the local record remains pending for retry.
 Insulin and carbohydrate inserts, edits and deletions also use a protected

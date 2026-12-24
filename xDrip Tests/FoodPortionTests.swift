@@ -273,6 +273,16 @@ import SwiftUI
         XCTAssertEqual(draft.lines[0].portionSource, .photo)
         let carried = try XCTUnwrap(draft.reviewedMeal()?.grams)
         XCTAssertEqual(carried, 16.95)
+        let saved = try XCTUnwrap(draft.reviewedMeal())
+        var reopened = FoodReview(label: .init(), meals: [saved], items: [])
+        reopened.restore(saved)
+        XCTAssertTrue(reopened.hasEstimate)
+        XCTAssertTrue(reopened.lines[0].isEstimatedPortion)
+        XCTAssertNil(reopened.lines[0].portionSource)
+        XCTAssertEqual(reopened.reviewedMeal()?.grams, carried)
+        reopened.lines[0].quantity = "134"
+        XCTAssertFalse(reopened.hasEstimate)
+        XCTAssertEqual(reopened.reviewedMeal()?.grams, 15.14)
         XCTAssertEqual(FoodReviewView.estimatedCarbsText(carried), "Ca. 17 g")
         XCTAssertEqual(FoodReviewView.estimatedCarbsText(0.23), "Under 1 g")
         draft.lines[0].quantity = "134"
