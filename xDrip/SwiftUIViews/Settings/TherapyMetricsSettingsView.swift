@@ -228,7 +228,7 @@ struct PenDoseSettingsView: View {
                 Label(profile.isConfirmed && !hasUnconfirmedChanges ? "Profil bekræftet" : "Profilen skal bekræftes",
                       systemImage: profile.isConfirmed && !hasUnconfirmedChanges ? "checkmark.circle.fill" : "exclamationmark.triangle")
                     .foregroundStyle(profile.isConfirmed && !hasUnconfirmedChanges ? .green : .orange)
-                Text("Tallene er forudfyldt fra dine oplyste mySugr-værdier. Kontrollér dem, før beregneren bruges.")
+                Text("Udfyld din egen profil. Kontrollér alle felter, før du bekræfter.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -259,11 +259,13 @@ struct PenDoseSettingsView: View {
                         statusMessage = "Kontrollér alle tal og prøv igen."
                         return
                     }
-                    profile.settings = settings
-                    guard profile.confirm(), profile.persist() else {
+                    var updated = profile
+                    updated.settings = settings
+                    guard updated.confirm(), updated.persist() else {
                         statusMessage = "Profilen kunne ikke gemmes. Beregneren forbliver utilgængelig."
                         return
                     }
+                    profile = updated
                     NotificationCenter.default.post(name: .penDoseSettingsChanged, object: nil)
                     statusMessage = "Profilen er gemt og bekræftet."
                 } label: {
@@ -466,23 +468,18 @@ struct PenDoseProfileDraft {
 
     init(profile: PenDoseProfile) {
         let settings = profile.settings
-        let fallback = PenDoseProfile.prefilledUnconfirmed.settings
-        func scheduled(_ values: [PenDoseProfile.ScheduleValue], minute: Int, fallback: Double) -> Double {
-            values.first(where: { $0.startMinute == minute })?.value ?? fallback
+        func scheduled(_ values: [PenDoseProfile.ScheduleValue], minute: Int) -> String {
+            guard let value = values.first(where: { $0.startMinute == minute })?.value else { return "" }
+            return Self.text(value)
         }
-        ratioNight = Self.text(scheduled(settings.carbohydrateRatios, minute: 0,
-                                        fallback: fallback.carbohydrateRatios[0].value))
-        ratioMorning = Self.text(scheduled(settings.carbohydrateRatios, minute: 270,
-                                          fallback: fallback.carbohydrateRatios[1].value))
-        ratioDay = Self.text(scheduled(settings.carbohydrateRatios, minute: 570,
-                                      fallback: fallback.carbohydrateRatios[2].value))
-        targetDay = Self.text(scheduled(settings.targetsMmol, minute: 0,
-                                       fallback: fallback.targetsMmol[0].value))
-        targetNight = Self.text(scheduled(settings.targetsMmol, minute: 1290,
-                                         fallback: fallback.targetsMmol[1].value))
-        correction = Self.text(settings.correctionMmolPerUnit)
-        step = Self.text(settings.penStepUnits)
-        maximum = Self.text(settings.maximumSuggestionUnits)
+        ratioNight = scheduled(settings.carbohydrateRatios, minute: 0)
+        ratioMorning = scheduled(settings.carbohydrateRatios, minute: 270)
+        ratioDay = scheduled(settings.carbohydrateRatios, minute: 570)
+        targetDay = scheduled(settings.targetsMmol, minute: 0)
+        targetNight = scheduled(settings.targetsMmol, minute: 1290)
+        correction = settings.isValid ? Self.text(settings.correctionMmolPerUnit) : ""
+        step = settings.isValid ? Self.text(settings.penStepUnits) : ""
+        maximum = settings.isValid ? Self.text(settings.maximumSuggestionUnits) : ""
     }
 
     var settings: PenDoseProfile.Settings? {
@@ -510,10 +507,7 @@ struct PenDoseProfileDraft {
         PenDoseDisplayFormatter.profileInput(number)
     }
     private static func number(_ text: String) -> Double? {
-        let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: ".")
-        guard let value = Double(normalized), value.isFinite else { return nil }
-        return value
+        PenDoseStep.number(text)
     }
 }
 

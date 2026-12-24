@@ -268,8 +268,43 @@ enum WatchManualTreatmentStore {
     }
 }
 
+/// Treatment revisions do not cover corrections to earlier CGM samples. Track
+/// saves synchronously on the posting queue, without refetching hours of glucose
+/// on each status update or passing managed objects between contexts.
+final class WatchPenGlucoseRevision: @unchecked Sendable {
+    private let lock = NSLock()
+    private var revision = UUID()
+    private var observers: [NSObjectProtocol] = []
+
+    init(core: CoreDataManager) {
+        for context in [core.mainManagedObjectContext, core.privateManagedObjectContext] {
+            observers.append(NotificationCenter.default.addObserver(
+                forName: .NSManagedObjectContextDidSave, object: context, queue: nil
+            ) { [weak self] notification in
+                guard let self, [NSInsertedObjectsKey, NSUpdatedObjectsKey, NSDeletedObjectsKey].contains(where: {
+                    (notification.userInfo?[$0] as? Set<NSManagedObject>)?.contains(where: { $0 is BgReading }) == true
+                }) else { return }
+                self.lock.lock()
+                self.revision = UUID()
+                self.lock.unlock()
+            })
+        }
+    }
+
+    var token: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return revision.uuidString
+    }
+
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+}
+
 /// Watch uses the existing phone calculator and logger, independent of whether Home is open.
 @MainActor enum WatchPenPhoneService {
+    private static weak var glucoseSource: CoreDataManager?
+    private static var glucoseRevision: WatchPenGlucoseRevision?
+
     struct CalculationFailure: Error, Equatable {
         let message: String
         init(_ message: String) { self.message = message }
@@ -308,16 +343,50 @@ enum WatchManualTreatmentStore {
         let signature = profileSignature(profile)
         guard profile.isConfirmed, profile.settings.isValid, !signature.isEmpty else { return nil }
         return WatchPenProfileSettings(penStepUnits: profile.settings.penStepUnits,
-            maximumUnits: profile.settings.maximumSuggestionUnits, profileSignature: signature)
+            maximumUnits: profile.settings.maximumSuggestionUnits, profileSignature: signature,
+            splitEnabled: PizzaSplitSettings.load().isEnabled)
     }
 
-    nonisolated static func dataSignature(coreDataManager: CoreDataManager) -> String {
+    /// Identify schedule slots, even if adjacent slots happen to have identical values.
+    nonisolated static func activePeriod(_ profile: PenDoseProfile, at date: Date,
+                                         calendar: Calendar = .current) -> String {
+        let minute = calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
+        let ratio = profile.settings.carbohydrateRatios.last { $0.startMinute <= minute }?.startMinute
+        let target = profile.settings.targetsMmol.last { $0.startMinute <= minute }?.startMinute
+        let day = calendar.startOfDay(for: date).timeIntervalSince1970
+        return "\(day)|\(calendar.timeZone.secondsFromGMT(for: date))|\(ratio ?? -1)|\(target ?? -1)"
+    }
+
+    /// The Watch can expire a result at the first schedule boundary even if the
+    /// phone sleeps. The result is only current for one minute.
+    nonisolated static func expiry(for profile: PenDoseProfile, calculatedAt: Date,
+                                   glucoseAt: Date?, calendar: Calendar = .current) -> Date {
+        guard let glucoseAt, let minute = calendar.dateInterval(of: .minute, for: calculatedAt)
+        else { return calculatedAt }
+        let limit = min(calculatedAt.addingTimeInterval(WatchPenCalculationResponse.maximumAge),
+                        glucoseAt.addingTimeInterval(GlucoseForecastEngine.maximumGlucoseAge))
+        if minute.end < limit,
+           activePeriod(profile, at: minute.end, calendar: calendar) !=
+            activePeriod(profile, at: calculatedAt, calendar: calendar) { return minute.end }
+        return limit
+    }
+
+    static func dataSignature(coreDataManager: CoreDataManager) -> String {
+        if glucoseSource !== coreDataManager {
+            glucoseSource = coreDataManager
+            glucoseRevision = WatchPenGlucoseRevision(core: coreDataManager)
+        }
         let therapy = TherapyMetricsManager.shared
         let pizza = PizzaSplitSettings.load()
         let latest = BgReadingsAccessor(coreDataManager: coreDataManager)
             .getLatestBgReadingSnapshots(limit: 1, fromDate: nil, forSensor: nil,
                 ignoreRawData: true, ignoreCalculatedValue: false).first
-        let input = [profileSignature(PenDoseProfile.load()),
+        let profile = PenDoseProfile.load()
+        let plan = WalkPlanStore.shared.diary.plan
+        let now = Date()
+        let walk = plan?.isCurrent(at: now) == true ? plan?.id.uuidString : nil
+        let input = [profileSignature(profile), activePeriod(profile, at: now), walk ?? "",
+            glucoseRevision?.token ?? "",
             String(therapy.treatmentChangeRevision),
             String(therapy.forecastInputChangeRevision),
             String(therapy.hasUncommittedForecastInputChanges),
@@ -335,7 +404,8 @@ enum WatchManualTreatmentStore {
                           profileProvider: @escaping () -> PenDoseProfile = { PenDoseProfile.load() },
                           sourceReadyOverride: (() -> Bool)? = nil,
                           snapshotProvider: ((Date, Bool) async -> Result<PenDoseInputSnapshot, PenDoseUnavailableReason>)? = nil,
-                          dataSignatureProvider: (() -> String)? = nil) async
+                          dataSignatureProvider: (() -> String)? = nil,
+                          forecastDefaults: UserDefaults = .standard) async
         -> Result<WatchPenCalculationResponse, CalculationFailure> {
         guard request.carbohydrateGrams.isFinite,
               (0...500).contains(request.carbohydrateGrams),
@@ -378,11 +448,14 @@ enum WatchManualTreatmentStore {
         let before = signature()
         let calculator = PenDoseCalculatorViewModel(coreDataManager: coreDataManager,
             profileProvider: profileProvider, sourceReadyOverride: sourceReadyOverride,
-            snapshotProvider: snapshotProvider)
+            snapshotProvider: snapshotProvider, forecastDefaults: forecastDefaults)
         calculator.carbohydratesText = String(request.carbohydrateGrams)
         calculator.mealKind = mealKind
-        // The current Watch request uses its existing slow-meal pizza workflow.
-        if mealKind == .slow { calculator.chooseMealSplit(true) }
+        guard request.hasExplicitMealChoice, let split = request.splitRequested,
+              !split || calculator.showsSplitChoice else {
+            return .failure(.init("Tjek deling på iPhone, og beregn igen."))
+        }
+        calculator.chooseMealSplit(split)
         await calculator.calculate()
         let after = signature()
         guard before == after,
@@ -396,8 +469,12 @@ enum WatchManualTreatmentStore {
                 return .failure(.init("Nyere Watch-CGM er endnu ikke behandlet på iPhone."))
             }
         }
-        return .success(calculator.watchResponse(requestID: request.requestID,
-            profileSignature: profileID, dataSignature: after))
+        var response = calculator.watchResponse(requestID: request.requestID,
+            profileSignature: profileID, dataSignature: after)
+        response.splitRequested = split
+        response.validUntil = expiry(for: profile, calculatedAt: response.calculatedAt,
+                                     glucoseAt: response.glucoseMeasuredAt)
+        return .success(response)
     }
 
     static func log(_ operation: WatchBolusOperation,
@@ -675,13 +752,16 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                     status[WatchPenMessageKey.profileSettings] = [
                         "penStepUnits": settings.penStepUnits,
                         "maximumUnits": settings.maximumUnits,
-                        "profileSignature": settings.profileSignature
+                        "profileSignature": settings.profileSignature,
+                        "splitEnabled": settings.splitEnabled == true
                     ] as [String: Any]
                 } else {
                     status[WatchPenMessageKey.profileAvailable] = false
                 }
-                status[WatchPenMessageKey.dataSignature] = WatchPenPhoneService.dataSignature(
-                    coreDataManager: self.coreDataManager)
+                // WatchPhoneRefreshService invokes the snapshot builder on main.
+                status[WatchPenMessageKey.dataSignature] = MainActor.assumeIsolated {
+                    WatchPenPhoneService.dataSignature(coreDataManager: self.coreDataManager)
+                }
                 result["status"] = status
                 if self.status.libreAlarmSettings?.revision != self.handoffSnapshotCache.snapshot?.alarmSettings?.revision {
                     self.sendLibreWatchSession()
@@ -810,6 +890,12 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             self?.sendLibreWatchSession()
         })
 
+        for name in [Notification.Name("xDripWalkPlanDidChange"), UIApplication.significantTimeChangeNotification] {
+            libreWatchObservers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.processWatchUpdate(updateTypes: [.status], forceComplicationUpdate: false)
+            })
+        }
         lastPenConfigurationSignature = penConfigurationSignature()
         libreWatchObservers.append(NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: UserDefaults.standard,
@@ -2184,12 +2270,32 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
     @discardableResult
     private func handleWatchPenCalculation(_ message: [String: Any],
                                            reply: (([String: Any]) -> Void)?) -> Bool {
+        // A direct, read-only recheck at copy and confirmation avoids trusting
+        // a delayed status push. No new treatment is created on this path.
+        if let id = message[WatchPenMessageKey.reviewRequest] as? String {
+            Task { @MainActor [weak self] in
+                guard let self, UUID(uuidString: id) != nil,
+                      !WalkPlanStore.hasOpenWalk, !TherapyMetricsManager.shared.hasUncommittedForecastInputChanges,
+                      let expected = message[WatchPenMessageKey.dataSignature] as? String,
+                      expected == WatchPenPhoneService.dataSignature(coreDataManager: self.coreDataManager)
+                else {
+                    reply?([WatchPenMessageKey.reviewAccepted: ""])
+                    return
+                }
+                reply?([WatchPenMessageKey.reviewAccepted: id])
+            }
+            return true
+        }
         guard let data = message[WatchPenMessageKey.calculationRequest] as? Data else { return false }
         Task { @MainActor [weak self] in
             guard let self else { return }
             guard let request = try? JSONDecoder().decode(WatchPenCalculationRequest.self,
                 from: data) else {
                 reply?([WatchPenMessageKey.calculationError: "Beregnerens forespørgsel er ugyldig."])
+                return
+            }
+            guard request.splitRequested != nil else {
+                reply?([WatchPenMessageKey.calculationError: "Opdatér appen på uret for at beregne."])
                 return
             }
             let sensorID = self.libreWatchCalibrationSnapshot?.activeSensorID

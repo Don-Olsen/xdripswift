@@ -36,8 +36,7 @@ struct PenDoseProfile: Codable, Equatable, Sendable {
             return validSchedule(carbohydrateRatios, allowed: 1...100) &&
                 validSchedule(targetsMmol, allowed: 3...20) &&
                 correctionMmolPerUnit.isFinite && (0.1...10).contains(correctionMmolPerUnit) &&
-                penStepUnits.isFinite && (0.1...1).contains(penStepUnits) &&
-                maximumSuggestionUnits.isFinite && (1...25).contains(maximumSuggestionUnits)
+                PenDoseStep.validBounds(step: penStepUnits, maximum: maximumSuggestionUnits)
         }
     }
 
@@ -47,11 +46,14 @@ struct PenDoseProfile: Codable, Equatable, Sendable {
             if settings != oldValue {
                 confirmedSettings = nil
                 confirmedAt = nil
+                lastReviewedAt = nil
             }
         }
     }
     private(set) var confirmedSettings: Settings?
+    /// Start of the current settings' validity. Old v1 profiles keep their original date.
     private(set) var confirmedAt: Date?
+    private(set) var lastReviewedAt: Date?
 
     init(settings: Settings, confirmedSettings: Settings? = nil,
          confirmedAt: Date? = nil) {
@@ -65,21 +67,10 @@ struct PenDoseProfile: Codable, Equatable, Sendable {
             confirmedSettings == settings && confirmedAt != nil
     }
 
-    static var prefilledUnconfirmed: Self {
-        // These are the user's supplied mySugr numbers, not forecast/ML parameters.
-        Self(settings: Settings(
-            carbohydrateRatios: [
-                ScheduleValue(startMinute: 0, value: 7.5),
-                ScheduleValue(startMinute: 4 * 60 + 30, value: 5),
-                ScheduleValue(startMinute: 9 * 60 + 30, value: 6)
-            ],
-            targetsMmol: [
-                ScheduleValue(startMinute: 0, value: (6.7 + 7.0) / 2),
-                ScheduleValue(startMinute: 21 * 60 + 30, value: (7.5 + 8.0) / 2)
-            ],
-            correctionMmolPerUnit: 1.2,
-            penStepUnits: 0.5,
-            maximumSuggestionUnits: 25))
+    /// Missing or invalid settings cannot generate a suggestion.
+    static var unconfigured: Self {
+        Self(settings: Settings(carbohydrateRatios: [], targetsMmol: [],
+            correctionMmolPerUnit: 0, penStepUnits: 0, maximumSuggestionUnits: 0))
     }
 
     static func load(defaults: UserDefaults = .standard) -> Self {
@@ -91,7 +82,7 @@ struct PenDoseProfile: Codable, Equatable, Sendable {
         guard let data,
               let decoded = try? JSONDecoder().decode(Self.self, from: data),
               decoded.version == schemaVersion, decoded.settings.isValid else {
-            return .prefilledUnconfirmed
+            return .unconfigured
         }
         return decoded
     }
@@ -101,8 +92,9 @@ struct PenDoseProfile: Codable, Equatable, Sendable {
         guard version == Self.schemaVersion, settings.isValid, date <= Date().addingTimeInterval(60) else {
             return false
         }
+        if !isConfirmed { confirmedAt = date }
         confirmedSettings = settings
-        confirmedAt = date
+        lastReviewedAt = date
         return true
     }
 
@@ -466,6 +458,9 @@ struct PenDoseCalculation: Sendable {
     let forecastMinimumMgdl: Double?
     let cobEvidence: PenCOBEvidence?
     var heldForRescueCarbs = false
+    var trendMinutes: Int?
+    var measuredTrendMgdl: Double?
+    var limitReached = false
     var isAvailable: Bool { suggestedUnits != nil && unavailableReason == nil }
 }
 
@@ -559,6 +554,7 @@ enum PenBolusCalculator {
         let glucoseValue: Double
         let glucoseDate: Date
         let glucoseSensorID: String?
+        var trendMinutes: Int?
         let trendMgdl: Double
         let zeroTrend: Bool
         let canCheckForecast: Bool
@@ -571,10 +567,11 @@ enum PenBolusCalculator {
             let age = now.timeIntervalSince(latest.date)
             guard age >= -30 else { return unavailable(.invalidGlucose) }
             guard age <= freshCGMSeconds else { return unavailable(.glucoseNeedsConfirmation) }
-            guard let trend = twentyMinuteChange(snapshot.glucose, at: latest.date) else {
+            guard let trend = measuredTrend(snapshot.glucose, at: latest.date) else {
                 return unavailable(.missingTwentyMinuteTrend)
             }
-            trendMgdl = trend
+            trendMgdl = trend.change
+            trendMinutes = trend.minutes
             zeroTrend = false
             canCheckForecast = true
         case .confirmedStale(let value, let date, let sensorID):
@@ -676,12 +673,19 @@ enum PenBolusCalculator {
             glucoseMgdl: glucoseValue, glucoseMeasuredAt: glucoseDate,
             glucoseSensorID: glucoseSensorID,
             trendWasIntentionallyZero: zeroTrend, forecastMinimumMgdl: forecastMinimum,
-            cobEvidence: cobEvidence, heldForRescueCarbs: heldForRescue)
+            cobEvidence: cobEvidence, heldForRescueCarbs: heldForRescue,
+            trendMinutes: trendMinutes, measuredTrendMgdl: zeroTrend ? nil : trendMgdl,
+            limitReached: !blocks && !heldForRescue && raw > profile.settings.maximumSuggestionUnits)
     }
 
     /// Use a real 15–20-minute span from one sensor; never extrapolate a shorter movement.
     static func twentyMinuteChange(_ samples: [GlucoseForecastSample], at latestDate: Date)
         -> Double? {
+        measuredTrend(samples, at: latestDate)?.change
+    }
+
+    private static func measuredTrend(_ samples: [GlucoseForecastSample], at latestDate: Date)
+        -> (change: Double, minutes: Int)? {
         guard let latest = samples.last, latest.date == latestDate,
               let sensorID = latest.sensorID, !sensorID.isEmpty else { return nil }
         let relevant = samples.filter {
@@ -693,6 +697,7 @@ enum PenBolusCalculator {
               latestDate.timeIntervalSince(oldest.date) >= minimumTrendSpanSeconds else { return nil }
         for (left, right) in zip(relevant, relevant.dropFirst()) where
             right.date.timeIntervalSince(left.date) > maximumTrendGapSeconds { return nil }
-        return latest.glucoseMgdl - oldest.glucoseMgdl
+        return (latest.glucoseMgdl - oldest.glucoseMgdl,
+                Int(latestDate.timeIntervalSince(oldest.date) / 60))
     }
 }

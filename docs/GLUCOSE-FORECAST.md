@@ -661,9 +661,10 @@ factor − IOB`. It shares the carbohydrate, glucose-correction, trend and activ
 insulin terms described by [Trio's bolus calculator](https://triodocs.org/usage/features/bolus-calculator/),
 but uses the user's specified 20-minute change and a pen-specific workflow.
 It has no loop control, superbolus, automatic dosing, or dependence on the ML
-estimate. The profile is prefilled with the user's stated time-of-day CR,
-correction, target, 0.5-unit pen step and 25-unit maximum, but it cannot be
-used before explicit confirmation. The forecast's ISF/CR are separate and
+estimate. The measured trend covers the available continuous 15–20 minutes.
+A fresh installation has blank pen settings. Valid existing local profiles retain
+their settings and start date. Reconfirming unchanged settings updates a separate
+review date. Food can be recorded independently of pen setup. The forecast's ISF/CR are separate and
 never substitute for dose settings. A coherent, fresh local treatment snapshot
 and verified source cutoff are required; unknown therapy data never become
 zero IOB/COB. A stale or manual glucose value is identified with its time and
@@ -674,9 +675,18 @@ The proposed amount is bounded at zero and the confirmed maximum and rounded
 down to the pen step. The engine's unplanned-food 120-minute path is a read-only
 safety check: a current or predicted glucose below 3.0 mmol/L blocks an
 insulin proposal, and current glucose below 3.9 mmol/L displays “eat first”.
-When that engine check is unavailable, the arithmetic proposal can still be
-shown with an explicit unverified warning, as requested; this is a material
-limitation. A user may separately record the amount actually taken. The app
+After 4411, an unavailable or held check suppresses the suggested amount
+and prevents automatic entry or copying on both devices. A user can still
+record an actual dose with valid pen settings and explicit confirmation.
+The baseline check covers previously recorded treatment. The draft curve
+is a separate simulation. A manual measurement retains its time through
+source changes. A copied correction expires when its inputs change.
+The phone rereads the data before saving an automatic or copied amount.
+The Watch checks a suggestion with the phone before copying and confirming.
+A review expires within 60 seconds, sooner at a profile boundary or the
+forecast freshness limit. Slow absorption and splitting are separate choices.
+Both devices must support the new review flow to use Watch suggestions.
+The app
 never administers insulin. For a slow meal, the optional default 70% now and
 90-minute reminder starts a *new* calculation; it is not a guaranteed second
 dose. These rules are software behavior, not demonstrated clinical accuracy.

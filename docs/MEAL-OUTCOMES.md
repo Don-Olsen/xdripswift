@@ -70,6 +70,8 @@ Observationerne ændrer ingen forslag, advarsler, prognoseindstillinger eller ML
 
 Brug en privat lokal kopi af journalmappen fra iPhone (Library/Application Support/GlucoseForecastLog)
 sammen med actual-glucose.csv fra den eksisterende prognoseeksport.
+Brug kun én persons journal og den tilhørende eksport fra samme kilde pr.
+kørsel. Filformatet har intet person-id, så journaler må ikke blandes.
 Hold alle filer og den valgfrie tidsgrænse uden for Git.
 
 ```sh
@@ -85,8 +87,21 @@ historiske dosispar kan ikke rekonstrueres ved at bruge senere oplysninger.
 Evalueringen undersøger, hvor ofte de to kurver forudså en senere måling
 under 3,9 og 3,0 mmol/L. Den viser også fem timers målte udfald, særskilt
 for langsomme måltider. Huller og skift af sensor må ikke tælle som et
-forløb uden lave værdier. Senere mad og bolus markeres, hvor alarmjournalen
-giver belæg for dem. Sidst kendte tidsstempler er ikke en fuld behandlingslog.
+forløb uden lave værdier.
+
+Begge prognosekurver sammenlignes med samme måling fra den oprindelige
+sensor efter 30, 60 og 120 minutter regnet fra referencemålingen.
+Feltet `absolute_error_by_reference_minute` viser den gennemsnitlige
+absolutte fejl i mg/dL for hver kurve, antal par og antal uden match.
+Målingen skal ligge inden for 150 sekunder af tidspunktet, efter lagring
+og senest ved afslutningen af vinduet.
+
+Senere mad og insulin findes på tværs af journalens pen- og alarmregistreringer.
+En bekræftet post kan derfor tælle, selv om den mangler sensor-id.
+Både hændelsen og kendskabet til den skal ligge senest ved vinduets slutning.
+Ved uafklarede poster eller utilstrækkelig dækning bliver forløbet holdt
+ude af gruppen uden kendte efterfølgende behandlinger. Sidst kendte
+tidsstempler er ikke en fuld behandlingslog.
 Flere registreringer kan have overlappende vinduer. En lav prognose uden
 målt lav værdi kan skyldes efterfølgende handlinger. Sammenligningen kan
 ikke påvise en medicinvirkning, et ændret insulinbehov eller effekten af en

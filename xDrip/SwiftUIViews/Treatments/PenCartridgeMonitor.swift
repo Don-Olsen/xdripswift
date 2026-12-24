@@ -301,7 +301,7 @@ struct PenCartridgeAllocationRequest: Identifiable {
         let allocation = PenCartridgeAllocation(bolusID: request.bolusID,
             oldUnits: oldUnits, totalUnits: request.totalUnits)
         guard allocation.isValid,
-              abs(oldUnits / request.penStepUnits - (oldUnits / request.penStepUnits).rounded()) < 0.000001 else { return false }
+              PenDoseStep.isValid(oldUnits, step: request.penStepUnits) else { return false }
         // A completed split must never be reassigned to an unrelated treatment. A pending
         // split can be explicitly linked to the saved dose from its treatment editor.
         if !startsNewCartridge, let prior = inventory.allocation,

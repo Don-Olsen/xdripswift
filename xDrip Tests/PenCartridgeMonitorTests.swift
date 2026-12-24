@@ -74,7 +74,8 @@ import XCTest
         func editor(_ entry: TreatmentEntry, monitor: PenCartridgeMonitor) -> TreatmentEditorViewModel {
             TreatmentEditorViewModel(coreDataManager: core, treatmentToEdit: entry,
                 localSaveJournal: PenDoseLogJournal(directory: directory.appendingPathComponent("editor-journal")),
-                cartridgeMonitor: monitor)
+                cartridgeMonitor: monitor,
+                cartridgeStepProvider: { PenDoseProfile.prefilledUnconfirmed.settings.penStepUnits })
         }
 
         var entries: [TreatmentEntry] {
@@ -498,6 +499,35 @@ import XCTest
         XCTAssertTrue(f.entries.isEmpty)
     }
 
+    func testChangedPenStepRejectsOpenSplitInCalculatorAndHistory() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        f.now = Date().addingTimeInterval(-120)
+        let monitor = f.monitor()
+        XCTAssertTrue(monitor.start(remaining: 5, threshold: 1))
+        let entry = f.dose(6, at: f.now.addingTimeInterval(1))
+        f.now.addTimeInterval(10)
+        await monitor.refresh()?.value
+        var profile = PenDoseProfile.prefilledUnconfirmed
+        XCTAssertTrue(profile.confirm())
+        let calculator = PenDoseCalculatorViewModel(coreDataManager: f.core,
+            logJournal: PenDoseLogJournal(directory: f.directory.appendingPathComponent("journal")),
+            profileProvider: { profile }, sourceReadyOverride: { true }, cartridgeMonitor: monitor)
+        calculator.insulinToLogText = "6"
+        let editor = TreatmentEditorViewModel(coreDataManager: f.core, treatmentToEdit: entry,
+            localSaveJournal: PenDoseLogJournal(directory: f.directory.appendingPathComponent("editor-journal")),
+            cartridgeMonitor: monitor, cartridgeStepProvider: { profile.settings.penStepUnits })
+        let pending = try XCTUnwrap(calculator.cartridgeAllocationRequest())
+        let previous = try XCTUnwrap(editor.cartridgeAllocationRequest())
+        let baseline = monitor.snapshot.baselineID
+        profile.settings.penStepUnits = 1
+        XCTAssertTrue(profile.confirm())
+        XCTAssertFalse(calculator.saveCartridgeAllocation(pending, oldUnits: 1.5, startsNewCartridge: true))
+        XCTAssertFalse(editor.saveCartridgeAllocation(previous, oldUnits: 1.5, startsNewCartridge: true))
+        XCTAssertNil(monitor.allocation)
+        XCTAssertEqual(baseline, monitor.snapshot.baselineID)
+    }
+
     func testNewPhysicalCountAfterSplitDoesNotBlockActualDoseOrSilentlyGuessTheStock() async throws {
         let f = Fixture()
         defer { f.clean() }
@@ -628,13 +658,15 @@ import XCTest
         await calculator.calculate()
         XCTAssertEqual(calculator.insulinToLogText, "6")
         XCTAssertFalse(calculator.usesAutomaticMealDose)
-        let copied = try XCTUnwrap(calculator.suggestedUnits)
+        XCTAssertNotNil(calculator.suggestedUnits)
+        XCTAssertFalse(calculator.canCopySuggestion)
+        XCTAssertNotNil(calculator.suggestionHoldMessage)
         calculator.copySuggestion()
-        XCTAssertEqual(calculator.insulinToLogText, PenDoseDisplayFormatter.insulinInput(copied))
+        XCTAssertEqual(calculator.insulinToLogText, "6")
         XCTAssertFalse(calculator.usesAutomaticMealDose)
         calculator.carbohydratesText = "80"
         await calculator.calculate()
-        XCTAssertEqual(calculator.insulinToLogText, PenDoseDisplayFormatter.insulinInput(copied))
+        XCTAssertEqual(calculator.insulinToLogText, "6")
         XCTAssertEqual(monitor.allocation?.oldUnits, 1)
         XCTAssertTrue(f.entries.isEmpty)
     }

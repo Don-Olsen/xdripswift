@@ -21,7 +21,11 @@ struct FoodPortion: Codable, Hashable, Sendable {
     struct Part: Codable, Hashable, Sendable {
         var name: String
         var basis: FoodBasis
-        var quantity: Double
+        var quantity: Double {
+            didSet { if quantity != oldValue { source = .edited } }
+        }
+        // Optional for meals, favorites and diary records saved before provenance was recorded.
+        var source: FoodLine.Source? = nil
     }
     var barcode: String?
     var packageAmount: Double?
@@ -145,13 +149,22 @@ struct FoodLine: Identifiable, Hashable {
     private(set) var id = UUID()
     var name = ""
     var quantity = "" {
-        didSet { portionSource = nil; pieceSelection = nil; confirmedWeight = false }
+        didSet {
+            if oldValue != quantity { savedSource = .edited }
+            portionSource = nil
+            pieceSelection = nil
+            confirmedWeight = false
+        }
     }
     var carbs = ""
     var per = "1"
     var unit = FoodBasis.Unit.portion
     var savedBasis = false
-    enum Source: String {
+    // Historical weights retain their origin but never count as a new weighing.
+    private(set) var savedSource: Source?
+    enum Source: String, Codable, Sendable {
+        case weighed = "Vejet"
+        case edited = "Rettet"
         case depth = "LiDAR-skøn"
         case photo = "Fotoskøn"
         case vision = "AI-skøn"
@@ -409,6 +422,7 @@ struct FoodLine: Identifiable, Hashable {
     }
 
     mutating func clearEstimate() {
+        savedSource = nil
         measuredReferenceID = nil
         initialEstimate = nil
         history = nil
@@ -541,6 +555,7 @@ struct FoodLine: Identifiable, Hashable {
 
     init(_ part: FoodPortion.Part) {
         self.init(name: part.name, basis: part.basis, quantity: part.quantity)
+        savedSource = part.source
     }
 
     /// An ingredient added by hand has no measured or photographed serving.
@@ -647,7 +662,8 @@ struct FoodLine: Identifiable, Hashable {
     var part: FoodPortion.Part? {
         guard let quantity = Self.number(quantity), let basis = declaration else { return nil }
         guard basis.grams(for: quantity) != nil else { return nil }
-        return .init(name: String(name.prefix(90)), basis: basis, quantity: quantity)
+        let origin = confirmedWeight ? Source.weighed : (portionSource ?? savedSource)
+        return .init(name: String(name.prefix(90)), basis: basis, quantity: quantity, source: origin)
     }
 
     static func portion(_ lines: [Self], code: String? = nil, package: Double? = nil) -> FoodPortion? {

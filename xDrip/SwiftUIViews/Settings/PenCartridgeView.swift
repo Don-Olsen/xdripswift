@@ -9,10 +9,7 @@ enum PenCartridgeDisplay {
     }
 
     static func units(_ text: String, minimum: Double) -> Double? {
-        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: ".")
-        guard !input.isEmpty, input.allSatisfy({ $0.isNumber || $0 == "." }),
-              let units = Double(input), units.isFinite, (minimum...300).contains(units) else { return nil }
+        guard let units = PenDoseStep.number(text), (minimum...300).contains(units) else { return nil }
         return units
     }
 }
@@ -137,8 +134,7 @@ struct PenCartridgeSplitEditor: View {
         guard let units = PenCartridgeDisplay.units(oldUnitsText, minimum: 0),
               request.totalUnits.isFinite, units <= request.totalUnits,
               request.penStepUnits.isFinite, request.penStepUnits > 0 else { return nil }
-        let steps = units / request.penStepUnits
-        guard abs(steps - steps.rounded()) < 0.000001 else { return nil }
+        guard PenDoseStep.isValid(units, step: request.penStepUnits) else { return nil }
         return units
     }
 

@@ -12,7 +12,62 @@ import SwiftUI
 import CoreData
 @testable import xdrip
 
+// Synthetic, test-only settings. No patient defaults are shipped in the application.
+extension PenDoseProfile {
+    static var prefilledUnconfirmed: Self {
+        Self(settings: .init(carbohydrateRatios: [
+            .init(startMinute: 0, value: 9), .init(startMinute: 270, value: 11),
+            .init(startMinute: 570, value: 13)],
+            targetsMmol: [.init(startMinute: 0, value: 5.5), .init(startMinute: 1290, value: 6.5)],
+            correctionMmolPerUnit: 2, penStepUnits: 0.5, maximumSuggestionUnits: 25))
+    }
+}
+
 final class TherapyMetricsTests: XCTestCase {
+    func testBlankSetupAndRepeatedConfirmationPreserveValidity() throws {
+        let settings = PenDoseProfileDraft(profile: .load(data: nil))
+        XCTAssertNil(settings.settings)
+        XCTAssertTrue([settings.ratioDay, settings.ratioMorning, settings.ratioNight, settings.targetNight,
+            settings.targetDay, settings.correction, settings.step, settings.maximum].allSatisfy(\.isEmpty))
+        var blank = PenDoseProfile.load(data: Data())
+        XCTAssertFalse(blank.confirm())
+        let then = Date().addingTimeInterval(-3600)
+        let input = PenDoseProfile.prefilledUnconfirmed.settings
+        let legacy = PenDoseProfile(settings: input, confirmedSettings: input, confirmedAt: then)
+        var profile = PenDoseProfile.load(data: try JSONEncoder().encode(legacy))
+        XCTAssertNil(profile.lastReviewedAt)
+        XCTAssertTrue(profile.isConfirmed)
+        XCTAssertTrue(profile.confirm())
+        XCTAssertEqual(profile.confirmedAt, then)
+        XCTAssertNotNil(profile.lastReviewedAt)
+        profile.settings.penStepUnits = 1
+        XCTAssertNil(profile.confirmedAt)
+        XCTAssertNil(profile.lastReviewedAt)
+        XCTAssertTrue(profile.confirm())
+        XCTAssertNotEqual(profile.confirmedAt, then)
+    }
+
+    func testSharedPenStepRejectsIncompleteNumbersAndOffStepInput() {
+        for input in ["", "2,", "2.", "2.,5", "2e0", "-1", "1 5", "NaN"] {
+            XCTAssertNil(PenDoseStep.number(input))
+        }
+        XCTAssertEqual(PenDoseStep.number(" 2,5 "), PenDoseStep.number("2.5"))
+        XCTAssertEqual(PenDoseStep.count(0.1 + 0.2, step: 0.1), 3)
+        XCTAssertNil(PenDoseStep.number("0," + String(repeating: "0", count: 360) + "1"))
+        XCTAssertEqual(PenDoseStep.number("0,0"), 0)
+        XCTAssertFalse(WatchPenProfileSettings(penStepUnits: 0.01, maximumUnits: 5, profileSignature: "test").accepts(1))
+        XCTAssertFalse(WatchPenProfileSettings(penStepUnits: 0.5, maximumUnits: 26, profileSignature: "test").accepts(1))
+        XCTAssertTrue(PenDoseStep.isValid(0, step: 0.5))
+        XCTAssertFalse(PenDoseStep.isValid(.nan, step: 0.5))
+        XCTAssertFalse(PenDoseStep.isValid(0.00000000001, step: 0.5))
+        for step in [0.1, 0.25, 0.5, 1.0] {
+            for ticks in 1...25 {
+                XCTAssertTrue(PenDoseStep.isValid(Double(ticks) * step, step: step))
+                XCTAssertFalse(PenDoseStep.isValid((Double(ticks) + 1e-5) * step, step: step))
+            }
+        }
+    }
+
     func testPenProfileDanishDraftPreservesQuarterStepAndPreciseConfirmedValues() {
         var profile = PenDoseProfile.prefilledUnconfirmed
         profile.settings.penStepUnits = 0.25
@@ -1403,7 +1458,7 @@ final class PenBolusCalculatorTests: XCTestCase {
         XCTAssertTrue(profile.isConfirmed)
         XCTAssertTrue(profile.persist(defaults: defaults))
         XCTAssertTrue(PenDoseProfile.load(defaults: defaults).isConfirmed)
-        profile.settings.correctionMmolPerUnit = 2
+        profile.settings.correctionMmolPerUnit = 3
         XCTAssertFalse(profile.isConfirmed)
         defaults.set(Data("bad".utf8), forKey: PenDoseProfile.storageKey)
         XCTAssertFalse(PenDoseProfile.load(defaults: defaults).isConfirmed)
@@ -1417,10 +1472,10 @@ final class PenBolusCalculatorTests: XCTestCase {
             calendar.date(from: DateComponents(year: year, month: month, day: day,
                 hour: hour, minute: minute))!
         }
-        XCTAssertEqual(profile.values(at: time(2026, 10, 4, 4, 29), calendar: calendar)?.carbohydrateRatio, 7.5)
-        XCTAssertEqual(profile.values(at: time(2026, 10, 4, 4, 30), calendar: calendar)?.carbohydrateRatio, 5)
-        XCTAssertEqual(profile.values(at: time(2026, 10, 4, 9, 30), calendar: calendar)?.carbohydrateRatio, 6)
-        XCTAssertEqual(profile.values(at: time(2026, 10, 4, 21, 30), calendar: calendar)?.targetMmol, 7.75)
+        XCTAssertEqual(profile.values(at: time(2026, 10, 4, 4, 29), calendar: calendar)?.carbohydrateRatio, 9)
+        XCTAssertEqual(profile.values(at: time(2026, 10, 4, 4, 30), calendar: calendar)?.carbohydrateRatio, 11)
+        XCTAssertEqual(profile.values(at: time(2026, 10, 4, 9, 30), calendar: calendar)?.carbohydrateRatio, 13)
+        XCTAssertEqual(profile.values(at: time(2026, 10, 4, 21, 30), calendar: calendar)?.targetMmol, 6.5)
         // Both occurrences of an autumn DST hour resolve to the same wall-clock entry.
         let first = time(2026, 10, 25, 2, 30)
         XCTAssertEqual(profile.values(at: first, calendar: calendar)?.carbohydrateRatio,
@@ -1435,16 +1490,30 @@ final class PenBolusCalculatorTests: XCTestCase {
             profile: profile(), glucose: .currentCGM,
             newCarbs: .unrecorded(grams: 30), safetyForecast: nil, at: now)
         let lines = try XCTUnwrap(calculation.lines)
-        XCTAssertEqual(lines.carbohydratesUnits, 5, accuracy: 0.00001)
+        XCTAssertEqual(lines.carbohydratesUnits, 30.0 / 13, accuracy: 0.00001)
         let current = try XCTUnwrap(snapshot.glucose.last?.glucoseMgdl)
-        let expectedCorrection = (current / PenBolusCalculator.mgdlPerMmol - 6.85) / 1.2
+        let expectedCorrection = (current / PenBolusCalculator.mgdlPerMmol - 5.5) / 2
         XCTAssertEqual(lines.correctionUnits, expectedCorrection, accuracy: 0.00001)
-        let expectedTrendUnits = (18 / PenBolusCalculator.mgdlPerMmol) / 1.2
+        let expectedTrendUnits = (18 / PenBolusCalculator.mgdlPerMmol) / 2
         XCTAssertEqual(lines.trendUnits, expectedTrendUnits, accuracy: 0.00001)
-        let raw = 5 + expectedCorrection + expectedTrendUnits
+        let raw = 30.0 / 13 + expectedCorrection + expectedTrendUnits
         XCTAssertEqual(lines.rawUnits, raw, accuracy: 0.00001)
         XCTAssertEqual(calculation.suggestedUnits, floor(raw / 0.5) * 0.5)
         if case .forecastUnchecked = calculation.safety {} else { XCTFail("needs unchecked warning") }
+    }
+
+    func testActualTrendLengthAndMaximumAreIndependentOfRounding() throws {
+        let recent = Array(glucose().suffix(4))
+        let inputs = try snapshot(glucose: recent)
+        let regular = PenBolusCalculator.calculate(snapshot: inputs, profile: profile(),
+            glucose: .currentCGM, newCarbs: .unrecorded(grams: 13), safetyForecast: nil, at: now)
+        XCTAssertEqual(regular.trendMinutes, 15)
+        XCTAssertEqual(regular.measuredTrendMgdl, PenBolusCalculator.twentyMinuteChange(recent, at: now))
+        XCTAssertFalse(regular.limitReached)
+        let limited = PenBolusCalculator.calculate(snapshot: inputs, profile: profile(),
+            glucose: .currentCGM, newCarbs: .unrecorded(grams: 500), safetyForecast: nil, at: now)
+        XCTAssertTrue(limited.limitReached)
+        XCTAssertEqual(limited.suggestedUnits, profile().settings.maximumSuggestionUnits)
     }
 
     func testNoShortSpanExtrapolationAndSensorGapCannotBecomeZeroTrend() throws {
@@ -1577,7 +1646,7 @@ final class PenBolusCalculatorTests: XCTestCase {
             glucose: .currentCGM, newCarbs: .unrecorded(grams: 60),
             safetyForecast: nil, at: now)
         XCTAssertEqual((extra.lines?.carbohydratesUnits ?? 0) - (already.lines?.carbohydratesUnits ?? 0),
-            10, accuracy: 0.00001)
+            60.0 / 13, accuracy: 0.00001)
         let capped = PenBolusCalculator.calculate(snapshot: input, profile: profile(),
             glucose: .currentCGM, newCarbs: .unrecorded(grams: 500),
             safetyForecast: nil, at: now)
@@ -1596,7 +1665,7 @@ final class PenBolusCalculatorTests: XCTestCase {
             glucose: .currentCGM, newCarbs: .alreadyRecorded,
             safetyForecast: nil, at: now)
         let lines = try XCTUnwrap(calculated.lines)
-        XCTAssertEqual(lines.carbohydratesUnits, input.cobGrams / 6, accuracy: 0.00001)
+        XCTAssertEqual(lines.carbohydratesUnits, input.cobGrams / 13, accuracy: 0.00001)
         XCTAssertEqual(lines.insulinOnBoardUnits, input.iobUnits, accuracy: 0.00001)
         XCTAssertEqual(lines.rawUnits, lines.carbohydratesUnits + lines.correctionUnits +
             lines.trendUnits - input.iobUnits, accuracy: 0.00001)
@@ -1740,7 +1809,7 @@ final class PenBolusCalculatorTests: XCTestCase {
         XCTAssertLessThanOrEqual(try XCTUnwrap(estimated.lines?.rawUnits),
             try XCTUnwrap(fallback.lines?.rawUnits))
         XCTAssertEqual((estimated.lines?.carbohydratesUnits ?? 0) -
-            evidence.usedGrams / 6, 20 / 6, accuracy: 0.0001,
+            evidence.usedGrams / 13, 20.0 / 13, accuracy: 0.0001,
             "new grams must be added once, after selecting dose COB")
     }
 
@@ -1761,7 +1830,7 @@ final class PenBolusCalculatorTests: XCTestCase {
             TherapyCalculations.insulinRemaining(units: 10,
                 minutes: 35, duration: model.insulinDuration, peak: model.insulinPeak)
         let floorAbsorbed = 60 * 30 / (1.5 * 300)
-        XCTAssertEqual(estimate, 60 - max(floorAbsorbed, absorbedUnits * 6), accuracy: 0.001,
+        XCTAssertEqual(estimate, 60 - max(floorAbsorbed, absorbedUnits * 13), accuracy: 0.001,
             "mg/dL and mmol/L conversion must cancel in the insulin/food residual")
         let noBolus = try snapshot(glucose: Array(samples.suffix(7)),
             treatments: [meal], historicalGlucose: samples)
@@ -1907,8 +1976,8 @@ final class PenBolusCalculatorTests: XCTestCase {
         let calendar = Calendar.current
         let day = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 10,
             day: 4, hour: 9, minute: 40)))
-        let first = day.addingTimeInterval(-15 * 60) // 09:25, 5 g/E
-        let second = day.addingTimeInterval(-5 * 60) // 09:35, 6 g/E
+        let first = day.addingTimeInterval(-15 * 60) // 09:25, 11 g/E
+        let second = day.addingTimeInterval(-5 * 60) // 09:35, 13 g/E
         let meals = [TherapyTreatment(date: first, amount: 60, isIOB: false,
                         carbohydrateDurationMinutes: 240, stableIdentity: "meal:early"),
                      TherapyTreatment(date: second, amount: 60, isIOB: false,
@@ -1918,13 +1987,13 @@ final class PenBolusCalculatorTests: XCTestCase {
         let ratios = try meals.map { meal in
             try XCTUnwrap(profile.values(at: meal.date)?.carbohydrateRatio)
         }
-        XCTAssertEqual(ratios, [5, 6])
+        XCTAssertEqual(ratios, [11, 13])
         var absorbed = [0.0, 0.0]
         PenCGMCOBEstimator.allocate(effectUnits: 2, from: day,
             to: day.addingTimeInterval(10 * 60), meals: meals,
             carbohydrateRatios: ratios, settings: TherapyModelSettings(), absorbed: &absorbed)
-        XCTAssertEqual(absorbed[0], 5, accuracy: 0.001)
-        XCTAssertEqual(absorbed[1], 6, accuracy: 0.001,
+        XCTAssertEqual(absorbed[0], 11, accuracy: 0.001)
+        XCTAssertEqual(absorbed[1], 13, accuracy: 0.001,
             "equal effect shares use each meal's historical ratio, not one interval ratio")
     }
 
@@ -3029,7 +3098,7 @@ private actor DelayedPenDoseSnapshotFeed {
         viewModel.cancelLogConfirmation()
     }
 
-    func testUncheckedForecastRequiresExplicitCopyAndFreezesDoseAndFoodUntilSave() async throws {
+    func testUncheckedForecastBlocksCopyAndFreezesManuallyRecordedDoseAndFoodUntilSave() async throws {
         let now = Date()
         let feed = PenDoseSnapshotFeed(samples: [21.0, 16, 11, 6, 1].map {
             sample($0, value: 140, at: now)
@@ -3052,6 +3121,9 @@ private actor DelayedPenDoseSnapshotFeed {
         let units = try XCTUnwrap(viewModel.suggestedUnits)
         XCTAssertTrue(viewModel.insulinToLogText.isEmpty, "An unchecked proposal is never filled automatically")
         viewModel.copySuggestion()
+        XCTAssertFalse(viewModel.canCopySuggestion)
+        XCTAssertTrue(viewModel.insulinToLogText.isEmpty)
+        viewModel.insulinToLogText = PenDoseDisplayFormatter.insulinInput(units)
         let doseText = viewModel.insulinToLogText
         XCTAssertFalse(viewModel.usesAutomaticMealDose)
         XCTAssertGreaterThan(units, 0)
@@ -3180,7 +3252,12 @@ private actor DelayedPenDoseSnapshotFeed {
         let existingMeal = TherapyTreatment(date: now.addingTimeInterval(-25 * 60),
             amount: 40, isIOB: false, carbohydrateDurationMinutes: 300,
             stableIdentity: "watch-parity-meal")
-        let feed = PenDoseSnapshotFeed(samples: Array(readings.suffix(6)),
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.glucoseForecastManualSensitivityMgdlPerUnit = 40
+        defaults.glucoseForecastManualCarbRatioGramsPerUnit = 10
+        let feed = PenDoseSnapshotFeed(samples: readings,
             treatments: [existingMeal], historicalGlucose: readings)
         let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
         var profile = PenDoseProfile.prefilledUnconfirmed
@@ -3190,23 +3267,24 @@ private actor DelayedPenDoseSnapshotFeed {
             "Profile identity must be stable across independently encoded Watch requests")
         let request = WatchPenCalculationRequest(requestID: UUID(), carbohydrateGrams: 30,
             mealKindRaw: "slow", pendingTreatmentIDs: [], pendingReadingIDs: [],
-            latestWatchReadingAt: readings.last?.date, profileSignature: profileID)
+            latestWatchReadingAt: readings.last?.date, profileSignature: profileID, splitRequested: true)
         let phoneResult = await WatchPenPhoneService.calculate(request,
             coreDataManager: core, profileProvider: { profile },
             sourceReadyOverride: { true },
             snapshotProvider: { date, _ in await feed.snapshot(at: date) },
-            dataSignatureProvider: { "synthetic-snapshot" })
+            dataSignatureProvider: { "synthetic-snapshot" }, forecastDefaults: defaults)
         guard case .success(let phoneResponse) = phoneResult else {
             if case .failure(let error) = phoneResult { XCTFail(error.message) }
             return
         }
         let viewModel = PenDoseCalculatorViewModel(coreDataManager: core,
             profileProvider: { profile }, sourceReadyOverride: { true },
-            snapshotProvider: { date, _ in await feed.snapshot(at: date) })
+            snapshotProvider: { date, _ in await feed.snapshot(at: date) }, forecastDefaults: defaults)
         viewModel.carbohydratesText = "30"
         viewModel.mealKind = .slow
         viewModel.chooseMealSplit(true)
         await viewModel.calculate()
+        XCTAssertTrue(viewModel.canCopySuggestion)
         let details = try XCTUnwrap(viewModel.calculationDetails)
         let response = viewModel.watchResponse(requestID: request.requestID,
             profileSignature: profileID, dataSignature: "synthetic-snapshot")

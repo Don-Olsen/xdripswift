@@ -3601,6 +3601,100 @@ extension RootHomeInteractionTests {
 
 extension RootHomeInteractionTests {
     @MainActor
+    func testHomeRepeatMealCachesEvenEmptySearchUntilWindowOrDataChange() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-21T12:00:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        var repeatMeal = RootHomeRepeatMeal()
+        var reads = 0
+        func refresh(_ seconds: TimeInterval, _ treatments: Int = 0, _ metadata: UInt = 0, _ source: String = "") {
+            let key = RootHomeRepeatMeal.Key(now: now.addingTimeInterval(seconds), calendar: calendar,
+                treatments: treatments, metadata: metadata, source: source)
+            repeatMeal.refresh(for: key) {
+                reads += 1
+                return nil
+            }
+        }
+        for seconds in stride(from: 0, to: 1800, by: 15) { refresh(Double(seconds)) }
+        XCTAssertEqual(reads, 1)
+        refresh(1800)
+        refresh(1810, 1)
+        refresh(1820, 1, 1)
+        refresh(1830, 1, 1, "other")
+        XCTAssertEqual(reads, 5)
+    }
+
+    @MainActor
+    func testHomeRepeatMealRevalidatesNamedMealAndNeverInheritsInsulin() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let manager = TherapyMetricsManager()
+        manager.configure(coreDataManager: core, externalStatus: { nil })
+        let suite = "HomeRepeatTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-21T12:00:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        defaults.therapyDataSourceType = .none
+        defaults.nightscoutEnabled = false
+        XCTAssertTrue(TreatmentSourceCutover.persist(.init(cutoff: now.addingTimeInterval(-7 * 86400),
+            insulinSourceBundleID: "test.insulin", carbohydrateSourceBundleID: "test.carbs"), defaults: defaults))
+        let store = MealPlanMetadataStore(directory: folder)
+        func calculator() -> PenDoseCalculatorViewModel {
+            PenDoseCalculatorViewModel(coreDataManager: core, logJournal: PenDoseLogJournal(directory: folder),
+                metadataStore: store, automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true,
+                mealShortcutDefaults: defaults, mealShortcutTherapyManager: manager, mealShortcutCalendar: { calendar })
+        }
+        let date = now.addingTimeInterval(-86400)
+        let context = core.mainManagedObjectContext
+        let entry = TreatmentEntry(date: date, value: 18, treatmentType: .Carbs, nightscoutEventType: nil,
+                                   enteredBy: "Synthetic", nsManagedObjectContext: context)
+        let dose = TreatmentEntry(date: date, value: 4, treatmentType: .Insulin, nightscoutEventType: nil,
+                                  enteredBy: "Synthetic", nsManagedObjectContext: context)
+        let mealID = UUID().uuidString
+        entry.localTreatmentUUID = mealID
+        entry.mealKindRaw = TreatmentMealKind.normal.rawValue
+        entry.carbohydrateDurationMinutes = NSNumber(value: TreatmentMealKind.normal.durationMinutes)
+        entry.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+        dose.localTreatmentUUID = UUID().uuidString
+        try context.obtainPermanentIDs(for: [entry, dose])
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertNil(RootHomeRepeatMeal.candidate(in: calculator(), at: now), "Anonymous grams must not appear on Home")
+        let name = "Rugbrød med æg og grønne asparges"
+        let food = FoodPortion(parts: [
+            .init(name: "Rugbrød", basis: .init(carbs: 30, amount: 100, unit: .g), quantity: 60, source: .photo)
+        ])
+        try store.stage(.init(mealUUID: mealID, bolusUUID: dose.localTreatmentUUID, loggedAt: date,
+            plannedAt: nil, grams: 18, pizzaSettings: nil, mealKind: .normal, mealName: name, diary: .init(food: food)))
+        let shown = try XCTUnwrap(RootHomeRepeatMeal.candidate(in: calculator(), at: now))
+        XCTAssertEqual(shown.mealName, name)
+        let draft = calculator()
+        XCTAssertTrue(RootHomeRepeatMeal.prepare(shown, in: draft, core: core, at: now))
+        XCTAssertEqual(draft.repeatedMeal?.food?.parts.first?.source, .photo)
+        XCTAssertEqual(draft.carbohydratesText, "18")
+        XCTAssertTrue(draft.insulinToLogText.isEmpty)
+        XCTAssertNil(draft.confirmationDraft)
+        XCTAssertFalse(RootHomeRepeatMeal.prepare(shown, in: draft, core: core, at: now))
+        XCTAssertEqual(TreatmentEntryAccessor(coreDataManager: core).getLatestTreatments(howOld: nil).count, 2)
+
+        let shortcut = RootHomeRepeatMealButton(meal: shown, currentReading: nil, open: {})
+        for size in [DynamicTypeSize.large, .accessibility3] {
+            let measured = adaptiveSize(shortcut, width: 265, textSize: size)
+            XCTAssertGreaterThanOrEqual(measured.height, 44)
+            XCTAssertLessThanOrEqual(measured.width, 265)
+        }
+        entry.value = 25
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let stale = calculator()
+        XCTAssertFalse(RootHomeRepeatMeal.prepare(shown, in: stale, core: core, at: now))
+        XCTAssertTrue(stale.insulinToLogText.isEmpty && stale.carbohydratesText.isEmpty)
+    }
+
+    @MainActor
     func testMealSuggestionFitsNarrowCalculatorWithAndWithoutPhoto() throws {
         let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
         let entry = TreatmentEntry(date: .now, value: 40, treatmentType: .Carbs, nightscoutEventType: nil,

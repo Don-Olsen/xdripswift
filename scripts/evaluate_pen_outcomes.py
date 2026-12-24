@@ -2,10 +2,15 @@
 
 One unit of analysis is a logged bolus, not an independent low episode. Windows
 may overlap. A low forecast without a measured low is not proof of a false alarm.
+Supply one person's unmerged local journal and its own CGM export per run.
+Schema 1 has no patient identifier. Sensor IDs belong to the glucose readings.
+Point errors compare both archived curves with the same actual reading within
+150 seconds of the target, strictly inside the observed follow-up (end included).
 """
 import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import datetime
 import json
 import math
@@ -18,22 +23,37 @@ import evaluate_meal_forecast_signal as meal
 
 DAY, HOUR, GAP = alerts.DAY, alerts.HOUR, alerts.GAP
 TOL = alerts.STAMP_TOLERANCE
+OFFSETS = (30, 60, 120)
+MATCH_SECONDS = 150
+
+
+@dataclass
+class TreatmentTimeline:
+    events: dict
+    coverage_by_sensor: dict
+    unlocated: bool
 
 
 def observations(directory):
-    by_id, counts = {}, Counter()
+    by_id, counts, unresolved = {}, Counter(), []
     for row in alerts.records(sorted(directory.glob("*.pen.jsonl"))):
         key = row.get("bolusUUID")
-        if row.get("recordType") != "penObservation" or row.get("schemaVersion") != 1 or not key:
+        if (row.get("recordType") != "penObservation" or row.get("schemaVersion") != 1
+                or not isinstance(key, str) or not key.strip()):
             counts["unknown_record"] += 1
+            if row.get("recordType") == "penObservation":
+                unresolved.append(row)
         elif key not in by_id:
             by_id[key] = row
         elif by_id[key] == row:
             counts["duplicate_rows"] += 1
-        elif by_id[key] is not None:
-            counts["conflicting_ids_excluded"] += 1
-            by_id[key] = None
-    return [r for r in by_id.values() if r], counts
+        else:
+            if by_id[key] is not None:
+                counts["conflicting_ids_excluded"] += 1
+                unresolved.append(by_id[key])
+                by_id[key] = None
+            unresolved.append(row)
+    return [r for r in by_id.values() if r], counts, unresolved
 
 
 def predictions(row, start):
@@ -59,31 +79,44 @@ def predictions(row, start):
     # The treatment begins exactly at start, including when it falls between grid points.
     onset = meal.point({"ref": ref, "curve": curves[0]}, start)
     minima = [min(onset, min(c[first:])) for c in curves]
-    return ref + 2 * HOUR, minima
+    return ref + 2 * HOUR, minima, curves
 
 
-def treatment_context(directory, boluses):
-    # Last known treatment times are partial evidence, never a full treatment ledger.
-    context = defaultdict(lambda: defaultdict(set))
+def treatment_context(directory, boluses, unresolved):
+    # One journal-wide treatment timeline. A manual reading can leave sensorID
+    # absent even on a confirmed pen entry. Only the coverage check and actual
+    # glucose require continuity on the original sensor.
+    events, known = defaultdict(set), defaultdict(set)
+    unlocated = False
     for row in boluses:
-        series = context[row.get("sensorID")]
         at = meal.stamp(row["committedAt"])
-        series["lastBolus"].add((meal.stamp(row["loggedAt"]), at))
+        events["lastBolus"].add((meal.stamp(row["loggedAt"]), at))
         if row.get("mealDate") and row["status"] != "plannedMeal" and meal.stamp(row["mealDate"]) <= at:
-            series["lastFood"].add((meal.stamp(row["mealDate"]), at))
+            events["lastFood"].add((meal.stamp(row["mealDate"]), at))
+    for row in unresolved:
+        # A conflicting or unidentified entry cannot establish a treatment,
+        # but removing it must not make a window look treatment-free.
+        try:
+            at = meal.stamp(row["committedAt"])
+            events["unresolved"].add((meal.stamp(row["loggedAt"]), at))
+            if row.get("mealDate") and row.get("status") != "plannedMeal":
+                events["unresolved"].add((meal.stamp(row["mealDate"]), at))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            # There is no trustworthy time range to exclude more narrowly.
+            unlocated = True
     files = sorted(directory.glob("*.alerts.jsonl")) or sorted(directory.glob("alert-observations.jsonl"))
     for r in alerts.records(files):
         if r.get("recordType") != "alertObservation" or r.get("treatmentsKnown") is not True:
             continue
         at = meal.stamp(r["at"])
-        series = context[r.get("sensorID")]
-        series["known"].add(at)
+        known[r.get("sensorID")].add(at)
         for key in ("lastFood", "lastBolus"):
             if r.get(key):
                 t = meal.stamp(r[key])
                 if t <= at:
-                    series[key].add((t, at))
-    return {s: {k: sorted(v) for k, v in series.items()} for s, series in context.items()}
+                    events[key].add((t, at))
+    return TreatmentTimeline({key: sorted(v) for key, v in events.items()},
+                             {s: sorted(v) for s, v in known.items()}, unlocated)
 
 
 def continuous(times, start, end):
@@ -95,7 +128,7 @@ def window(series, start, end):
     return series[bisect_right(series, start):bisect_right(series, end)]
 
 
-def measurement(sensor, context, start, end):
+def measurement(sensor, context, sensor_id, start, end):
     times, samples = sensor
     selected = window(times, start, end)
     if not continuous(selected, start, end) or any(len(samples[t]) != 1 for t in selected):
@@ -103,23 +136,51 @@ def measurement(sensor, context, start, end):
     values = [next(iter(samples[t])) for t in selected]
 
     def later(key):
-        events = window(context.get(key, []), (start + TOL, math.inf), (end, math.inf))
-        return any(seen_at <= end for _, seen_at in events)
+        candidates = window(context.events.get(key, []), (start + TOL, math.inf), (end, math.inf))
+        return any(seen_at <= end for _, seen_at in candidates)
 
+    known = context.coverage_by_sensor.get(sensor_id, [])
     return dict(minimum=min(values), maximum=max(values),
                 later_food=later("lastFood"), later_bolus=later("lastBolus"),
-                treatment_coverage=continuous(window(context.get("known", []), start, end), start, end))
+                unresolved_treatment=context.unlocated or later("unresolved"),
+                treatment_coverage=continuous(window(known, start, end), start, end))
+
+
+def point_errors(sensor, end, committed, curves):
+    # Reuse the same-sensor, gap- and conflict-checked follow-up. Never look
+    # past the window/period to obtain a better match for the last point.
+    times, samples = sensor
+    errors = {}
+    for offset in OFFSETS:
+        target = end - (120 - offset) * 60
+        if target <= committed:
+            continue
+        index = bisect_right(times, target)
+        candidates = [t for t in times[max(0, index - 1):index + 1]
+                      if committed < t <= end and abs(t - target) <= MATCH_SECONDS]
+        if candidates:
+            t = min(candidates, key=lambda x: (abs(x - target), x))
+            actual, = samples[t]
+            errors[offset] = tuple(abs(c[offset // 5] - actual) for c in curves)
+    return errors
 
 
 def score(rows):
     stats = {"n": len(rows)}
-    for key in ("later_food", "later_bolus", "treatment_coverage"):
+    for key in ("later_food", "later_bolus", "treatment_coverage", "unresolved_treatment"):
         stats[key] = sum(r[key] for r in rows)
     for key in ("minimum", "maximum"):
         stats["median_" + key + "_mgdl"] = round(median(r[key] for r in rows), 2) if rows else None
     stats["observed_below_3_9"] = sum(r["minimum"] < alerts.LOW for r in rows)
     if rows and "predicted" in rows[0]:
         stats["median_window_minutes"] = round(median(r["minutes"] for r in rows), 2)
+        stats["absolute_error_by_reference_minute"] = {}
+        for offset in OFFSETS:
+            pairs = [r["errors"][offset] for r in rows if offset in r["errors"]]
+            point = dict(n=len(pairs), unmatched=len(rows) - len(pairs))
+            for i, name in enumerate(("baseline", "scenario")):
+                point[name + "_mae_mgdl"] = round(sum(p[i] for p in pairs) / len(pairs), 2) if pairs else None
+            stats["absolute_error_by_reference_minute"][str(offset)] = point
         for label, limit in (("below_3_9", alerts.LOW), ("below_3_0", 3.0 / 0.0555)):
             counts = Counter()
             for r in rows:
@@ -162,10 +223,12 @@ def historical_context(sensors, context, lo, hi, zone):
                     if values else None)
 
     def seen(kind):
-        return len({t for series in context.values() for t, at in series.get(kind, []) if lo <= t <= at < hi})
+        return len({t for t, at in context.events.get(kind, []) if lo <= t <= at < hi})
 
     return dict(covered_hours=round(hours, 2), cgm=describe(all_values), night_00_to_06=describe(night),
-                alert_treatment_snapshots=sum(lo <= t < hi for c in context.values() for t in c.get("known", [])), distinct_food_times_seen=seen("lastFood") or None,
+                alert_treatment_snapshots=sum(lo <= t < hi for series in context.coverage_by_sensor.values()
+                                              for t in series),
+                distinct_food_times_seen=seen("lastFood") or None,
                 distinct_bolus_times_seen=seen("lastBolus") or None)
 
 
@@ -181,7 +244,7 @@ def report(rows, sensors, context, lo, hi, zone):
         if status != "matched":
             continue
         try:
-            end, minima = predictions(row, start)
+            end, minima, curves = predictions(row, start)
         except (KeyError, TypeError, ValueError, AttributeError):
             exclusions["invalid_pair"] += 1
             continue
@@ -190,19 +253,21 @@ def report(rows, sensors, context, lo, hi, zone):
             if until >= hi:
                 exclusions[name + "_crosses_period"] += 1
                 continue
-            result = measurement(sensors.get(sensor, ([], {})), context.get(sensor, {}), start, until)
+            result = measurement(sensors.get(sensor, ([], {})), context, sensor, start, until)
             if result is None:
                 exclusions[name + "_missing_or_gapped_cgm"] += 1
                 continue
             result["slow"] = row.get("mealKind") == "slow"
             if target is early:
-                result.update(predicted=minima, minutes=(end - start) / 60)
+                result.update(predicted=minima, minutes=(end - start) / 60,
+                              errors=point_errors(sensors[sensor], end, meal.stamp(row["committedAt"]), curves))
             target.append(result)
     return dict(history=historical_context(sensors, context, lo, hi, zone),
                 logged_by_status=dict(statuses), excluded=dict(exclusions),
                 through_reference_plus_120=score(early),
                 early_with_no_later_treatment_seen=score([r for r in early if r["treatment_coverage"]
-                                                         and not r["later_food"] and not r["later_bolus"]]),
+                                                         and not r["later_food"] and not r["later_bolus"]
+                                                         and not r["unresolved_treatment"]]),
                 five_hours_observed=score(late),
                 slow_meal_five_hours_observed=score([r for r in late if r["slow"]]))
 
@@ -210,8 +275,8 @@ def report(rows, sensors, context, lo, hi, zone):
 def evaluate(directory, actual_csv, change_at=None, timezone="Europe/Copenhagen"):
     if not directory.is_dir():
         raise NotADirectoryError(directory)
-    rows, discarded = observations(directory)
-    context = treatment_context(directory, rows)
+    rows, discarded, unresolved = observations(directory)
+    context = treatment_context(directory, rows, unresolved)
     sensors = {sensor: (sorted(samples), samples)
                for (source, sensor), samples in meal.exported_observations(actual_csv).items()
                if source == "sensor:" + sensor}

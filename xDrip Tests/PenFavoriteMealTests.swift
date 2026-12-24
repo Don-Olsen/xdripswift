@@ -229,9 +229,9 @@ import SwiftUI
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = MealPlanMetadataStore(directory: directory)
-        func model() -> PenDoseCalculatorViewModel {
+        func model(profile: PenDoseProfile = .prefilledUnconfirmed) -> PenDoseCalculatorViewModel {
             PenDoseCalculatorViewModel(coreDataManager: core, logJournal: .init(directory: directory),
-                metadataStore: store, profileProvider: { .prefilledUnconfirmed }, sourceReadyOverride: { true },
+                metadataStore: store, profileProvider: { profile }, sourceReadyOverride: { true },
                 automaticallyFillMealDose: true, foodOnly: true)
         }
         let plan = model()
@@ -245,7 +245,15 @@ import SwiftUI
         typed.includeInsulin()
         XCTAssertEqual(typed.insulinToLogText, "1,5")
         XCTAssertFalse(typed.foodOnly)
-        let vm = model()
+        let pending = model()
+        XCTAssertTrue(pending.useScannedFood(meal, original: nil))
+        pending.includeInsulin()
+        XCTAssertFalse(pending.usesAutomaticMealDose)
+        XCTAssertTrue(pending.insulinToLogText.isEmpty)
+        XCTAssertTrue(pending.canLog)
+        var profile = PenDoseProfile.prefilledUnconfirmed
+        XCTAssertTrue(profile.confirm())
+        let vm = model(profile: profile)
         XCTAssertTrue(vm.useScannedFood(meal, original: nil))
         XCTAssertFalse(vm.logFoodFromReview(meal, original: nil, photo: true))
         XCTAssertEqual(vm.carbohydratesText, "12")

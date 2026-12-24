@@ -2,6 +2,36 @@ import Foundation
 import Combine
 import os.log
 
+/// Match the same integer pen steps from typing through persistence on both devices.
+/// A tolerance is only for binary round-off. Never round a typed dose onto another step.
+enum PenDoseStep {
+    static func validBounds(step: Double, maximum: Double) -> Bool {
+        step.isFinite && (0.1...1).contains(step) &&
+            maximum.isFinite && (1...25).contains(maximum)
+    }
+
+    static func count(_ units: Double, step: Double) -> Int? {
+        guard units.isFinite, units >= 0, step.isFinite, step > 0 else { return nil }
+        let ratio = units / step
+        guard let ticks = Int(exactly: ratio.rounded()), ticks > 0 || units == 0,
+              abs(ratio - ratio.rounded()) < 1e-8 else { return nil }
+        return ticks
+    }
+
+    static func isValid(_ units: Double, step: Double) -> Bool {
+        count(units, step: step) != nil
+    }
+
+    static func number(_ text: String) -> Double? {
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard input.range(of: #"^[0-9]+(?:[.][0-9]+)?$"#, options: .regularExpression) != nil,
+              let value = Double(input), value.isFinite,
+              value != 0 || !input.contains(where: { ("1"..."9").contains($0) }) else { return nil }
+        return value
+    }
+}
+
 /// Manual treatment entries have their own WatchConnectivity lifetime. They must not be
 /// scoped to (or discarded with) a Libre sensor connection session.
 enum WatchManualTreatmentMessageKey {
@@ -18,6 +48,8 @@ enum WatchPenMessageKey {
     static let operationID = "watchPenLogOperationID"
     static let stored = "watchPenLogStored"
     static let error = "watchPenLogError"
+    static let reviewRequest = "watchPenReview"
+    static let reviewAccepted = "watchPenReviewAccepted"
     static let calculationRequest = "watchPenCalculate"
     static let calculationResponse = "watchPenCalculation"
     static let calculationError = "watchPenCalculationError"
@@ -30,15 +62,15 @@ struct WatchPenProfileSettings: Codable, Equatable {
     let penStepUnits: Double
     let maximumUnits: Double
     let profileSignature: String
+    var splitEnabled: Bool? = nil
 
     var isValid: Bool {
-        penStepUnits.isFinite && penStepUnits > 0 && maximumUnits.isFinite &&
-            maximumUnits > 0 && maximumUnits >= penStepUnits && !profileSignature.isEmpty
+        PenDoseStep.validBounds(step: penStepUnits, maximum: maximumUnits) && !profileSignature.isEmpty
     }
 
     func accepts(_ units: Double) -> Bool {
         guard isValid, units.isFinite, (0...maximumUnits).contains(units) else { return false }
-        return abs(units / penStepUnits - (units / penStepUnits).rounded()) < 0.0001
+        return PenDoseStep.isValid(units, step: penStepUnits)
     }
 }
 
@@ -50,11 +82,20 @@ struct WatchPenCalculationRequest: Codable, Equatable {
     let pendingReadingIDs: [UUID]
     let latestWatchReadingAt: Date?
     let profileSignature: String
+    /// Missing on older watches, which always coupled slow absorption and splitting.
+    var splitRequested: Bool? = nil
+
+    var hasExplicitMealChoice: Bool {
+        guard let splitRequested else { return false }
+        return !splitRequested || (mealKindRaw == "slow" && carbohydrateGrams > 0)
+    }
 }
 
 /// Every displayed value comes from one calculation on iPhone. A nil suggestion
 /// means unavailable or blocked; it is never presented as an approved 0 E dose.
 struct WatchPenCalculationResponse: Codable, Equatable {
+    static let maximumAge: TimeInterval = 60
+
     let requestID: UUID
     let calculatedAt: Date
     let suggestedUnits: Double?
@@ -70,6 +111,43 @@ struct WatchPenCalculationResponse: Codable, Equatable {
     let pizzaReminderMinutes: Int?
     let profileSignature: String
     let dataSignature: String
+    var limitReached: Bool? = nil
+    var trendMinutes: Int? = nil
+    var profileMismatch: Bool? = nil
+    var splitRequested: Bool? = nil
+    var validUntil: Date? = nil
+
+    /// Status and glucose arrive independently. A backfill can change the
+    /// context without changing the most recent measurement.
+    static func glucoseHistoryChanged(previousDates: [Double], previousValues: [Double],
+                                      dates: [Double], values: [Double]) -> Bool {
+        previousDates != dates || previousValues != values
+    }
+
+    static func trendArrow(_ change: Double?) -> String {
+        guard let change, change.isFinite else { return "" }
+        return change > 0 ? " ↑" : change < 0 ? " ↓" : " →"
+    }
+
+    /// The same gate protects display, copying and final confirmation. Older phones
+    /// cannot vouch for the split choice or the active profile interval.
+    func checkedUnits(for request: WatchPenCalculationRequest,
+                      profile: WatchPenProfileSettings?, signature: String?, at now: Date) -> Double? {
+        guard request.requestID == requestID, request.hasExplicitMealChoice,
+              request.splitRequested == splitRequested,
+              request.profileSignature == profileSignature,
+              let profile, profile.profileSignature == profileSignature,
+              !dataSignature.isEmpty, signature == dataSignature,
+              let validUntil, now >= calculatedAt, now < validUntil,
+              now.timeIntervalSince(calculatedAt) < Self.maximumAge,
+              safetyRaw == "checked", unavailableReason == nil,
+              let suggestedUnits, profile.accepts(suggestedUnits) else { return nil }
+        if splitRequested == true {
+            guard profile.splitEnabled == true, pizzaNowUnits == suggestedUnits,
+                  let pizzaReminderMinutes, pizzaReminderMinutes > 0 else { return nil }
+        } else if pizzaNowUnits != nil || pizzaReminderMinutes != nil { return nil }
+        return suggestedUnits
+    }
 }
 
 struct WatchBolusOperation: Codable, Equatable, Identifiable {

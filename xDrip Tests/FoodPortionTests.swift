@@ -249,6 +249,25 @@ import SwiftUI
         XCTAssertNil(repeated.reviewedMeal())
     }
 
+    func testSavedWeightSourceSurvivesReuseWithoutInventingASecondWeighing() throws {
+        var draft = FoodReview(label: .init(), meals: [], items: [.init(name: "Æble, råt", estimatedGrams: 150)])
+        let photo = try XCTUnwrap(draft.reviewedMeal()?.food)
+        let decoded = try JSONDecoder().decode(FoodPortion.self, from: JSONEncoder().encode(photo))
+        var reused = FoodLine(try XCTUnwrap(decoded.parts.first))
+        XCTAssertEqual(reused.part?.source, .photo)
+        reused.quantity = "135"
+        XCTAssertEqual(reused.part?.source, .edited)
+        draft.lines[0].quantity = "120"
+        draft.lines[0].confirmTypedWeight()
+        let weighed = try XCTUnwrap(draft.lines[0].part)
+        XCTAssertEqual(weighed.source, .weighed)
+        let reopened = FoodLine(weighed)
+        XCTAssertNil(reopened.weighing)
+        XCTAssertEqual(reopened.part?.source, .weighed)
+        let oldPart = FoodPortion.Part(name: weighed.name, basis: weighed.basis, quantity: weighed.quantity)
+        XCTAssertNil(try JSONDecoder().decode(FoodPortion.Part.self, from: JSONEncoder().encode(oldPart)).source)
+    }
+
     func testShownPortionSourceAndPrecisionFollowTheSelectedAmount() throws {
         var draft = FoodReview(label: .init(), meals: [], items: [.init(name: "Æble, råt", estimatedGrams: 150)])
         XCTAssertEqual(draft.lines[0].portionSource, .photo)

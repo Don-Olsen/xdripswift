@@ -181,6 +181,46 @@ enum RootHomeForecastFreshness {
     }
 }
 
+/// One optional shortcut underneath the normal controls. A request to review
+/// quick carbohydrates takes precedence over repeating an ordinary meal.
+struct RootHomeRepeatMealButton: View {
+    let meal: YesterdayMealShortcut
+    let currentReading: GlucoseForecastSample?
+    let open: () -> Void
+    @ObservedObject private var help = HomeCarbohydrateMonitor.shared
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if let name = MealPlanMetadata.displayName(meal.mealName), help.grams(for: currentReading) == nil {
+            Button(action: open) {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.uturn.forward.circle.fill")
+                        .font(.title2).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Gentag \(name)").font(.subheadline.weight(.semibold))
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        Text("\(PenDoseDisplayFormatter.carbs(meal.grams)) g kulhydrat")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 4)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .privacySensitive()
+            .accessibilityHint("Åbner måltidet som en kladde med en ny beregning. Tidligere insulin følger ikke med.")
+            .accessibilityIdentifier("home.repeatMeal")
+        }
+    }
+}
+
 /// Native SwiftUI home screen.
 ///
 /// This view owns presentation-level state and chart scrolling state. RootTabView owns its
@@ -274,6 +314,8 @@ struct RootHomeView: View {
         case reviewed(PenDoseCalculatorViewModel)
     }
     @State private var foodLaunch: FoodLaunch?
+    @State private var repeatMeal = RootHomeRepeatMeal()
+    @State private var repeatMealChanged = false
     @State private var foodSaveNotice: String?
     @State private var penCalculatorSheetVisible = false
     @State private var calculatorApplicationIsActive = UIApplication.shared.applicationState == .active
@@ -860,6 +902,7 @@ struct RootHomeView: View {
     @ViewBuilder private func phoneContent(size: CGSize) -> some View {
         let needsStatusSpace = !state.controls.alarmPauses.isEmpty || sensorHealthIssueManager.visibleIssue != nil
         let needsRoom = dynamicTypeSize >= .xxLarge || size.height < 700 || needsStatusSpace
+            || (repeatMeal.meal != nil && size.height < 770)
             || (expandedStatistics && state.visibility.showsStatistics && size.height < 830)
         if needsRoom {
             ScrollView {
@@ -892,12 +935,27 @@ struct RootHomeView: View {
                     RootHomeLoopView(state: loop, actions: actions)
                 }
                 if showsCalculatorShortcut(loop) {
+                    let key = repeatMealKey
                     RootHomeEntryActions(openCalculator: { showsPenCalculator = true },
                                          openFoodCamera: openFoodCamera,
                                          openMeals: openMeals,
                                          longPressFeedback: actions.toolbarLongPressActivated,
                                          currentReading: state.isScreenLocked || !scrollCoordinator.isShowingCurrentTimeRange
                                             ? nil : state.glucose.currentReading)
+                        .task(id: key) {
+                            guard !Task.isCancelled, let key, repeatMeal.key != key else { return }
+                            repeatMeal.refresh(for: key) {
+                                RootHomeRepeatMeal.candidate(in: newMealCalculator(), at: .now)
+                            }
+                        }
+                        .alert("Måltidet er ændret", isPresented: $repeatMealChanged) {
+                            Button("OK", role: .cancel) {}
+                        } message: { Text("Tjek den aktuelle portion, før du vælger igen.") }
+                    if let key, repeatMeal.key == key, let meal = repeatMeal.meal {
+                        RootHomeRepeatMealButton(meal: meal, currentReading: state.glucose.currentReading) {
+                            openRepeatedMeal(meal, key: key)
+                        }
+                    }
                 } else if loop.isHistorical && !state.isScreenLocked {
                     Button(action: resetChartsToNow) {
                         Label(RootHomeText.label("homeReturnToNow", "Back to now"), systemImage: "clock.arrow.circlepath")
@@ -1531,6 +1589,36 @@ struct RootHomeView: View {
     private var startsInLibrary: Bool {
         if case .library = foodLaunch { return true }
         return false
+    }
+
+    private var repeatMealKey: RootHomeRepeatMeal.Key? {
+        guard forecastHomeIsVisible, scenePhase == .active, calculatorApplicationIsActive,
+              UIApplication.shared.isProtectedDataAvailable, !state.isScreenLocked, !state.usesScreenLockNightLayout,
+              scrollCoordinator.isShowingCurrentTimeRange, !showsPenCalculator, !penCalculatorSheetVisible,
+              !showsCartridgeDetails, penCalculatorQuickActionRequest == nil,
+              !TherapyMetricsManager.shared.hasUncommittedTreatmentChanges else { return nil }
+        return .init(now: homePresentationTime, calendar: .current,
+                     treatments: TherapyMetricsManager.shared.treatmentChangeRevision,
+                     metadata: MealPlanMetadataStore.shared.revision, source: healthTherapySelectionSignature)
+    }
+
+    private func newMealCalculator() -> PenDoseCalculatorViewModel {
+        PenDoseCalculatorViewModel(coreDataManager: coreDataManager,
+            automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true)
+    }
+
+    private func openRepeatedMeal(_ meal: YesterdayMealShortcut, key: RootHomeRepeatMeal.Key) {
+        guard repeatMealKey == key, repeatMeal.meal == meal, showsTherapyRow(state.loop),
+              showsCalculatorShortcut(state.loop), foodLaunch == nil, !opensCalculatorForCartridgeChange,
+              HomeCarbohydrateMonitor.shared.grams(for: state.glucose.currentReading) == nil else { return }
+        let model = newMealCalculator()
+        guard RootHomeRepeatMeal.prepare(meal, in: model, core: coreDataManager, at: .now) else {
+            repeatMeal = RootHomeRepeatMeal()
+            repeatMealChanged = true
+            return
+        }
+        foodLaunch = .reviewed(model)
+        showsPenCalculator = true
     }
 
     private func openMeals() {

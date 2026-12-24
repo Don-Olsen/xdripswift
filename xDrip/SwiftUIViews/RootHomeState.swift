@@ -6,10 +6,62 @@
 //  Copyright © 2026 Johan Degraeve. All rights reserved.
 //
 
+import CoreData
 import Foundation
 import SwiftUI
 
 // MARK: - Presentation State
+
+/// Cache just the displayed meal. A calculator and its insulin entry never survive here.
+struct RootHomeRepeatMeal {
+    struct Key: Equatable {
+        let halfHour: Int
+        let calendar: Calendar
+        let treatments: Int
+        let metadata: UInt
+        let source: String
+
+        init(now: Date, calendar: Calendar, treatments: Int, metadata: UInt, source: String) {
+            let day = calendar.startOfDay(for: now)
+            halfHour = Int(day.addingTimeInterval(floor(now.timeIntervalSince(day) / 1800) * 1800).timeIntervalSince1970)
+            self.calendar = calendar
+            self.treatments = treatments
+            self.metadata = metadata
+            self.source = source
+        }
+    }
+
+    private(set) var key: Key?
+    private(set) var meal: YesterdayMealShortcut?
+
+    mutating func refresh(for next: Key, load: () -> YesterdayMealShortcut?) {
+        guard key != next else { return }
+        key = next
+        meal = load()
+    }
+
+    /// Use the same first named choice as the calculator. Its ranked alternatives
+    /// already exclude yesterday's match and take time of day and frequency into account.
+    @MainActor static func candidate(in model: PenDoseCalculatorViewModel, at now: Date) -> YesterdayMealShortcut? {
+        guard model.storageGateState == .ready else { return nil }
+        model.refreshYesterdayMeal(now: now)
+        return ([model.yesterdayMeal].compactMap { $0 } + model.suggestedMeals).first {
+            MealPlanMetadata.displayName($0.mealName) != nil && $0.originalMealUUID?.isEmpty == false &&
+                !$0.objectID.isTemporaryID && $0.kind != .fast && $0.grams > 0 && $0.grams <= 500
+        }
+    }
+
+    /// Reopen the exact saved entry via the diary's validation path. This restores
+    /// its ingredients, never a linked bolus. A stale selection opens no draft.
+    @MainActor static func prepare(_ displayed: YesterdayMealShortcut, in model: PenDoseCalculatorViewModel,
+                                   core: CoreDataManager, at now: Date) -> Bool {
+        guard model.insulinToLogText.isEmpty, model.carbohydratesText.isEmpty,
+              candidate(in: model, at: now) == displayed,
+              let entry = TreatmentEntryAccessor(coreDataManager: core).getTreatment(objectID: displayed.objectID),
+              model.useDiaryMeal(entry, now: now), model.repeatedMeal == displayed else { return false }
+        return true
+    }
+}
 
 /// Home-only formatting. Shared readings and therapy payloads keep their existing representation.
 enum RootHomeNumberFormatting {

@@ -211,7 +211,8 @@ final class WatchStateModel: NSObject, ObservableObject {
     @Published private(set) var watchPenIsCalculating = false
     private var watchPenDataSignature: String?
     private var watchPenRequestID: UUID?
-    private var watchPenRequestInput: (carbs: Double, meal: String)?
+    private var watchPenRequestInput: WatchPenCalculationRequest?
+    @Published private(set) var watchPenReviewID: UUID?
     private var bolusDirectSendInFlight = Set<UUID>()
     private var lastBolusSendAt: [UUID: Date] = [:]
     private var bolusRetryScheduled = false
@@ -1458,6 +1459,7 @@ final class WatchStateModel: NSObject, ObservableObject {
             clearDirectReadingPresentation()
         }
 
+        if isShowingDirectLibreReading { invalidateWatchPenCalculation() }
         libreWatchCalibrationSnapshot = snapshot
         LibreWatchSessionStore.saveCalibration(snapshot)
         recalculateDirectPresentation()
@@ -1508,6 +1510,7 @@ final class WatchStateModel: NSObject, ObservableObject {
     }
 
     private func clearDirectReadingPresentation() {
+        if isShowingDirectLibreReading || !directReadingHistory.isEmpty { invalidateWatchPenCalculation() }
         let directDates = Set(directReadingHistory.map(\.receivedAt))
         let retained = zip(bgReadingDates, bgReadingValues).filter { !directDates.contains($0.0) }
         bgReadingDates = retained.map { $0.0 }
@@ -1992,15 +1995,12 @@ final class WatchStateModel: NSObject, ObservableObject {
                 invalidateWatchPenCalculation()
                 return
             }
-            if watchPenProfileSettings?.profileSignature != settings.profileSignature {
-                invalidateWatchPenCalculation()
-            }
+            if watchPenProfileSettings != settings { invalidateWatchPenCalculation() }
             watchPenProfileSettings = settings
             UserDefaults.standard.set(data, forKey: watchPenSettingsStorageKey)
         }
         if let signature = dictionary[WatchPenMessageKey.dataSignature] as? String {
-            let changedDuringRequest = watchPenRequestID != nil &&
-                watchPenDataSignature != nil && watchPenDataSignature != signature
+            let changedDuringRequest = watchPenRequestID != nil && watchPenDataSignature != signature
             watchPenDataSignature = signature
             if changedDuringRequest {
                 invalidateWatchPenCalculation()
@@ -2016,34 +2016,64 @@ final class WatchStateModel: NSObject, ObservableObject {
     func invalidateWatchPenCalculation() {
         watchPenRequestID = nil
         watchPenRequestInput = nil
+        watchPenReviewID = nil
         watchPenCalculation = nil
+        watchPenCalculationIssue = nil
         watchPenIsCalculating = false
     }
 
-    func currentWatchPenSuggestion(carbohydrateGrams: Double, mealKindRaw: String,
+    func currentWatchPenSuggestion(carbohydrateGrams: Double, mealKindRaw: String, split: Bool,
                                    at now: Date = Date()) -> Double? {
-        guard let calculation = watchPenCalculation,
-              let requested = watchPenRequestInput,
-              requested.carbs == carbohydrateGrams, requested.meal == mealKindRaw,
-              now.timeIntervalSince(calculation.calculatedAt) >= 0,
-              now.timeIntervalSince(calculation.calculatedAt) <= 120,
-              calculation.profileSignature == watchPenProfileSettings?.profileSignature,
-              watchPenDataSignature == nil || calculation.dataSignature == watchPenDataSignature,
-              calculation.unavailableReason == nil else { return nil }
-        return calculation.suggestedUnits
+        guard phoneIsReachable, let request = watchPenRequestInput,
+              request.carbohydrateGrams == carbohydrateGrams, request.mealKindRaw == mealKindRaw,
+              request.splitRequested == split else { return nil }
+        return watchPenCalculation?.checkedUnits(for: request, profile: watchPenProfileSettings,
+                                                  signature: watchPenDataSignature, at: now)
+    }
+
+    /// Recheck a copied suggestion directly with the phone. Each tap owns a
+    /// separate token so a delayed reply cannot authorize a different action.
+    func reviewWatchPenSuggestion(requestID: UUID, onCurrent: @escaping () -> Void) {
+        guard watchPenReviewID == nil, let result = watchPenCalculation, result.requestID == requestID,
+              let request = watchPenRequestInput, phoneIsReachable,
+              result.checkedUnits(for: request, profile: watchPenProfileSettings,
+                                  signature: watchPenDataSignature, at: Date()) != nil else { return }
+        let reviewID = UUID()
+        watchPenReviewID = reviewID
+        let finish: (Bool) -> Void = { [weak self] accepted in
+            DispatchQueue.main.async {
+                guard let self, self.watchPenReviewID == reviewID else { return }
+                self.watchPenReviewID = nil
+                guard accepted, self.phoneIsReachable, self.watchPenCalculation?.requestID == requestID,
+                      result.checkedUnits(for: request, profile: self.watchPenProfileSettings,
+                                          signature: self.watchPenDataSignature, at: Date()) != nil else {
+                    self.invalidateWatchPenCalculation()
+                    self.watchPenCalculationIssue = "Forslaget kunne ikke bekræftes. Beregn igen."
+                    return
+                }
+                onCurrent()
+            }
+        }
+        session.sendMessage([WatchPenMessageKey.reviewRequest: reviewID.uuidString,
+                             WatchPenMessageKey.dataSignature: result.dataSignature],
+            replyHandler: { reply in
+                finish(reply[WatchPenMessageKey.reviewAccepted] as? String == reviewID.uuidString)
+            }, errorHandler: { _ in finish(false) })
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { finish(false) }
     }
 
     func expireWatchPenSuggestionIfNeeded(at now: Date = Date()) {
         guard let calculation = watchPenCalculation,
-              calculation.suggestedUnits != nil,
-              now.timeIntervalSince(calculation.calculatedAt) > 120 else { return }
+              !phoneIsReachable || now < calculation.calculatedAt ||
+              now.timeIntervalSince(calculation.calculatedAt) >= WatchPenCalculationResponse.maximumAge ||
+              (calculation.suggestedUnits != nil && now >= (calculation.validUntil ?? calculation.calculatedAt))
+        else { return }
         invalidateWatchPenCalculation()
         watchPenCalculationIssue = "Forslaget er udløbet. Tryk Beregn igen."
     }
 
-    func calculateWatchPenDose(carbohydrateGrams: Double, mealKindRaw: String) {
+    func calculateWatchPenDose(carbohydrateGrams: Double, mealKindRaw: String, split: Bool) {
         invalidateWatchPenCalculation()
-        watchPenCalculationIssue = nil
         guard carbohydrateGrams.isFinite, (0...500).contains(carbohydrateGrams),
               ["fast", "normal", "slow"].contains(mealKindRaw) else {
             watchPenCalculationIssue = "Indtast 0–500 g kulhydrat."
@@ -2074,13 +2104,13 @@ final class WatchStateModel: NSObject, ObservableObject {
                 $0.reading != nil && $0.sessionID == libreWatchDirectSession?.id
             }.map(\.id),
             latestWatchReadingAt: libreWatchOwnership == .watch ? directReadingHistory.first?.receivedAt : nil,
-            profileSignature: settings.profileSignature)
-        guard let data = try? JSONEncoder().encode(request) else {
+            profileSignature: settings.profileSignature, splitRequested: split)
+        guard request.hasExplicitMealChoice, let data = try? JSONEncoder().encode(request) else {
             watchPenCalculationIssue = "Kunne ikke sende beregningsanmodningen."
             return
         }
         watchPenRequestID = request.requestID
-        watchPenRequestInput = (carbohydrateGrams, mealKindRaw)
+        watchPenRequestInput = request
         watchPenIsCalculating = true
         session.sendMessage([WatchPenMessageKey.calculationRequest: data], replyHandler: { [weak self] reply in
             DispatchQueue.main.async {
@@ -2117,17 +2147,30 @@ final class WatchStateModel: NSObject, ObservableObject {
             watchPenRequestID = nil
             return
         }
+        guard result.splitRequested == request.splitRequested, result.validUntil != nil else {
+            invalidateWatchPenCalculation()
+            watchPenCalculationIssue = "Opdatér appen på iPhone for at beregne."
+            return
+        }
         watchPenDataSignature = result.dataSignature
         watchPenCalculation = result
-        watchPenCalculationIssue = result.unavailableReason
         watchPenRequestID = nil
+        expireWatchPenSuggestionIfNeeded()
     }
 
     /// The user has already confirmed the frozen quantities in the Watch alert.
     @discardableResult
     func recordWatchBolus(carbohydrateGrams: Double, insulinUnits: Double,
-                          mealKindRaw: String, manualWithoutCurrentSuggestion: Bool,
+                          mealKindRaw: String, split: Bool, copiedRequestID: UUID?,
                           at recordedAt: Date = Date()) -> Bool {
+        if let copiedRequestID {
+            guard watchPenCalculation?.requestID == copiedRequestID,
+                  currentWatchPenSuggestion(carbohydrateGrams: carbohydrateGrams, mealKindRaw: mealKindRaw,
+                                             split: split, at: recordedAt) == insulinUnits else {
+                watchPenCalculationIssue = "Forslaget er ændret. Beregn igen."
+                return false
+            }
+        }
         guard recoverTreatmentQueueIfNeeded() else { return false }
         if let uncertain = uncertainBolusWrite {
             guard uncertain.verified else { return false }
@@ -2141,8 +2184,9 @@ final class WatchStateModel: NSObject, ObservableObject {
         let operation = WatchBolusOperation(operationID: UUID(), insulinID: UUID(), carbsID: UUID(),
             recordedAt: recordedAt, insulinUnits: insulinUnits, carbohydrateGrams: carbohydrateGrams,
             mealKindRaw: mealKindRaw,
-            pizzaReminderRequested: phoneIsReachable && carbohydrateGrams > 0 && mealKindRaw == "slow",
-            manualWithoutCurrentSuggestion: manualWithoutCurrentSuggestion,
+            pizzaReminderRequested: split && phoneIsReachable && watchPenProfileSettings?.splitEnabled == true &&
+                carbohydrateGrams > 0 && mealKindRaw == "slow",
+            manualWithoutCurrentSuggestion: insulinUnits > 0 && copiedRequestID == nil,
             penStepUnits: frozenProfile?.penStepUnits, maximumUnits: frozenProfile?.maximumUnits,
             profileSignature: frozenProfile?.profileSignature,
             allowsMealQuietStart: phoneIsReachable && pendingBolusOperations.isEmpty &&
@@ -2827,6 +2871,15 @@ final class WatchStateModel: NSObject, ObservableObject {
                   allowUnscopedPhoneSession: libreWatchOwnership == .iphone)
         else { return false }
 
+        // A positive phone reply may be in flight while only the glucose stream
+        // changes. Revoke both request IDs before publishing the replacement.
+        if !restoring, watchPenRequestID != nil || watchPenCalculation != nil,
+           WatchPenCalculationResponse.glucoseHistoryChanged(
+               previousDates: bgReadingDatesAsDouble, previousValues: bgReadingValues,
+               dates: dates, values: values) {
+            invalidateWatchPenCalculation()
+            watchPenCalculationIssue = "Målingerne er ændret. Beregn igen."
+        }
         bgReadingDatesAsDouble = dates
         bgReadingDates = dates.map(Date.init(timeIntervalSince1970:))
         bgReadingValues = values
@@ -3039,8 +3092,13 @@ extension WatchStateModel: WCSessionDelegate {
         }
     }
 
-    func sessionReachabilityDidChange(_: WCSession) {
+    func sessionReachabilityDidChange(_ session: WCSession) {
+        // A brief outage may already be over when main processes this callback.
+        let disconnected = !session.isReachable
         DispatchQueue.main.async {
+            if disconnected || !self.phoneIsReachable {
+                self.invalidateWatchPenCalculation()
+            }
             self.retryOfflineTakeoverReconciliation()
             self.retryPendingPhoneReturn()
             self.synchronizeLocalAlarmState()

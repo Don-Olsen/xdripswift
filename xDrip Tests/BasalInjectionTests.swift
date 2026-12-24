@@ -1083,7 +1083,8 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         let journal = PenDoseLogJournal(directory: directory)
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let result = PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 2.5,
-            carbohydrateGrams: 32, mealKind: .slow, plannedDate: nil, now: now, journal: journal)
+            carbohydrateGrams: 32, mealKind: .slow, plannedDate: nil, now: now, journal: journal,
+            penSettings: PenDoseProfile.prefilledUnconfirmed.settings)
         guard case .success(let receipt) = result else {
             return XCTFail("A valid user-confirmed treatment must save locally")
         }
@@ -1295,6 +1296,7 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         let result = PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 4,
             carbohydrateGrams: 45, mealKind: .slow, plannedDate: plannedAt,
             operation: operation, now: loggedAt, journal: journal,
+            penSettings: PenDoseProfile.prefilledUnconfirmed.settings,
             pizzaSettings: pizza, metadataStore: store)
         guard case .success = result else { return XCTFail("Planned 🍕 treatment should save") }
         let initial = try XCTUnwrap(store.metadata(for: operation.mealUUID))
@@ -1337,7 +1339,8 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         let plannedAt = now.addingTimeInterval(20 * 60)
         let result = PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 2,
             carbohydrateGrams: 30, mealKind: .normal, plannedDate: plannedAt,
-            operation: operation, now: now, journal: journal, metadataStore: store)
+            operation: operation, now: now, journal: journal,
+            penSettings: PenDoseProfile.prefilledUnconfirmed.settings, metadataStore: store)
         guard case .success = result else { return XCTFail("Planned meal should save") }
         let entries = TreatmentEntryAccessor(coreDataManager: core).getLatestTreatments(howOld: nil)
         let meal = try XCTUnwrap(entries.first { $0.localTreatmentUUID == operation.mealUUID })
@@ -1361,7 +1364,8 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         let now = Date()
         let result = PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 3,
             carbohydrateGrams: 35, mealKind: .normal, plannedDate: now.addingTimeInterval(20 * 60),
-            operation: operation, now: now, journal: journal, metadataStore: store)
+            operation: operation, now: now, journal: journal,
+            penSettings: PenDoseProfile.prefilledUnconfirmed.settings, metadataStore: store)
         guard case .success = result else { return XCTFail("Planned meal should save") }
         let entries = TreatmentEntryAccessor(coreDataManager: core).getLatestTreatments(howOld: nil)
         let bolus = try XCTUnwrap(entries.first { $0.localTreatmentUUID == operation.bolusUUID })
@@ -1386,7 +1390,8 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         let now = Date()
         let result = PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 2,
             carbohydrateGrams: 25, mealKind: .slow, plannedDate: now.addingTimeInterval(15 * 60),
-            operation: operation, now: now, journal: journal, metadataStore: store,
+            operation: operation, now: now, journal: journal,
+            penSettings: PenDoseProfile.prefilledUnconfirmed.settings, metadataStore: store,
             saveOverride: {
                 guard core.saveChangesSynchronously() else { return false }
                 let url = directory.appendingPathComponent("PenDose/MealPlans/\(operation.mealUUID).json")
@@ -1488,6 +1493,7 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         let logged = PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 2,
             carbohydrateGrams: 45, mealKind: .slow, plannedDate: nil,
             operation: operation, now: now, journal: journal,
+            penSettings: PenDoseProfile.prefilledUnconfirmed.settings,
             pizzaSettings: pizza, metadataStore: store)
         guard case .success = logged else { return XCTFail("Pizza treatment should save") }
         let originalDue = try XCTUnwrap(store.metadata(for: operation.mealUUID)?.pizzaReminderAt)
@@ -1555,6 +1561,7 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         let vm = PenDoseCalculatorViewModel(coreDataManager: core,
             logJournal: PenDoseLogJournal(directory: directory),
             metadataStore: MealPlanMetadataStore(directory: directory),
+            profileProvider: { .prefilledUnconfirmed },
             sourceReadyOverride: { true },
             snapshotProvider: { _, _ in .failure(.missingGlucose) })
         vm.insulinToLogText = "2,0"
@@ -1630,7 +1637,8 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         let operation = PenDoseLogOperation(bolusUUID: UUID().uuidString, mealUUID: UUID().uuidString)
         let uncertain = PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 2,
             carbohydrateGrams: 24, mealKind: .normal, plannedDate: nil,
-            operation: operation, now: now, journal: journal, saveOverride: { false })
+            operation: operation, now: now, journal: journal,
+            penSettings: PenDoseProfile.prefilledUnconfirmed.settings, saveOverride: { false })
         guard case .failure(.storageFailed) = uncertain else {
             return XCTFail("An unconfirmed save must not produce a success receipt")
         }
@@ -1641,13 +1649,15 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         XCTAssertFalse(reopenedSameProcess.canLog)
         let differentOperation = PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 2,
             carbohydrateGrams: 24, mealKind: .normal, plannedDate: nil,
-            operation: PenDoseLogOperation(), now: now, journal: journal)
+            operation: PenDoseLogOperation(), now: now, journal: journal,
+            penSettings: PenDoseProfile.prefilledUnconfirmed.settings)
         guard case .failure(.storageFailed) = differentOperation else {
             return XCTFail("A new ID must be blocked while the prior save is uncertain")
         }
         let retried = PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 2,
             carbohydrateGrams: 24, mealKind: .normal, plannedDate: nil,
-            operation: operation, now: now, journal: journal)
+            operation: operation, now: now, journal: journal,
+            penSettings: PenDoseProfile.prefilledUnconfirmed.settings)
         guard case .success = retried else { return XCTFail("Retry with the same IDs should save") }
         let entries = TreatmentEntryAccessor(coreDataManager: core).getLatestTreatments(howOld: nil)
         XCTAssertEqual(entries.count, 2)
@@ -1677,6 +1687,7 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         let uncertain = PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 1,
             carbohydrateGrams: 12, mealKind: .normal, plannedDate: nil,
             operation: operation, now: now, journal: first,
+            penSettings: PenDoseProfile.prefilledUnconfirmed.settings,
             saveOverride: { core.saveChangesSynchronously() && false })
         guard case .failure(.storageFailed) = uncertain else { return XCTFail() }
         let afterRestart = PenDoseLogJournal(directory: directory, processToken: "second")
@@ -1895,7 +1906,8 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         XCTAssertTrue(core.saveChangesSynchronously())
         XCTAssertEqual(journal.recoveryState(coreDataManager: core), .awaitingRestart)
         let second = PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 2,
-            carbohydrateGrams: 0, mealKind: .normal, plannedDate: nil, journal: journal)
+            carbohydrateGrams: 0, mealKind: .normal, plannedDate: nil, journal: journal,
+            penSettings: PenDoseProfile.prefilledUnconfirmed.settings)
         guard case .failure(.storageFailed) = second else {
             return XCTFail("Uncertain deletion must block a new dose")
         }

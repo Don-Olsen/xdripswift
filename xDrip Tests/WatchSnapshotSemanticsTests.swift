@@ -1139,7 +1139,7 @@ final class WatchPenConfigurationSignatureCacheTests: XCTestCase {
            decoded.version == PenDoseProfile.schemaVersion, decoded.settings.isValid {
             profile = decoded
         } else {
-            profile = .prefilledUnconfirmed
+            profile = .unconfigured
         }
         let pizza = PizzaSplitSettings.load(defaults: defaults)
         return [WatchPenPhoneService.profileSignature(profile), String(pizza.isEnabled),
@@ -1254,8 +1254,10 @@ final class WatchPenConfigurationSignatureCacheTests: XCTestCase {
         }
         for (index, payload) in payloads.enumerated() {
             defaults.set(payload, forKey: PenDoseProfile.storageKey)
-            XCTAssertEqual(PenDoseProfile.load(data: payload), .prefilledUnconfirmed)
-            XCTAssertEqual(PenDoseProfile.load(defaults: defaults), .prefilledUnconfirmed)
+            XCTAssertEqual(PenDoseProfile.load(data: payload), .unconfigured)
+            XCTAssertEqual(PenDoseProfile.load(defaults: defaults), .unconfigured)
+            XCTAssertFalse(PenDoseProfile.load(defaults: defaults).isConfirmed)
+            XCTAssertFalse(PenDoseProfile.load(defaults: defaults).settings.isValid)
             let signature = cache.signature(defaults: defaults)
             XCTAssertEqual(signature, uncachedSignature(defaults: defaults))
             XCTAssertEqual(signature.components(separatedBy: "|").first, "")
@@ -1368,5 +1370,144 @@ final class WatchPenConfigurationSignatureCacheTests: XCTestCase {
         XCTAssertEqual(cache.signature(defaults: firstDefaults), first)
         XCTAssertEqual(cache.signature(defaults: firstDefaults), first)
         XCTAssertEqual(builds, 3)
+    }
+}
+
+final class WatchPenReviewTests: XCTestCase {
+    @MainActor func testPhoneRevokesWatchReviewOnBackfillCorrectionAndDeletion() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let context = core.mainManagedObjectContext
+        let revision = WatchPenGlucoseRevision(core: core)
+        let latest = BgReading(timeStamp: now, sensor: nil, calibration: nil, rawData: 125,
+            deviceName: "Synthetic", nsManagedObjectContext: context)
+        latest.calculatedValue = 125
+        try context.save()
+        let initial = revision.token
+        XCTAssertEqual(revision.token, initial)
+        let earlier = BgReading(timeStamp: now.addingTimeInterval(-300), sensor: nil, calibration: nil,
+            rawData: 120, deviceName: "Synthetic", nsManagedObjectContext: context)
+        earlier.calculatedValue = 120
+        try context.save()
+        let backfilled = revision.token
+        XCTAssertNotEqual(backfilled, initial)
+        earlier.calculatedValue = 121
+        try context.save()
+        let corrected = revision.token
+        XCTAssertNotEqual(corrected, backfilled)
+        context.delete(earlier)
+        try context.save()
+        XCTAssertNotEqual(revision.token, corrected)
+        XCTAssertEqual(latest.calculatedValue, 125)
+    }
+
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let id = UUID()
+    private let settings = WatchPenProfileSettings(penStepUnits: 0.5, maximumUnits: 10,
+        profileSignature: "test-profile", splitEnabled: true)
+
+    private func request(split: Bool? = false, meal: String = "slow", id: UUID? = nil) -> WatchPenCalculationRequest {
+        WatchPenCalculationRequest(requestID: id ?? self.id, carbohydrateGrams: 20,
+            mealKindRaw: meal, pendingTreatmentIDs: [], pendingReadingIDs: [],
+            latestWatchReadingAt: nil, profileSignature: "test-profile", splitRequested: split)
+    }
+
+    private func response(safety: String? = "checked", units: Double? = 1.5,
+                          split: Bool? = false) -> WatchPenCalculationResponse {
+        WatchPenCalculationResponse(requestID: id, calculatedAt: now,
+            suggestedUnits: units, glucoseMgdl: 134, glucoseMeasuredAt: now,
+            glucoseTrendMgdl: 2, iobUnits: 0, cobGrams: 0,
+            safetyRaw: safety, safetyReason: nil, unavailableReason: nil,
+            pizzaNowUnits: split == true ? units : nil,
+            pizzaReminderMinutes: split == true ? 90 : nil,
+            profileSignature: "test-profile", dataSignature: "context",
+            splitRequested: split, validUntil: now.addingTimeInterval(60))
+    }
+
+    func testOnlyCheckedCurrentSuggestionsMayBeUsed() {
+        for status: String? in [nil, "forecastUnchecked", "eatFirst", "eatFirstForecastUnchecked",
+                               "blockedCurrentLow", "blockedForecastLow", "futureStatus"] {
+            XCTAssertNil(response(safety: status).checkedUnits(for: request(), profile: settings,
+                signature: "context", at: now))
+        }
+        let answer = response()
+        XCTAssertEqual(answer.checkedUnits(for: request(), profile: settings, signature: "context", at: now), 1.5)
+        XCTAssertNil(answer.checkedUnits(for: request(id: UUID()), profile: settings, signature: "context", at: now))
+        XCTAssertNil(answer.checkedUnits(for: request(), profile: nil, signature: "context", at: now))
+        XCTAssertNil(answer.checkedUnits(for: request(), profile: settings, signature: "new-walk", at: now))
+        XCTAssertNil(answer.checkedUnits(for: request(), profile: settings, signature: nil, at: now))
+        XCTAssertEqual(answer.checkedUnits(for: request(), profile: settings, signature: "context",
+            at: now.addingTimeInterval(59.99)), 1.5)
+        for age in [-0.1, 60, 61, 120] {
+            XCTAssertNil(answer.checkedUnits(for: request(), profile: settings, signature: "context",
+                at: now.addingTimeInterval(age)))
+        }
+        for invalid: Double? in [nil, -1, 1.500005, 11, .nan] {
+            XCTAssertNil(response(units: invalid).checkedUnits(for: request(), profile: settings, signature: "context", at: now))
+        }
+        var priorPhone = answer
+        priorPhone.validUntil = nil
+        XCTAssertNil(priorPhone.checkedUnits(for: request(), profile: settings, signature: "context", at: now))
+    }
+
+    func testSlowMealDoesNotImplySplitAndOlderPeersRequireReview() throws {
+        for split in [true, false] {
+            let input = try JSONDecoder().decode(WatchPenCalculationRequest.self,
+                from: JSONEncoder().encode(request(split: split)))
+            let answer = try JSONDecoder().decode(WatchPenCalculationResponse.self,
+                from: JSONEncoder().encode(response(split: split)))
+            XCTAssertEqual(answer.checkedUnits(for: input, profile: settings, signature: "context", at: now), 1.5)
+            XCTAssertNil(answer.checkedUnits(for: request(split: !split), profile: settings,
+                signature: "context", at: now))
+            XCTAssertNil(answer.checkedUnits(for: request(split: nil), profile: settings,
+                signature: "context", at: now))
+        }
+        XCTAssertFalse(request(split: true, meal: "fast").hasExplicitMealChoice)
+        XCTAssertFalse(request(split: nil).hasExplicitMealChoice)
+        XCTAssertNil(response(split: nil).checkedUnits(for: request(), profile: settings, signature: "context", at: now))
+        var disabled = settings
+        disabled.splitEnabled = false
+        XCTAssertNil(response(split: true).checkedUnits(for: request(split: true), profile: disabled,
+            signature: "context", at: now))
+    }
+
+    func testExpiryUsesProfileBoundaryAndForecastAgeWithoutAnotherPhonePush() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let start = calendar.startOfDay(for: now)
+        let at = start.addingTimeInterval(8 * 3600 - 20)
+        var profile = PenDoseProfile.prefilledUnconfirmed
+        profile.settings.targetsMmol = [.init(startMinute: 0, value: 6), .init(startMinute: 480, value: 6)]
+        profile.settings.carbohydrateRatios = [.init(startMinute: 0, value: 10)]
+        XCTAssertNotEqual(WatchPenPhoneService.activePeriod(profile, at: at, calendar: calendar),
+            WatchPenPhoneService.activePeriod(profile, at: at.addingTimeInterval(20), calendar: calendar))
+        XCTAssertEqual(WatchPenPhoneService.expiry(for: profile, calculatedAt: at,
+            glucoseAt: at, calendar: calendar), at.addingTimeInterval(20))
+        let maxAge = GlucoseForecastEngine.maximumGlucoseAge
+        XCTAssertEqual(WatchPenPhoneService.expiry(for: profile, calculatedAt: at,
+            glucoseAt: at.addingTimeInterval(5 - maxAge), calendar: calendar), at.addingTimeInterval(5))
+        XCTAssertEqual(WatchPenPhoneService.expiry(for: profile, calculatedAt: start,
+            glucoseAt: start, calendar: calendar), start.addingTimeInterval(60))
+        XCTAssertEqual(WatchPenPhoneService.expiry(for: profile, calculatedAt: at,
+            glucoseAt: nil, calendar: calendar), at)
+    }
+
+    func testGlucoseStreamInvalidatesCurrentReviewEvenWhenLatestIsUnchanged() {
+        func changed(_ dates: [Double], _ values: [Double]) -> Bool {
+            WatchPenCalculationResponse.glucoseHistoryChanged(previousDates: [180, 60],
+                previousValues: [114, 110], dates: dates, values: values)
+        }
+        XCTAssertFalse(changed([180, 60], [114, 110]))
+        XCTAssertTrue(changed([240, 180], [114, 114]))
+        XCTAssertTrue(changed([180, 60], [113, 110]))
+        XCTAssertTrue(changed([180, 60], [114, 111]))
+        XCTAssertTrue(changed([180, 75], [114, 110]))
+        XCTAssertTrue(changed([180, 120, 60], [114, 113, 110]))
+    }
+
+    func testTrendUsesDirectionOnlyAndKeepsMissingSeparateFromZero() {
+        XCTAssertEqual(WatchPenCalculationResponse.trendArrow(nil), "")
+        XCTAssertEqual(WatchPenCalculationResponse.trendArrow(0), " →")
+        XCTAssertEqual(WatchPenCalculationResponse.trendArrow(2), " ↑")
+        XCTAssertEqual(WatchPenCalculationResponse.trendArrow(-60), " ↓")
     }
 }

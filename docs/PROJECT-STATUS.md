@@ -1,3 +1,61 @@
+### 24. december 2026 · Lokal gennemgang af bolusberegneren efter 4411
+
+Koden er ændret lokalt. Der er ikke tildelt et nyt buildnummer, og der er
+ikke foretaget upload eller installation på fysiske enheder.
+
+- En manuel måling beholder sit tidspunkt ved skift til og fra CGM.
+  **Ny måling** rydder feltet og starter et nyt tidspunkt. Et kopieret
+  forslag udløber ved ændret grundlag. En håndindtastet dosis bevares.
+- Ved Log kontrolleres målinger, behandlinger, profilperiode, gåtur,
+  prognosegrundlag og den valgte mængde igen. Forsinkede rettelser i
+  historikken kan ændre en beregning, selv om sidste måling er uændret.
+  Et uafklaret prognosetjek eller modstridende lav-advarsel stopper
+  automatisk udfyldning og kopiering. Manuel registrering er særskilt.
+- **Gentag** på Hjem åbner ét navngivet måltid som kladde uden tidligere
+  insulin. **Log kun mad** kræver bekræftelse, hvis der står en dosis.
+  Mængdernes oprindelse følger med, når den er kendt. Se [Min mad](MIN-MAD.md).
+- På Watch starter en beregning efter en kort pause i valget af gram.
+  Langsom optagelse og deling vælges hver for sig. Begge enheder skal
+  understøtte den nye kontrol før kopiering og bekræftelse. Manuelle
+  registreringer kan fortsat stå i kø under afbrudt forbindelse.
+- Ny opsætning starter med tomme profilfelter. Bekræftelse af samme
+  indstillinger bevarer profilens startdato. De tidligere udgivelsestags
+  og Git-historikken er uændrede. En historisk oprydning kræver en
+  separat beslutning, da gamle kildehenvisninger skal bevares.
+- Pennens trin valideres ens fra indtastning til lagring. Faktisk trendtid,
+  afkortning ved maksimum og forskelle i profilfaktorer vises særskilt.
+  Dosisformlen og de eksisterende tidsgrænser er bevaret.
+- [Efterkontrollen](MEAL-OUTCOMES.md) har fælles behandlingstidslinje
+  pr. journal og kræver fortsat samme sensor for glukosemålinger. Den
+  viser også sammenlignelige fejl ved 30, 60 og 120 minutter.
+
+**Lokal verifikation**
+
+- `local-build.sh release-test` gennemførte med 2.482 beståede XCTest
+  uden fejl eller oversprungne test, 292 Python-test, Watch-selvtest og
+  begge simulatorbuilds. Lokal kørsel `20261224T072704Z-85104`.
+- `local-build.sh test-ci` med `calculator-stack-test.xcconfig` gennemførte
+  med 801 beståede test uden fejl eller oversprungne test. Min mad og
+  Beregner åbnede fra Hjem med optimering og 1 MiB hovedtrådsstak uden
+  genstart. Lokal kørsel `20261224T073133Z-89450`. Denne delmængde
+  tælles særskilt. Xcode gav fortsat advarsler om blandt andet
+  aktørisolering og den ældre udgave af SwiftUI-metoden `onChange`.
+- 22 lokale Node-test af madassistenten bestod. Ingen eksterne
+  billedanalyser eller personlige målinger indgik i disse forsøg.
+- I samme syntetiske forløb overså efteranalysen i 4411 en senere
+  insulinregistrering i minut 119 uden sensor-id eller med et andet id.
+  Den ændrede version udelukkede begge fra gruppen uden senere behandling.
+  Resultatet var ens i de to versioner ved samme id, uden ekstra registrering
+  og med registrering efter vinduets slutning.
+
+**Fysisk kontrol udestår**
+
+Mål tryk og tid fra Hjem og ved indstilling af gram på uret. Afprøv
+VoiceOver og stor tekst, tab og genoprettelse af forbindelsen, sene svar,
+gåtur under gennemgang og samme langsomme måltid med og uden deling.
+Brug testdata til logning. Testene dokumenterer softwareadfærd.
+Den kliniske præcision er uafklaret.
+
 <!-- testflight-7.1.1-4411:start -->
 ### TestFlight 7.1.1 (4411)
 

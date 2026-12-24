@@ -43,6 +43,85 @@ class PenOutcomes(unittest.TestCase):
     def evaluate(self):
         return study.evaluate(self.root, self.csv)["periods"]["all"]
 
+    def snapshots(self, sensor="S"):
+        self.write("alerts", *(dict(recordType="alertObservation", at=utc(t), sensorID=sensor,
+            treatmentsKnown=True, lastFood=utc(0), lastBolus=utc(0)) for t in range(5, 116, 5)))
+
+    def test_confirmed_manual_bolus_after_last_snapshot(self):
+        self.readings(range(0, 301, 5))
+        self.snapshots()
+        self.write("pen", observation())
+        self.assertEqual(self.evaluate()["early_with_no_later_treatment_seen"]["n"], 1)
+        for sensor in ("S", None, "B"):
+            with self.subTest(sensor=sensor):
+                later = observation("second", 119, status="manualGlucose", matchesSuggestion=False)
+                if sensor is None:
+                    del later["sensorID"]
+                else:
+                    later["sensorID"] = sensor
+                self.write("pen", observation(), later)
+                data = self.evaluate()
+                self.assertEqual(data["history"]["distinct_bolus_times_seen"], 2)
+                early = data["through_reference_plus_120"]
+                self.assertEqual((early["later_food"], early["later_bolus"], early["treatment_coverage"]), (1, 1, 1))
+                self.assertEqual(data["early_with_no_later_treatment_seen"]["n"], 0)
+
+    def test_late_commit_and_planned_meal_do_not_leak_into_early_outcomes(self):
+        self.readings(range(0, 301, 5))
+        self.snapshots()
+        self.write("pen", observation(), observation("later", 119, sensorID=None, status="plannedMeal",
+                                                     mealDate=utc(170), committedAt=utc(121)))
+        data = self.evaluate()
+        self.assertEqual(data["early_with_no_later_treatment_seen"]["n"], 1)
+        self.assertEqual(data["through_reference_plus_120"]["later_bolus"], 0)
+        late = data["five_hours_observed"]
+        self.assertEqual((late["later_bolus"], late["later_food"]), (1, 0))
+
+    def test_conflict_excludes_only_affected_windows_from_subset(self):
+        self.readings(range(0, 301, 5))
+        self.snapshots()
+        for minute, unresolved in ((119, 1), (121, 0)):
+            with self.subTest(minute=minute):
+                later = observation("other", minute, sensorID=None, status="manualGlucose")
+                self.write("pen", observation(), later, dict(later, insulinUnits=3))
+                data = self.evaluate()
+                early = data["through_reference_plus_120"]
+                self.assertEqual((early["n"], early["later_bolus"], early["unresolved_treatment"]), (1, 0, unresolved))
+                self.assertEqual(data["early_with_no_later_treatment_seen"]["n"], 1 - unresolved)
+
+    def test_coverage_cannot_come_from_another_sensor(self):
+        self.readings(range(0, 301, 5))
+        self.snapshots(sensor="B")
+        self.write("pen", observation())
+        data = self.evaluate()
+        self.assertEqual(data["through_reference_plus_120"]["treatment_coverage"], 0)
+        self.assertEqual(data["early_with_no_later_treatment_seen"]["n"], 0)
+
+    def test_unidentified_entry_without_timestamp_rules_out_clean_subset(self):
+        self.readings(range(0, 301, 5))
+        self.snapshots()
+        self.write("pen", observation(), dict(recordType="penObservation", schemaVersion=1))
+        data = self.evaluate()
+        self.assertEqual(data["through_reference_plus_120"]["unresolved_treatment"], 1)
+        self.assertEqual(data["early_with_no_later_treatment_seen"]["n"], 0)
+
+    def test_errors_use_same_actuals_relative_to_reference_not_injection(self):
+        self.readings(range(0, 301, 5), {30: 98, 60: 65, 120: 130})
+        self.readings(range(0, 301, 5), {60: 200}, sensor="B")
+        self.write("pen", observation(minute=3, referenceDate=utc(0)))
+        errors = self.evaluate()["through_reference_plus_120"]["absolute_error_by_reference_minute"]
+        self.assertEqual(errors["30"]["scenario_mae_mgdl"], 2)
+        self.assertEqual(errors["60"], dict(n=1, unmatched=0, baseline_mae_mgdl=25, scenario_mae_mgdl=10))
+        self.assertEqual(errors["120"]["baseline_mae_mgdl"], 30)
+
+    def test_errors_respect_ties_incomplete_windows_and_commit(self):
+        self.readings([t for t in range(0, 120, 5) if t != 60] + [59, 61, 121], {59: 85, 61: 65})
+        self.write("pen", observation(committedAt=utc(30)))
+        errors = self.evaluate()["through_reference_plus_120"]["absolute_error_by_reference_minute"]
+        self.assertEqual(errors["60"]["baseline_mae_mgdl"], 5)
+        for offset in ("30", "120"):
+            self.assertEqual(errors[offset], dict(n=0, unmatched=1, baseline_mae_mgdl=None, scenario_mae_mgdl=None))
+
     def test_matched_only_deduplicated_and_extra_detection(self):
         self.write("pen", observation(), observation(), observation("edited", status="differentDose",
                    insulinUnits=1, matchesSuggestion=False), observation("unavailable", status="unavailable"),

@@ -357,24 +357,304 @@ import SwiftUI
         XCTAssertEqual(reopened.insulinToLogText, PenDoseDisplayFormatter.insulinInput(suggestion))
     }
 
+    func testManualSelectionKeepsOriginalMeasurementAndNewMeasurementStartsEmpty() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let vm = fixture.calculator()
+        let original = Date().addingTimeInterval(-1200)
+        vm.selectManual()
+        vm.manualGlucoseText = "140"
+        vm.manualGlucoseDate = original
+        await vm.calculate()
+        let store = ManualDoseGlucoseStore(directory: fixture.directory)
+        let saved = await store.load()
+        XCTAssertEqual(saved?.measuredAt, original)
+        vm.selectCurrentCGM()
+        await vm.calculate()
+        vm.selectManual()
+        await vm.calculate()
+        XCTAssertEqual(vm.manualGlucoseText, "140")
+        XCTAssertEqual(vm.manualGlucoseDate, original)
+        XCTAssertEqual(vm.calculation?.glucoseMeasuredAt, original)
+        let reselected = await store.load()
+        XCTAssertEqual(reselected, saved)
+        vm.selectNewManualMeasurement()
+        XCTAssertTrue(vm.manualGlucoseText.isEmpty)
+        XCTAssertGreaterThan(vm.manualGlucoseDate, original)
+        await vm.calculate()
+        XCTAssertNil(vm.suggestedUnits)
+        XCTAssertTrue(fixture.treatments.isEmpty)
+    }
+
+    func testNewReadingInvalidatesCopiedCorrectionButKeepsTypedDose() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        var glucose = 220.0
+        let vm = fixture.calculator { date, _ in Fixture.snapshot(at: date, glucose: glucose, insulin: 0.5) }
+        vm.start(); defer { vm.stop() }
+        await vm.calculate()
+        let old = try XCTUnwrap(vm.suggestedUnits)
+        XCTAssertGreaterThan(old, 0)
+        vm.copySuggestion()
+        XCTAssertEqual(vm.insulinToLogText, PenDoseDisplayFormatter.insulinInput(old))
+        glucose = 150
+        vm.scenarioReadingsDidChange()
+        XCTAssertFalse(vm.isReviewCurrent)
+        XCTAssertTrue(vm.insulinToLogText.isEmpty)
+        XCTAssertFalse(vm.canLog)
+        await vm.calculate()
+        XCTAssertNotEqual(vm.suggestedUnits, old)
+        XCTAssertTrue(vm.insulinToLogText.isEmpty)
+        XCTAssertFalse(vm.requestLog())
+        XCTAssertNil(vm.confirmationDraft)
+        vm.copySuggestion()
+        XCTAssertFalse(vm.insulinToLogText.isEmpty)
+        vm.insulinToLogText = "1,5"
+        vm.scenarioReadingsDidChange()
+        await vm.calculate()
+        XCTAssertEqual(vm.insulinToLogText, "1,5")
+        XCTAssertTrue(fixture.treatments.isEmpty)
+    }
+
+    func testAutomaticEntryCannotBeSavedAfterWalkStartsOrReadingExpires() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        for walking in [false, true] {
+            var walk = false
+            let vm = PenDoseCalculatorViewModel(coreDataManager: fixture.core,
+                logJournal: fixture.saveJournal, metadataStore: fixture.metadata,
+                profileProvider: { fixture.profile }, sourceReadyOverride: { true },
+                snapshotProvider: { date, _ in Fixture.snapshot(at: date, glucose: 155, insulin: 1) },
+                automaticallyFillMealDose: true, forecastDefaults: fixture.forecastDefaults,
+                walkStatus: { walk })
+            vm.carbohydratesText = "25"
+            await vm.calculate()
+            XCTAssertFalse(vm.insulinToLogText.isEmpty)
+            XCTAssertFalse(vm.requestLog())
+            let draft = try XCTUnwrap(vm.confirmationDraft)
+            walk = walking
+            let saved = await vm.confirmLog(at: draft.loggedAt.addingTimeInterval(walking ? 1 : 90))
+            XCTAssertFalse(saved)
+            XCTAssertNil(vm.confirmationDraft)
+            XCTAssertEqual(vm.carbohydratesText, "25")
+            XCTAssertTrue(fixture.treatments.isEmpty)
+        }
+    }
+
+    func testCopiedCorrectionCannotCommitTwiceOrSurviveProfileDriftDuringRead() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let snapshot = Fixture.snapshot(at: Date(), glucose: 220, insulin: 0.5)
+        var profile = fixture.profile
+        let entered = expectation(description: "checking the frozen correction")
+        var read: CheckedContinuation<Void, Never>?
+        var calls = 0
+        let vm = PenDoseCalculatorViewModel(coreDataManager: fixture.core,
+            logJournal: fixture.saveJournal, metadataStore: fixture.metadata,
+            profileProvider: { profile }, sourceReadyOverride: { true },
+            snapshotProvider: { _, _ in
+                calls += 1
+                if calls == 2 {
+                    await withCheckedContinuation { read = $0; entered.fulfill() }
+                }
+                return snapshot
+            }, forecastDefaults: fixture.forecastDefaults)
+        await vm.calculate()
+        vm.copySuggestion()
+        XCTAssertFalse(vm.requestLog())
+        XCTAssertGreaterThan(try XCTUnwrap(vm.confirmationDraft).insulinUnits, 0)
+        let saving = Task { await vm.confirmLog() }
+        await fulfillment(of: [entered], timeout: 2)
+        XCTAssertTrue(vm.isSaving)
+        let duplicate = await vm.confirmLog()
+        XCTAssertFalse(duplicate)
+        profile.settings.correctionMmolPerUnit += 0.5
+        XCTAssertTrue(profile.confirm())
+        read?.resume()
+        let saved = await saving.value
+        XCTAssertFalse(saved)
+        XCTAssertNil(vm.confirmationDraft)
+        XCTAssertTrue(vm.insulinToLogText.isEmpty)
+        XCTAssertTrue(fixture.treatments.isEmpty)
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testExplicitFoodOnlyChoiceNeverIncludesInsulinEvenAfterRetry() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let vm = fixture.calculator()
+        vm.insulinToLogText = "1,5"
+        XCTAssertFalse(vm.canChooseFoodOnly)
+        vm.carbohydratesText = "22"
+        vm.isPlannedMeal = true
+        XCTAssertFalse(vm.requestFoodOnlyLog())
+        vm.isPlannedMeal = false
+        XCTAssertTrue(vm.requestFoodOnlyLog())
+        XCTAssertFalse(vm.requestFoodOnlyLog())
+        XCTAssertEqual(vm.confirmationDraft?.insulinUnits, 0)
+        XCTAssertEqual(vm.insulinToLogText, "1,5")
+        vm.cancelLogConfirmation()
+        XCTAssertEqual(vm.insulinToLogText, "1,5")
+        XCTAssertTrue(fixture.treatments.isEmpty)
+        XCTAssertTrue(vm.requestFoodOnlyLog())
+        let saved = await vm.confirmLog()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(fixture.treatments.count, 1)
+        XCTAssertEqual(fixture.treatments.first?.treatmentType, .Carbs)
+        XCTAssertEqual(fixture.treatments.first?.value, 22)
+    }
+
+    func testCommitChecksSavedReadingBeforeNotificationAndToleratesOrdinaryDecay() async throws {
+        enum Change { case none, newer, corrected, backfilled }
+        for change in [Change.none, .newer, .corrected, .backfilled] {
+            let fixture = try Fixture(); defer { fixture.cleanup() }
+            let anchor = Date().addingTimeInterval(-15)
+            let samples = stride(from: -30, through: 0, by: 5).map {
+                GlucoseForecastSample(date: anchor.addingTimeInterval(Double($0) * 60),
+                    glucoseMgdl: 180, sensorID: "test")
+            }
+            let insulin = TherapyTreatment(date: anchor.addingTimeInterval(-3600), amount: 1, isIOB: true)
+            var reads = 0
+            let vm = fixture.calculator { now, _ in
+                reads += 1
+                var series = samples
+                if reads > 1 {
+                    switch change {
+                    case .none: break
+                    case .newer:
+                        series.append(.init(date: anchor.addingTimeInterval(10), glucoseMgdl: 175, sensorID: "test"))
+                    case .corrected:
+                        series[3] = .init(date: series[3].date, glucoseMgdl: 175, sensorID: "test")
+                    case .backfilled:
+                        series.insert(.init(date: anchor.addingTimeInterval(-120), glucoseMgdl: 175, sensorID: "test"), at: 6)
+                    }
+                }
+                return PenDoseInputSnapshot.make(capturedAt: now, glucose: series,
+                    treatments: [insulin], therapySettings: TherapyModelSettings(),
+                    treatmentRevision: 1, sourceSignature: "test")
+            }
+            vm.carbohydratesText = "20"
+            await vm.calculate()
+            XCTAssertTrue(vm.canCopySuggestion)
+            XCTAssertFalse(vm.requestLog())
+            let original = try XCTUnwrap(vm.confirmationDraft)
+            let saved = await vm.confirmLog(at: original.loggedAt.addingTimeInterval(2))
+            XCTAssertEqual(reads, 2)
+            XCTAssertEqual(saved, change == .none)
+            XCTAssertEqual(fixture.treatments.count, change == .none ? 2 : 0)
+            let duplicate = await vm.confirmLog()
+            XCTAssertFalse(duplicate)
+        }
+    }
+
+    func testAbortedFoodOnlySavePreservesChangedHandEntry() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let vm = fixture.calculator()
+        vm.carbohydratesText = "30"
+        vm.insulinToLogText = "1"
+        XCTAssertTrue(vm.requestFoodOnlyLog())
+        vm.insulinToLogText = "2"
+        let saved = await vm.confirmLog()
+        XCTAssertFalse(saved)
+        XCTAssertTrue(fixture.treatments.isEmpty)
+        XCTAssertEqual(vm.insulinToLogText, "2")
+        XCTAssertNil(vm.confirmationDraft)
+    }
+
+    func testBlankProfileAllowsFoodButCannotValidateInsulin() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let vm = PenDoseCalculatorViewModel(coreDataManager: fixture.core,
+            logJournal: fixture.saveJournal, metadataStore: fixture.metadata,
+            profileProvider: { .load(data: nil) }, sourceReadyOverride: { true },
+            automaticallyFillMealDose: true)
+        vm.carbohydratesText = "25"
+        await vm.calculate()
+        XCTAssertNil(vm.suggestedUnits)
+        XCTAssertTrue(vm.canLog)
+        vm.insulinToLogText = "1"
+        XCTAssertFalse(vm.canLog)
+        vm.insulinToLogText = ""
+        XCTAssertTrue(vm.canLog)
+        XCTAssertFalse(vm.requestLog())
+        let saved = await vm.confirmLog()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(fixture.treatments.count, 1)
+        XCTAssertEqual(fixture.treatments.first?.treatmentType, .Carbs)
+    }
+
+    func testUnconfirmedProfileNeverHoldsAnOtherwiseValidFoodLog() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let vm = PenDoseCalculatorViewModel(coreDataManager: fixture.core,
+            logJournal: fixture.saveJournal, metadataStore: fixture.metadata,
+            profileProvider: { .prefilledUnconfirmed }, sourceReadyOverride: { true },
+            automaticallyFillMealDose: true)
+        vm.carbohydratesText = "20"
+        await vm.calculate()
+        XCTAssertFalse(vm.usesAutomaticMealDose)
+        XCTAssertFalse(vm.canCopySuggestion)
+        XCTAssertTrue(vm.canLog)
+        XCTAssertFalse(vm.requestLog())
+        XCTAssertEqual(vm.confirmationDraft?.insulinUnits, 0)
+    }
+
+    func testCompatibilityLogCannotConfirmPendingManualDose() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let vm = fixture.calculator()
+        vm.insulinToLogText = "2"
+        XCTAssertTrue(vm.requestLog())
+        let saved = await vm.logReviewedTreatment()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(vm.confirmationDraft?.insulinUnits, 2)
+        XCTAssertTrue(vm.requiresLogConfirmation)
+        XCTAssertTrue(fixture.treatments.isEmpty)
+    }
+
+    func testRecoverableMetadataFailureAllowsExplicitFoodOnlyRetry() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let blocked = fixture.directory.appendingPathComponent("blocked")
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        try Data([0]).write(to: blocked)
+        let vm = PenDoseCalculatorViewModel(coreDataManager: fixture.core,
+            logJournal: fixture.saveJournal, metadataStore: MealPlanMetadataStore(directory: blocked),
+            profileProvider: { fixture.profile }, sourceReadyOverride: { true })
+        vm.insulinToLogText = "1"
+        vm.carbohydratesText = "30"
+        XCTAssertTrue(vm.requestFoodOnlyLog())
+        let failed = await vm.confirmLog()
+        XCTAssertFalse(failed)
+        XCTAssertNil(vm.confirmationDraft)
+        XCTAssertFalse(vm.isSaving)
+        XCTAssertEqual(vm.insulinToLogText, "1")
+        XCTAssertTrue(fixture.treatments.isEmpty)
+        try FileManager.default.moveItem(at: blocked, to: fixture.directory.appendingPathComponent("moved"))
+        XCTAssertTrue(vm.requestFoodOnlyLog())
+        let saved = await vm.confirmLog()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(fixture.treatments.count, 1)
+        XCTAssertEqual(fixture.treatments.first?.treatmentType, .Carbs)
+    }
+
     func testVerifiedPenObservationUsesFrozenDoseAndFoodWithoutLoggingDrafts() async throws {
         let fixture = try Fixture(); defer { fixture.cleanup() }
         let vm = fixture.calculatorWithFreshCGM()
         vm.start(); defer { vm.stop() }
         vm.carbohydratesText = "10"
         await vm.calculate()
-        let suggested = try XCTUnwrap(vm.suggestedUnits)
-        let base = try XCTUnwrap(vm.scenarioForecast?.baseline)
-        XCTAssertGreaterThan(suggested, 0)
+        XCTAssertGreaterThan(try XCTUnwrap(vm.suggestedUnits), 0)
         XCTAssertFalse(vm.requestLog())
         vm.cancelLogConfirmation()
         XCTAssertTrue(try fixture.observations().isEmpty)
         XCTAssertTrue(fixture.treatments.isEmpty)
         XCTAssertFalse(vm.requestLog())
-        let draft = try XCTUnwrap(vm.confirmationDraft)
+        XCTAssertNotNil(vm.confirmationDraft)
         XCTAssertTrue(try fixture.observations().isEmpty)
-        // A new reading after Log cannot replace its frozen clinical inputs.
+        // A new reading cannot replace an automatic dose in a pending operation.
+        // The user must review the new result and explicitly log again.
         vm.scenarioReadingsDidChange()
+        let staleSave = await vm.confirmLog()
+        XCTAssertFalse(staleSave)
+        XCTAssertTrue(fixture.treatments.isEmpty)
+        XCTAssertTrue(try fixture.observations().isEmpty)
+        await vm.calculate()
+        let suggested = try XCTUnwrap(vm.suggestedUnits)
+        let base = try XCTUnwrap(vm.scenarioForecast?.baseline)
+        XCTAssertFalse(vm.requestLog())
+        let draft = try XCTUnwrap(vm.confirmationDraft)
         let saved = await vm.confirmLog()
         XCTAssertTrue(saved)
         let rows = try fixture.observations()
@@ -768,7 +1048,7 @@ import SwiftUI
         XCTAssertTrue(fixture.treatments.isEmpty)
     }
 
-    func testAdviceTickLeavesAutomaticMealInsulinAndRecentFastCarbsAlone() async throws {
+    func testLowRiskAdvicePreventsAutomaticInsulinAndWatchCopyWithoutErasingManualLog() async throws {
         for automaticMeal in [true, false] {
             let fixture = try Fixture(); defer { fixture.cleanup() }
             var reads = 0
@@ -786,12 +1066,23 @@ import SwiftUI
             await calculator.calculate()
             XCTAssertEqual(calculator.usesAutomaticMealDose, automaticMeal)
             XCTAssertEqual(calculator.carbohydrateAdvice?.status, automaticMeal ? .estimated : .recentCarbs)
-            let insulin = calculator.insulinToLogText
-            if automaticMeal { XCTAssertFalse(insulin.isEmpty) }
+            XCTAssertTrue(calculator.insulinToLogText.isEmpty)
+            XCTAssertFalse(calculator.canCopySuggestion)
+            XCTAssertNotNil(calculator.suggestionHoldMessage)
+            calculator.copySuggestion()
+            XCTAssertTrue(calculator.insulinToLogText.isEmpty)
+            let response = calculator.watchResponse(requestID: UUID(), profileSignature: "test", dataSignature: "test")
+            XCTAssertNil(response.suggestedUnits)
+            XCTAssertNotEqual(response.safetyRaw, "checked")
             calculator.refreshClock(now: tick)
             XCTAssertFalse(calculator.isCalculating)
-            XCTAssertEqual(calculator.insulinToLogText, insulin)
+            XCTAssertTrue(calculator.insulinToLogText.isEmpty)
             XCTAssertEqual(reads, 1)
+            calculator.insulinToLogText = "1,5"
+            XCTAssertTrue(calculator.requestLog())
+            XCTAssertEqual(calculator.confirmationDraft?.insulinUnits, 1.5)
+            calculator.cancelLogConfirmation()
+            XCTAssertEqual(calculator.insulinToLogText, "1,5")
             XCTAssertTrue(fixture.treatments.isEmpty)
         }
     }
@@ -811,6 +1102,26 @@ import SwiftUI
         XCTAssertNil(calculator.carbohydrateAdviceEditorRequest())
         XCTAssertEqual(calculator.carbohydratesText, "12")
         XCTAssertEqual(calculator.insulinToLogText, "1,5")
+    }
+
+    func testHandEntryDuringLowRiskCannotBecomeAMatchedProposal() async throws {
+        let fixture = try Fixture(); defer { fixture.cleanup() }
+        let calculator = fixture.calculator { now, _ in
+            Fixture.snapshot(at: now, glucose: 83, insulin: 1)
+        }
+        calculator.carbohydratesText = "45"
+        await calculator.calculate()
+        XCTAssertEqual(calculator.carbohydrateAdvice?.status, .estimated)
+        let amount = try XCTUnwrap(calculator.calculation?.suggestedUnits)
+        XCTAssertGreaterThan(amount, 0)
+        calculator.insulinToLogText = PenDoseDisplayFormatter.insulinInput(amount)
+        XCTAssertTrue(calculator.requestLog())
+        let saved = await calculator.confirmLog()
+        XCTAssertTrue(saved)
+        let observation = try XCTUnwrap(try fixture.observations().first)
+        XCTAssertEqual(observation.status, .blocked)
+        XCTAssertNil(observation.suggestedNowUnits)
+        XCTAssertFalse(observation.matchesSuggestion)
     }
 
     func testSourceOrDraftChangeImmediatelyInvalidatesPreviouslyAvailableRequest() async throws {

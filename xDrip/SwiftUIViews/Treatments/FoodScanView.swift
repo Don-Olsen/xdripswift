@@ -1686,6 +1686,8 @@ private struct MealIngredientRow: View {
                            FoodLine.number(line.quantity) == line.proposal?.fullGrams {
                             Text(pieces).font(.footnote).foregroundStyle(.secondary)
                         }
+                    } else if let origin = line.savedSource, origin != .edited, line.part != nil {
+                        Text("Gemt portion · \(origin.rawValue)").font(.footnote).foregroundStyle(.secondary)
                     } else if (line.proposal != nil || line.pieceGuide != nil) && line.part != nil {
                         Text("Indtastet vægt").font(.footnote).foregroundStyle(.secondary)
                     } else if line.quantity.isEmpty {

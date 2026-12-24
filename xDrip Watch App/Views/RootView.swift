@@ -156,7 +156,10 @@ private struct WatchManualTreatmentsView: View {
     @State private var showingConfirmation = false
     @State private var confirmedDraft: ConfirmationDraft?
     @State private var completedLog: WatchBolusLogCompletion?
-    @State private var copyingSuggestion = false
+    @State private var copiedRequestID: UUID?
+    @State private var confirmationInterrupted = false
+    @State private var splitRequested = false
+    @State private var automaticCalculation: Task<Void, Never>?
     @FocusState private var focusedInput: CrownInput?
 
     private enum CrownInput: Hashable { case carbohydrates, insulin }
@@ -165,7 +168,9 @@ private struct WatchManualTreatmentsView: View {
         let carbohydrateGrams: Double
         let insulinUnits: Double
         let mealKindRaw: String
-        let manualWithoutCurrentSuggestion: Bool
+        let split: Bool
+        let copiedRequestID: UUID?
+        let profileSignature: String?
         let safetyReason: String?
 
         var amountText: String {
@@ -177,7 +182,8 @@ private struct WatchManualTreatmentsView: View {
 
         var message: String {
             var lines = [amountText]
-            if manualWithoutCurrentSuggestion {
+            if split { lines.append("Langsom mad · deling valgt") }
+            if insulinUnits > 0 && copiedRequestID == nil {
                 lines.append("Manuel dosis uden aktuelt kontrolleret forslag.")
                 if safetyReason == nil { lines.append("Ingen aktuel sikkerhedskontrol fra iPhone.") }
             }
@@ -188,7 +194,26 @@ private struct WatchManualTreatmentsView: View {
 
     private var currentSuggestion: Double? {
         watchState.currentWatchPenSuggestion(carbohydrateGrams: carbohydrateGrams,
-            mealKindRaw: mealKindRaw, at: Date())
+            mealKindRaw: mealKindRaw, split: split, at: Date())
+    }
+
+    private var split: Bool {
+        mealKindRaw == "slow" && carbohydrateGrams > 0 &&
+            watchState.phoneIsReachable && watchState.watchPenProfileSettings?.splitEnabled == true && splitRequested
+    }
+
+    private var copiedValueExpired: Bool {
+        guard let copiedRequestID else { return false }
+        return watchState.watchPenCalculation?.requestID != copiedRequestID || currentSuggestion != insulinUnits
+    }
+
+    private var manualUnits: Binding<Double> {
+        Binding(get: { insulinUnits }, set: { units in
+            guard units != insulinUnits else { return }
+            confirmationInterrupted = false
+            copiedRequestID = nil
+            insulinUnits = units
+        })
     }
 
     private var canLog: Bool {
@@ -196,7 +221,8 @@ private struct WatchManualTreatmentsView: View {
             carbohydrateGrams >= 0 && carbohydrateGrams <= 500 &&
             insulinUnits >= 0 && (carbohydrateGrams > 0 || insulinUnits > 0) &&
             (insulinUnits == 0 || watchState.watchPenProfileSettings?.accepts(insulinUnits) == true) &&
-            watchState.manualTreatmentStorageIssue == nil
+            watchState.manualTreatmentStorageIssue == nil && !copiedValueExpired &&
+            watchState.watchPenReviewID == nil
     }
 
     var body: some View {
@@ -221,12 +247,22 @@ private struct WatchManualTreatmentsView: View {
                         .onTapGesture { focusedInput = .carbohydrates }
                         .accessibilityHint("Drej Digital Crown for at vælge gram")
                     mealKindPicker
+                    if mealKindRaw == "slow" {
+                        Text("Langsom optagelse").font(.footnote)
+                        if carbohydrateGrams > 0 && watchState.watchPenProfileSettings?.splitEnabled == true {
+                            if watchState.phoneIsReachable {
+                                Toggle("Del forslaget", isOn: $splitRequested)
+                            } else {
+                                Text("Uden deling og påmindelse").font(.footnote).foregroundStyle(.orange)
+                            }
+                        }
+                    }
                     if let profile = watchState.watchPenProfileSettings, profile.isValid {
                         crownInputCard("Dosis", value: insulinUnits, unit: "E", input: .insulin)
                             .contentShape(Rectangle())
                             .focusable(true)
                             .focused($focusedInput, equals: .insulin)
-                            .digitalCrownRotation($insulinUnits, from: 0,
+                            .digitalCrownRotation(manualUnits, from: 0,
                                 through: profile.maximumUnits, by: profile.penStepUnits,
                                 sensitivity: .medium, isContinuous: false, isHapticFeedbackEnabled: true)
                             .onTapGesture { focusedInput = .insulin }
@@ -236,9 +272,13 @@ private struct WatchManualTreatmentsView: View {
                     } else {
                         Text("Pen-trin og maksimum afventer iPhone. Kulhydrater kan stadig logges.")
                             .font(.footnote).foregroundStyle(.orange)
-                        if insulinUnits > 0 {
-                            Button("Ryd dosis") { insulinUnits = 0 }
-                        }
+                    }
+                    if copiedValueExpired {
+                        Text("Det kopierede forslag er udløbet. Beregn igen, eller indtast en taget dosis.")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
+                    if copiedValueExpired || (insulinUnits > 0 && watchState.watchPenProfileSettings == nil) {
+                        Button("Ryd dosis") { manualUnits.wrappedValue = 0 }
                     }
                     if insulinUnits > 0 && watchState.watchPenProfileSettings?.accepts(insulinUnits) != true {
                         Text("Dosis passer ikke til den synkroniserede penprofil.")
@@ -246,25 +286,25 @@ private struct WatchManualTreatmentsView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 10) {
-                    Button("Beregn") {
-                        watchState.calculateWatchPenDose(carbohydrateGrams: carbohydrateGrams,
-                            mealKindRaw: mealKindRaw)
-                    }
-                    .disabled(watchState.watchPenIsCalculating)
-                    if watchState.watchPenIsCalculating { ProgressView("Beregner på iPhone…") }
                     calculationResult
-                    Button("Brug forslag") {
-                        guard let suggestion = currentSuggestion else { return }
-                        if insulinUnits != suggestion {
-                            copyingSuggestion = true
-                            insulinUnits = suggestion
-                        }
+                    if watchState.watchPenReviewID != nil {
+                        ProgressView("Tjekker på iPhone…")
+                    } else if watchState.watchPenIsCalculating {
+                        ProgressView("Beregner på iPhone…")
+                    } else if currentSuggestion != nil {
+                        Button("Brug forslag") { copySuggestion() }
+                    } else if watchState.phoneIsReachable {
+                        Button(!copiedValueExpired && watchState.watchPenCalculation == nil && watchState.watchPenCalculationIssue == nil
+                            ? "Beregn" : "Beregn igen") { calculate() }
                     }
-                    .disabled(currentSuggestion == nil)
                 }
                 .padding(.top, 4)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
+                    if confirmationInterrupted && watchState.watchPenReviewID == nil {
+                        Text("Intet blev logget. Tjek kladden igen.")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
                     Button("Log") { prepareConfirmation() }
                         .disabled(!canLog)
                         .buttonStyle(.borderedProminent)
@@ -276,7 +316,9 @@ private struct WatchManualTreatmentsView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
         }
+        .disabled(watchState.watchPenReviewID != nil)
         .onAppear {
+            watchState.invalidateWatchPenCalculation()
             focusedInput = .carbohydrates
             watchState.retryPendingManualTreatments()
             if !watchState.phoneIsReachable { watchState.requestWatchStateUpdate() }
@@ -284,36 +326,39 @@ private struct WatchManualTreatmentsView: View {
         .onReceive(watchState.timer) { date in
             visibleNow = date
             watchState.expireWatchPenSuggestionIfNeeded(at: date)
+            if !watchState.phoneIsReachable { splitRequested = false }
         }
-        .onChange(of: carbohydrateGrams) { _ in watchState.invalidateWatchPenCalculation() }
-        .onChange(of: mealKindRaw) { _ in watchState.invalidateWatchPenCalculation() }
+        .onDisappear {
+            automaticCalculation?.cancel()
+            watchState.invalidateWatchPenCalculation()
+        }
+        .onChange(of: carbohydrateGrams) { grams in
+            if grams == 0 { splitRequested = false }
+            mealEdited()
+        }
+        .onChange(of: mealKindRaw) { _ in
+            splitRequested = false
+            mealEdited()
+        }
+        .onChange(of: splitRequested) { _ in mealEdited() }
+        .onChange(of: watchState.watchPenProfileSettings?.splitEnabled) { enabled in
+            if enabled != true { splitRequested = false }
+        }
         .onReceive(watchState.$lastStoredBolusOperation) { confirmed in
             // A delayed receipt belongs to its operation, never to the current input fields.
             completedLog?.acceptPhoneConfirmation(confirmed)
-        }
-        .onChange(of: insulinUnits) { _ in
-            if copyingSuggestion { copyingSuggestion = false }
-            else { watchState.invalidateWatchPenCalculation() }
         }
         .alert("Bekræft registrering", isPresented: $showingConfirmation) {
             Button("Annuller", role: .cancel) { confirmedDraft = nil }
             Button("Log") {
                 guard let draft = confirmedDraft else { return }
-                let recordedAt = Date()
-                let previousIDs = Set(watchState.pendingBolusOperations.map(\.id))
-                let didStore = watchState.recordWatchBolus(
-                    carbohydrateGrams: draft.carbohydrateGrams, insulinUnits: draft.insulinUnits,
-                    mealKindRaw: draft.mealKindRaw,
-                    manualWithoutCurrentSuggestion: draft.manualWithoutCurrentSuggestion,
-                    at: recordedAt)
-                if let completion = WatchBolusLogCompletion.finish(didStore: didStore, at: recordedAt,
-                    previouslyPendingIDs: previousIDs, pending: watchState.pendingBolusOperations,
-                    submitted: (draft.carbohydrateGrams, draft.insulinUnits, draft.mealKindRaw),
-                    carbohydrateGrams: &carbohydrateGrams, insulinUnits: &insulinUnits,
-                    mealKindRaw: mealKindRaw) {
-                    completedLog = completion
-                    completedLog?.acceptPhoneConfirmation(watchState.lastStoredBolusOperation)
-                    focusedInput = .carbohydrates
+                if let id = draft.copiedRequestID {
+                    // Invalidation can cancel an in-flight reply. Leave an explicit
+                    // outcome at Log until the original draft passes the recheck.
+                    confirmationInterrupted = true
+                    watchState.reviewWatchPenSuggestion(requestID: id) { finishConfirmation(draft) }
+                } else {
+                    finishConfirmation(draft)
                 }
                 confirmedDraft = nil
             }
@@ -379,21 +424,25 @@ private struct WatchManualTreatmentsView: View {
                 Text(issue).font(.footnote).foregroundStyle(.orange)
             }
             if let result = watchState.watchPenCalculation {
-                if let suggestion = currentSuggestion {
+                if let warning = warning(for: result) {
+                    Text(warning).foregroundStyle(.orange)
+                } else if let suggestion = currentSuggestion {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Anbefalet")
-                            .font(.caption2.weight(.semibold))
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(suggestion.formatted())
-                                .font(.system(size: 28, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.65)
-                            Text("E").font(.body.weight(.semibold))
+                        Text("Forslag").font(.caption2.weight(.semibold))
+                        Text("\(suggestion.formatted()) E")
+                            .font(.system(size: 28, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                        if result.limitReached == true {
+                            Text("Maksimum nået").foregroundStyle(.orange)
+                        }
+                        if let minutes = result.pizzaReminderMinutes {
+                            Text("Beregn igen om \(minutes) min")
                         }
                     }
-                    .foregroundStyle(.green)
                     .accessibilityElement(children: .combine)
+                }
+                if result.profileMismatch == true {
+                    Text("Pen og prognose bruger forskellige faktorer.").foregroundStyle(.orange)
                 }
                 // A blocked low-glucose calculation still has a real snapshot.
                 // Other unavailable results carry placeholder 0 values for IOB/COB.
@@ -401,24 +450,13 @@ private struct WatchManualTreatmentsView: View {
                     (result.safetyRaw != nil && result.glucoseMeasuredAt != nil) {
                     if let glucose = result.glucoseMgdl, let measuredAt = result.glucoseMeasuredAt {
                         let shown = glucose.mgDlToMmolAndToString(mgDl: watchState.isMgDl)
-                        Text("BG \(shown) \(watchState.bgUnitString())\(trendArrow(result.glucoseTrendMgdl)) · \(max(0, Int(visibleNow.timeIntervalSince(measuredAt) / 60))) min")
+                        Text("BG \(shown) \(watchState.bgUnitString())\(WatchPenCalculationResponse.trendArrow(result.glucoseTrendMgdl)) · \(max(0, Int(visibleNow.timeIntervalSince(measuredAt) / 60))) min")
+                    }
+                    if let minutes = result.trendMinutes, let change = result.glucoseTrendMgdl {
+                        let delta = change.mgDlToMmolAndToString(mgDl: watchState.isMgDl)
+                        Text("\(change > 0 ? "+" : "")\(delta) \(watchState.bgUnitString()) på \(minutes) min")
                     }
                     Text("IOB \(result.iobUnits.formatted()) E · COB \(result.cobGrams.formatted()) g")
-                }
-                if result.unavailableReason == nil,
-                   let nowUnits = result.pizzaNowUnits,
-                   let minutes = result.pizzaReminderMinutes {
-                    Text("Nu \(nowUnits.formatted()) E · beregn igen om \(minutes) min")
-                }
-                if let reason = result.unavailableReason {
-                    Text(reason).foregroundStyle(.orange)
-                }
-                if let safety = result.safetyRaw {
-                    Text(safetyTitle(safety))
-                        .foregroundStyle(safety == "checked" ? .green : .orange)
-                }
-                if let reason = result.safetyReason, !reason.isEmpty {
-                    Text(reason).foregroundStyle(.orange)
                 }
             }
         }
@@ -426,36 +464,80 @@ private struct WatchManualTreatmentsView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func trendArrow(_ twentyMinuteChange: Double?) -> String {
-        guard let change = twentyMinuteChange else { return "" }
-        if change >= 60 { return " ↑↑" }
-        if change >= 20 { return " ↑" }
-        if change >= 5 { return " ↗" }
-        if change <= -60 { return " ↓↓" }
-        if change <= -20 { return " ↓" }
-        if change <= -5 { return " ↘" }
-        return " →"
+    private func warning(for result: WatchPenCalculationResponse) -> String? {
+        if result.safetyRaw != "checked", let reason = result.safetyReason, !reason.isEmpty { return reason }
+        if let reason = result.unavailableReason { return reason }
+        if currentSuggestion == nil { return "Mangler et aktuelt prognosetjek. Beregn igen." }
+        return nil
     }
 
-    private func safetyTitle(_ raw: String) -> String {
-        switch raw {
-        case "checked": return "Sikkerhed kontrolleret"
-        case "eatFirst", "eatFirstForecastUnchecked": return "Spis først"
-        case "blockedCurrentLow", "blockedForecastLow": return "Beregning blokeret af lavt blodsukker"
-        case "forecastUnchecked": return "Prognosen kunne ikke kontrolleres"
-        default: return "Sikkerhedsstatus: \(raw)"
+    private func calculate() {
+        automaticCalculation?.cancel()
+        watchState.calculateWatchPenDose(carbohydrateGrams: carbohydrateGrams, mealKindRaw: mealKindRaw,
+                                         split: split)
+    }
+
+    private func mealEdited() {
+        confirmationInterrupted = false
+        automaticCalculation?.cancel()
+        watchState.invalidateWatchPenCalculation()
+        guard carbohydrateGrams > 0, watchState.phoneIsReachable else { return }
+        automaticCalculation = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, !showingConfirmation, watchState.phoneIsReachable else { return }
+            watchState.calculateWatchPenDose(carbohydrateGrams: carbohydrateGrams, mealKindRaw: mealKindRaw,
+                                             split: split)
+        }
+    }
+
+    private func copySuggestion() {
+        guard let id = watchState.watchPenCalculation?.requestID, let units = currentSuggestion else { return }
+        watchState.reviewWatchPenSuggestion(requestID: id) {
+            guard currentSuggestion == units, watchState.watchPenCalculation?.requestID == id else { return }
+            confirmationInterrupted = false
+            copiedRequestID = units > 0 ? id : nil
+            insulinUnits = units
         }
     }
 
     private func prepareConfirmation() {
         guard canLog else { return }
-        let matchingCheckedSuggestion = watchState.watchPenCalculation?.safetyRaw == "checked" &&
-            currentSuggestion.map { abs($0 - insulinUnits) < 0.0001 } == true
+        automaticCalculation?.cancel()
+        confirmationInterrupted = false
         confirmedDraft = ConfirmationDraft(carbohydrateGrams: carbohydrateGrams,
-            insulinUnits: insulinUnits, mealKindRaw: mealKindRaw,
-            manualWithoutCurrentSuggestion: insulinUnits > 0 && !matchingCheckedSuggestion,
-            safetyReason: watchState.watchPenCalculation?.safetyReason)
+            insulinUnits: insulinUnits, mealKindRaw: mealKindRaw, split: split,
+            copiedRequestID: copiedRequestID, profileSignature: watchState.watchPenProfileSettings?.profileSignature,
+            safetyReason: watchState.watchPenCalculation.flatMap { warning(for: $0) })
         showingConfirmation = true
+    }
+
+    private func finishConfirmation(_ draft: ConfirmationDraft) {
+        guard canLog, draft.insulinUnits == insulinUnits, draft.carbohydrateGrams == carbohydrateGrams,
+              draft.mealKindRaw == mealKindRaw, draft.split == split,
+              draft.copiedRequestID == copiedRequestID,
+              insulinUnits == 0 || draft.profileSignature == watchState.watchPenProfileSettings?.profileSignature
+        else {
+            confirmationInterrupted = true
+            return
+        }
+        confirmationInterrupted = false
+        let recordedAt = Date()
+        let previousIDs = Set(watchState.pendingBolusOperations.map(\.id))
+        let didStore = watchState.recordWatchBolus(
+            carbohydrateGrams: draft.carbohydrateGrams, insulinUnits: draft.insulinUnits,
+            mealKindRaw: draft.mealKindRaw, split: draft.split, copiedRequestID: draft.copiedRequestID,
+            at: recordedAt)
+        if let completion = WatchBolusLogCompletion.finish(didStore: didStore, at: recordedAt,
+            previouslyPendingIDs: previousIDs, pending: watchState.pendingBolusOperations,
+            submitted: (draft.carbohydrateGrams, draft.insulinUnits, draft.mealKindRaw),
+            carbohydrateGrams: &carbohydrateGrams, insulinUnits: &insulinUnits,
+            mealKindRaw: mealKindRaw) {
+            copiedRequestID = nil
+            splitRequested = false
+            completedLog = completion
+            completedLog?.acceptPhoneConfirmation(watchState.lastStoredBolusOperation)
+            focusedInput = .carbohydrates
+        }
     }
 
     @ViewBuilder private var deliveryStatus: some View {

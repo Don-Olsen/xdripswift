@@ -1,6 +1,6 @@
 # Min mad på iPhone
 
-På Hjem har du tre genveje, når du ser aktuelle målinger og dine lokale
+På Hjem har du tre faste genveje, når du ser aktuelle målinger og dine lokale
 behandlingsdata er klar.
 
 - **Mad** åbner Min mad. Søg, vælg noget fra Senest spist, eller begynd et nyt måltid.
@@ -250,6 +250,20 @@ oplysninger om fedt og protein igen. Den oprindelige registrering
 bevares. Tidligere insulin og spisetid kopieres ikke.
 
 ## Genbrug et måltid
+
+**Gentag** på Hjem viser én tidligere, navngivet portion og gram kulhydrat.
+Genvejen vises kun, når der er en egnet portion og plads til den aktuelle
+handling. En besked om hurtige kulhydrater har forrang.
+Tryk på måltidet for at åbne en ny kladde. Kontrollér mængderne og tryk
+**Log**, når de passer. Et ændret grundlag kræver et nyt eftersyn.
+Den tidligere insulindosis bliver aldrig kopieret med. Hvis der allerede
+står insulin i feltet, kan du vælge **Log kun mad** og bekræfte mængden
+af kulhydrat, før maden bliver gemt.
+
+Ved genbrug kan du se, hvordan mængderne i den gemte portion blev bestemt.
+Fold ingredienserne ud ved flere varer. Et gemt fotoskøn er stadig et skøn.
+En tidligere vejning tæller aldrig som en ny. Ældre måltider kan mangle
+oplysninger om kilden.
 
 I den tomme beregner kan du genbruge det nærmeste bekræftede måltid
 i går inden for en time på hver side af det aktuelle klokkeslæt. Her står
