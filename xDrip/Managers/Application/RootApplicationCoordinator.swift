@@ -912,6 +912,7 @@ struct InitialCalibrationRequestGate {
             if policy.importsTherapyFromCareLink { return CareLinkAccountState.shared.snapshot.aidStatus }
             return policy.importsStatusFromNightscout ? self?.nightscoutSyncManager?.deviceStatus.aidStatus : nil
         }
+        LowHelpMonitor.shared.configure(coreDataManager)
         LiveActivityManager.shared.configurePenReview(coreDataManager: coreDataManager) { [weak self] limit, id, now in
             self?.alertManager?.permitsLiveHighReview(limit: limit, advisoryID: id, at: now) == true
         }
@@ -1958,6 +1959,10 @@ struct InitialCalibrationRequestGate {
     /// Keep connection maintenance and the immediate publication together: foreground
     /// callbacks have no defined order. The complete refresh includes snooze and pump status.
     private func refreshHomeOnForeground() {
+        if let coreDataManager {
+            LowHelpMonitor.shared.refresh(coreDataManager)
+            LowFollowUpStore.shared.recheckReminders()
+        }
         maintainFollowerConnectionAndHeartbeatStatus()
         updateLabelsAndChart(overrideApplicationState: true, forceReset: true)
     }
@@ -2611,6 +2616,8 @@ struct InitialCalibrationRequestGate {
     private func queueLowSoonForLatestReading(accepted: [BgReading]) {
         HomeCarbohydrateMonitor.shared.clear()
         let reading = currentLowSoonReference()
+        LowHelpMonitor.shared.receive(date: reading?.measuredAt, mgdl: reading?.finalValueMgdl,
+                                      sensorID: reading?.sensorID)
         if let reading {
             if lowSoonPendingReference != reading {
                 lowSoonPendingReference = reading
@@ -3815,6 +3822,11 @@ extension RootApplicationCoordinator: @preconcurrency CGMTransmitterDelegate {
 extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDelegate {
     // called when notification created while app is in foreground
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        if notification.request.identifier.hasPrefix(LowFollowUpStore.identifierPrefix) {
+            if let coreDataManager { LowHelpMonitor.shared.refresh(coreDataManager) }
+            completionHandler(LowFollowUpStore.shared.isCurrent(notification.request) ? [.banner, .list, .sound] : [])
+            return
+        }
         if notification.request.identifier == ForecastAlertDeliveryTest.identifier {
             completionHandler([.banner, .list, .sound])
             return
@@ -3961,6 +3973,18 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
 
     // called when user clicks a notification
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        if response.notification.request.identifier.hasPrefix(LowFollowUpStore.identifierPrefix) {
+            if let coreDataManager { LowHelpMonitor.shared.refresh(coreDataManager) }
+            // A stale tap (including before local data is ready on cold start)
+            // should just open Home, never fall through to a correction draft.
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier, coreDataManager != nil,
+               LowFollowUpStore.shared.isCurrent(response.notification.request),
+               LowHelpMonitor.shared.facts().priority {
+                QuickActionsManager.shared.handleQuickAction(.penCalculator)
+            }
+            completionHandler()
+            return
+        }
         if response.notification.request.identifier == ForecastAlertDeliveryTest.identifier {
             completionHandler()
             return

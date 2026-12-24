@@ -2516,6 +2516,87 @@ final class HealthKitTherapyImportTests: XCTestCase {
 final class WatchManualTreatmentTests: XCTestCase {
     private let at = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testRescueDeliveryPreservesPurposeTimeAndIdentityAcrossRetries() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let rescue = WatchManualTreatment(id: UUID(), recordedAt: at, kind: .rescueCarbs, amount: 12)
+        let meal = WatchManualTreatment(id: rescue.id, recordedAt: at, kind: .carbs, amount: rescue.amount)
+        XCTAssertFalse(rescue.isValid(at: at.addingTimeInterval(-1)))
+        for (index, treatment) in [rescue, rescue, meal].enumerated() {
+            let done = expectation(description: "save \(index)")
+            WatchManualTreatmentStore.save(treatment, coreDataManager: core, at: at.addingTimeInterval(1200)) { result in
+                XCTAssertEqual(result, index == 0 ? .stored : index == 1 ? .alreadyStored : .invalid)
+                done.fulfill()
+            }
+            wait(for: [done], timeout: 5)
+        }
+        let accessor = TreatmentEntryAccessor(coreDataManager: core)
+        let entries = accessor.getLatestTreatments(limit: 10)
+        XCTAssertEqual(entries.count, 1)
+        let row = try XCTUnwrap(entries.first)
+        XCTAssertEqual(row.date, at)
+        XCTAssertEqual(row.watchSourceUUID, rescue.id.uuidString)
+        XCTAssertTrue(TherapyMetricsManager.isRescueCarbohydrate(row))
+        XCTAssertTrue(row.isWatchLocalOnly)
+        XCTAssertTrue(accessor.getLatestTreatmentsForNightscout(limit: 10).isEmpty)
+
+        for deleted in [false, true] {
+            row.value = 10
+            row.modifiedAt = at.addingTimeInterval(deleted ? 1400 : 1300)
+            row.treatmentdeleted = deleted
+            XCTAssertTrue(core.saveChangesSynchronously())
+            let done = expectation(description: "lost receipt after phone correction or deletion")
+            WatchManualTreatmentStore.save(rescue, coreDataManager: core, at: at.addingTimeInterval(1500)) { result in
+                XCTAssertEqual(result, .alreadyStored)
+                done.fulfill()
+            }
+            wait(for: [done], timeout: 5)
+            XCTAssertEqual(row.value, 10)
+            XCTAssertEqual(row.treatmentdeleted, deleted)
+            XCTAssertEqual(try core.mainManagedObjectContext.fetch(TreatmentEntry.fetchRequest()).count, 1)
+        }
+    }
+
+    func testWatchCheckDeadlineSurvivesDelayedReceiptAndRejectsStaleReplay() throws {
+        let entry = WatchManualTreatment(id: UUID(), recordedAt: at, kind: .rescueCarbs, amount: 11)
+        let later = WatchManualTreatment(id: UUID(), recordedAt: at.addingTimeInterval(180),
+                                         kind: .rescueCarbs, amount: 9)
+        let meal = WatchManualTreatment(id: UUID(), recordedAt: at, kind: .carbs, amount: 11)
+        XCTAssertNil(WatchLowCheck.next(in: [meal], phone: nil))
+        let check = try XCTUnwrap(WatchLowCheck.next(in: [meal, later, entry], phone: nil))
+        XCTAssertEqual(check.id, "watch:" + entry.id.uuidString)
+        XCTAssertFalse(check.isDue(at: at.addingTimeInterval(899)))
+        XCTAssertTrue(check.isDue(at: at.addingTimeInterval(900)))
+        XCTAssertEqual(WatchLowCheck.next(in: [later], phone: check), check)
+        let pending = WatchLowStatus(generatedAt: at.addingTimeInterval(1200), check: check,
+                                     unavailable: false, lowAt: nil, lowMgdl: nil)
+        let now = at.addingTimeInterval(1210)
+        let cleared = WatchLowStatus(generatedAt: now, check: nil, unavailable: false, lowAt: nil, lowMgdl: nil)
+        XCTAssertEqual(WatchLowStatus.decode(pending.encoded, after: nil, at: now), pending)
+        XCTAssertTrue(pending.blocksSuggestion(at: now))
+        XCTAssertEqual(WatchLowStatus.decode(cleared.encoded, after: pending, at: now), cleared)
+        XCTAssertNil(WatchLowStatus.decode(pending.encoded, after: cleared, at: now))
+        XCTAssertNil(WatchLowStatus.decode("invalid", after: nil, at: now))
+        XCTAssertTrue(WatchLowStatus.currentLow(70, measuredAt: at, at: at))
+        XCTAssertFalse(WatchLowStatus.currentLow(71, measuredAt: at, at: at))
+        XCTAssertFalse(WatchLowStatus.currentLow(65, measuredAt: at, at: now))
+    }
+
+    func testWatchReminderHandoffRequiresSuccessfulPhoneSchedulingOrResolution() throws {
+        let entry = WatchManualTreatment(id: UUID(), recordedAt: at, kind: .rescueCarbs, amount: 11)
+        let check = try XCTUnwrap(WatchLowCheck.next(in: [entry], phone: nil))
+        var phone = WatchLowStatus(generatedAt: at, check: check, unavailable: false, lowAt: nil, lowMgdl: nil)
+        XCTAssertEqual(WatchLowCheck.localReminder(in: [entry], phone: nil), check)
+        XCTAssertEqual(WatchLowCheck.localReminder(in: [], phone: phone), check)
+        phone.reminderIsScheduled = true
+        XCTAssertNil(WatchLowCheck.localReminder(in: [entry], phone: phone))
+        XCTAssertNil(WatchLowCheck.localReminder(in: [], phone: phone))
+        let unavailable = WatchLowStatus(generatedAt: at, check: check, unavailable: true, lowAt: nil, lowMgdl: nil)
+        XCTAssertEqual(WatchLowCheck.localReminder(in: [], phone: unavailable), check)
+        phone.check = nil
+        phone.reminderIsScheduled = false
+        XCTAssertNil(WatchLowCheck.localReminder(in: [], phone: phone))
+    }
+
     func testEnvelopeRequiresMatchingIDAndValidPositiveAmountAndTime() throws {
         let id = UUID()
         let now = at.addingTimeInterval(10)

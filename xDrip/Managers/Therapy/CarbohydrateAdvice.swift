@@ -57,14 +57,16 @@ struct HomeCarbohydrateInput: Sendable {
             glucoseInput: .currentCGM, sensitivityMgdlPerUnit: sensitivity,
             carbohydrateRatioGramsPerUnit: ratio, computedAt: snapshot.capturedAt)
         let result = CarbohydrateAdvice.evaluate(context, at: now)
-        guard result.status == .estimated, let grams = result.grams else { return nil }
-        return HomeCarbohydrateReview(context: context, grams: grams, inputsAreCurrent: inputsAreCurrent)
+        // A validated risk can still be useful when the estimator withholds a
+        // quantity. Don't substitute a default dose or reuse a previous one.
+        guard result.status == .estimated || result.isRiskWithoutQuantity else { return nil }
+        return HomeCarbohydrateReview(context: context, grams: result.grams, inputsAreCurrent: inputsAreCurrent)
     }
 }
 
 struct HomeCarbohydrateReview: Sendable {
     let context: CarbohydrateAdviceContext
-    let grams: Int
+    let grams: Int?
     let inputsAreCurrent: @Sendable () -> Bool
 
     var expires: Date {
@@ -74,10 +76,21 @@ struct HomeCarbohydrateReview: Sendable {
     }
 
     func visibleGrams(for reading: GlucoseForecastSample?, at now: Date) -> Int? {
+        visibleResult(for: reading, at: now)?.grams
+    }
+
+    func visibleResult(for reading: GlucoseForecastSample?, at now: Date) -> CarbohydrateAdviceResult? {
         guard let reading, reading == context.snapshot.glucose.last, now < expires,
               inputsAreCurrent() else { return nil }
         let current = CarbohydrateAdvice.evaluate(context, at: now)
-        return current.status == .estimated && current.grams == grams ? grams : nil
+        if current.isRiskWithoutQuantity { return current }
+        return current.status == .estimated && current.grams == grams ? current : nil
+    }
+}
+
+private extension CarbohydrateAdviceResult {
+    var isRiskWithoutQuantity: Bool {
+        grams == nil && (status == .tooSoon || status == .recentCarbs || status == .aboveModelLimit)
     }
 }
 

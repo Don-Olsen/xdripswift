@@ -307,6 +307,9 @@ enum WatchManualTreatmentKind: String, Codable, Equatable {
     case insulin
     case carbs
     case basalInjection
+    // Distinct wire kind: a pre-follow-up iPhone must reject and retain this
+    // rather than silently saving an ordinary meal without the rescue marker.
+    case rescueCarbs
 
     enum DecodingError: Error { case unsupportedKind }
 
@@ -325,6 +328,7 @@ enum WatchManualTreatmentKind: String, Codable, Equatable {
         switch self {
         case .insulin: return "Bolus (hurtigtvirkende)"
         case .carbs: return "Kulhydrat"
+        case .rescueCarbs: return "Mod lavt blodsukker"
         case .basalInjection: return "Basal (langtidsvirkende)"
         }
     }
@@ -332,7 +336,7 @@ enum WatchManualTreatmentKind: String, Codable, Equatable {
     var unit: String {
         switch self {
         case .insulin, .basalInjection: return "U"
-        case .carbs: return "g"
+        case .carbs, .rescueCarbs: return "g"
         }
     }
 
@@ -340,6 +344,7 @@ enum WatchManualTreatmentKind: String, Codable, Equatable {
         switch self {
         case .insulin: return "U bolus (hurtigtvirkende) taget"
         case .carbs: return "g kulhydrat spist"
+        case .rescueCarbs: return "g taget mod lavt blodsukker"
         case .basalInjection: return "U basal (langtidsvirkende) taget"
         }
     }
@@ -347,7 +352,7 @@ enum WatchManualTreatmentKind: String, Codable, Equatable {
     var validationMessage: String {
         switch self {
         case .insulin: return "Angiv over 0 og højst 200 U"
-        case .carbs: return "Angiv over 0 og højst 500 g"
+        case .carbs, .rescueCarbs: return "Angiv over 0 og højst 500 g"
         case .basalInjection: return "Angiv hele enheder fra 1 til 200 U"
         }
     }
@@ -356,7 +361,7 @@ enum WatchManualTreatmentKind: String, Codable, Equatable {
         guard amount.isFinite, amount > 0 else { return false }
         switch self {
         case .insulin: return amount <= 200
-        case .carbs: return amount <= 500
+        case .carbs, .rescueCarbs: return amount <= 500
         case .basalInjection: return amount <= 200 && amount.rounded(.towardZero) == amount
         }
     }
@@ -371,10 +376,83 @@ struct WatchManualTreatment: Codable, Equatable, Identifiable {
     func isValid(at now: Date = Date()) -> Bool {
         let timestamp = recordedAt.timeIntervalSince1970
         return kind.isValidAmount(amount) && timestamp.isFinite && timestamp >= 0 &&
-            recordedAt <= now.addingTimeInterval(60 * 60)
+            recordedAt <= now.addingTimeInterval(kind == .rescueCarbs ? 0 : 60 * 60)
     }
 
     var displayDescription: String { "\(amount.formatted()) \(kind.confirmationDescription)" }
+}
+
+/// A reminder is never a dosing clearance. Retain the original time across
+/// offline delivery, receipt replay and reopening; only the phone can clear it.
+struct WatchLowCheck: Codable, Equatable {
+    let id: String
+    let takenAt: Date
+    let dueAt: Date
+    let grams: Double
+
+    static func next(in pending: [WatchManualTreatment], phone: Self?) -> Self? {
+        // An additional intake must not postpone an earlier check.
+        guard let item = pending.filter({ $0.kind == .rescueCarbs }).min(by: { $0.recordedAt < $1.recordedAt })
+        else { return phone }
+        let id = "watch:" + item.id.uuidString
+        if let phone, phone.id == id || phone.takenAt <= item.recordedAt { return phone }
+        return Self(id: id, takenAt: item.recordedAt, dueAt: item.recordedAt.addingTimeInterval(15 * 60),
+                    grams: item.amount)
+    }
+
+    func isDue(at date: Date) -> Bool { date >= dueAt }
+
+    /// A storage receipt alone says nothing about notification authorization.
+    /// Preserve the original deadline while the phone schedules or is unavailable.
+    static func localReminder(in pending: [WatchManualTreatment], phone: WatchLowStatus?) -> Self? {
+        let owned = phone?.check.flatMap { $0.id.hasPrefix("watch:") ? $0 : nil }
+        if let owned, phone?.reminderIsScheduled == true, phone?.unavailable == false {
+            return next(in: pending.filter { "watch:" + $0.id.uuidString != owned.id }, phone: nil)
+        }
+        return next(in: pending, phone: owned)
+    }
+}
+
+/// Sent in the phone's ordered status stream and on storage receipts. An older
+/// receipt must not undo a newer edit, cancellation or completed check.
+struct WatchLowStatus: Codable, Equatable {
+    static let key = "watchLowStatus.v1"
+    let generatedAt: Date
+    var check: WatchLowCheck?
+    let unavailable: Bool
+    let lowAt: Date?
+    let lowMgdl: Double?
+    var possibleDuplicate = false
+    var reminderIsScheduled = false
+
+    // Keep this aligned with the phone's raw-value threshold and freshness window.
+    static func currentLow(_ mgdl: Double, measuredAt: Date, at now: Date) -> Bool {
+        (20...600).contains(mgdl) && mgdl < 3.9 / ConstantsBloodGlucose.mgDlToMmoll &&
+            (0...330).contains(now.timeIntervalSince(measuredAt))
+    }
+
+    func blocksSuggestion(at now: Date) -> Bool {
+        unavailable || check != nil || possibleDuplicate ||
+            lowAt.map { (0...330).contains(now.timeIntervalSince($0)) } == true
+    }
+    var encoded: String? { (try? JSONEncoder().encode(self))?.base64EncodedString() }
+
+    static func decode(_ value: Any?, after prior: Self?, at now: Date = Date()) -> Self? {
+        guard let string = value as? String, string.count < 4096,
+              let data = Data(base64Encoded: string),
+              let status = try? JSONDecoder().decode(Self.self, from: data),
+              status.generatedAt <= now.addingTimeInterval(20),
+              (status.lowAt == nil) == (status.lowMgdl == nil),
+              status.generatedAt > (prior?.generatedAt ?? .distantPast) else { return nil }
+        if let date = status.lowAt, let value = status.lowMgdl,
+           !currentLow(value, measuredAt: date, at: status.generatedAt) { return nil }
+        if let check = status.check {
+            guard !check.id.isEmpty, check.takenAt <= status.generatedAt,
+                  (1...3600).contains(check.dueAt.timeIntervalSince(check.takenAt)),
+                  WatchManualTreatmentKind.rescueCarbs.isValidAmount(check.grams) else { return nil }
+        }
+        return status
+    }
 }
 
 /// The durable queue fails closed on unknown/future types instead of silently dropping them.

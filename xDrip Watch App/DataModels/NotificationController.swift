@@ -321,6 +321,24 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
         center.removeDeliveredNotifications(withIdentifiers: [check.warningID])
     }
 
+    /// Hand off only after successful phone scheduling. Never touch Libre alarms.
+    func updatePendingLowCheck(_ check: WatchLowCheck?) {
+        let key = "xdrip.watch.pendingLowCheck"
+        center.removePendingNotificationRequests(withIdentifiers: [key])
+        guard let check else {
+            center.removeDeliveredNotifications(withIdentifiers: [key])
+            return
+        }
+        let remaining = check.dueAt.timeIntervalSinceNow
+        guard remaining > 0 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Mål blodsukkeret nu"
+        content.sound = .default
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, remaining), repeats: false)
+        center.add(UNNotificationRequest(identifier: key, content: content, trigger: trigger),
+                   withCompletionHandler: nil)
+    }
+
     func ownershipDidChange(_ ownership: LibreWatchOwnership) {
         let becameWatchOwner = !watchOwnsSensor && ownership == .watch
         watchOwnsSensor = ownership == .watch

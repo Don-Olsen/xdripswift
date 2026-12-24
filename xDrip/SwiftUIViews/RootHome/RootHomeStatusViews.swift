@@ -109,7 +109,7 @@ struct RootHomeAlarmPauseStatusView: View {
     }
 
     private func present(_ candidate: HomeCarbohydrateReview, reading: GlucoseForecastSample) async {
-        guard !Task.isCancelled, ready, candidate.visibleGrams(for: reading, at: .now) != nil else { return }
+        guard !Task.isCancelled, ready, candidate.visibleResult(for: reading, at: .now) != nil else { return }
         review = candidate
         do { try await Task.sleep(for: .seconds(max(0, candidate.expires.timeIntervalSinceNow))) }
         catch { return }
@@ -117,14 +117,14 @@ struct RootHomeAlarmPauseStatusView: View {
         clear()
     }
 
-    func grams(for reading: GlucoseForecastSample?) -> Int? {
-        guard let review, let reading, ready else { return nil }
-        return review.visibleGrams(for: reading, at: .now)
+    func result(for reading: GlucoseForecastSample?) -> CarbohydrateAdviceResult? {
+        guard !LowHelpMonitor.shared.facts().priority, let review, let reading, ready else { return nil }
+        return review.visibleResult(for: reading, at: .now)
     }
 
     func invalidateIfNeeded() {
         guard let review else { return }
-        if grams(for: review.context.snapshot.glucose.last) == nil { clear() }
+        if result(for: review.context.snapshot.glucose.last) == nil { clear() }
     }
 }
 
@@ -136,10 +136,12 @@ struct RootHomeEntryActions: View {
     let longPressFeedback: () -> Void
     var currentReading: GlucoseForecastSample? = nil
     @ObservedObject private var help = HomeCarbohydrateMonitor.shared
+    @ObservedObject private var lows = LowHelpMonitor.shared
     var body: some View {
+        let advice = lows.facts().priority ? nil : help.result(for: currentReading)
         RootHomeEntryButtons(openCalculator: openCalculator, openFoodCamera: openFoodCamera,
                              openMeals: openMeals, longPressFeedback: longPressFeedback,
-                             estimateGrams: help.grams(for: currentReading))
+                             estimateGrams: advice?.grams, riskWithoutGrams: advice != nil && advice?.grams == nil)
         .onReceive(NotificationCenter.default.publisher(for: TherapyMetricsManager.changed)
             .receive(on: RunLoop.main)) { _ in help.invalidateIfNeeded() }
         .onReceive(NotificationCenter.default.publisher(for: HealthKitTherapyImportManager.statusDidChange)
@@ -160,6 +162,7 @@ struct RootHomeEntryButtons: View {
     let openMeals: () -> Void
     let longPressFeedback: () -> Void
     let estimateGrams: Int?
+    var riskWithoutGrams: Bool = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -218,6 +221,13 @@ struct RootHomeEntryButtons: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(RootHomeText.label("homeReviewEstimate", "Open the calculator for a new assessment"))
                 .accessibilityIdentifier("home.quickCarbsEstimate")
+            } else if riskWithoutGrams {
+                Button(action: openCalculator) {
+                    Label("Risiko for lavt blodsukker · se vurdering", systemImage: "exclamationmark.triangle")
+                        .font(.subheadline.bold()).foregroundStyle(ConstantsAppColors.caution)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .accessibilityIdentifier("home.lowRisk")
             }
             WalkHomeStatus()
         }

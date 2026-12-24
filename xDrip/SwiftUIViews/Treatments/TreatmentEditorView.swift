@@ -98,10 +98,11 @@ struct TreatmentEditorContainerView: View {
 }
 
 /// Owns a separate draft for each entry form, so choosing another type starts fresh.
-private struct TreatmentEditorScreen: View {
+struct TreatmentEditorScreen: View {
     @StateObject private var viewModel: TreatmentEditorViewModel
     private enum ConfirmationAction { case confirmMeal, cancelMeal, deleteWithHealthWarning }
     @State private var pendingConfirmation: ConfirmationAction?
+    @State private var editingMealTime = false
 
     let onSave: () -> Void
     let onCancel: (() -> Void)?
@@ -173,7 +174,7 @@ private struct TreatmentEditorScreen: View {
                         if viewModel.confirmPlannedMeal() { onSave() }
                     }
                 }
-                Button("Vælg nyt tidspunkt") { }
+                Button("Vælg nyt tidspunkt") { editingMealTime = true }
             case .cancelMeal:
                 Button("Annuller planen", role: .destructive) {
                     if viewModel.cancelPlannedMeal() { onSave() }
@@ -188,7 +189,7 @@ private struct TreatmentEditorScreen: View {
         } message: {
             switch pendingConfirmation {
             case .confirmMeal:
-                Text("Bekræft, at maden er spist. Det planlagte tidspunkt er ikke automatisk spisetidspunktet. Ret dato og klokkeslæt ovenfor ved behov.")
+                Text("Vælg, hvornår du faktisk spiste måltidet.")
             case .deleteWithHealthWarning:
                 Text("Behandlingen slettes først i xDrip. En tidligere eksporteret kopi fjernes derefter fra Sundhed, når adgang er tilgængelig. Se status under Apple Health, hvis fjernelsen afventer eller fejler.")
             case .cancelMeal:
@@ -196,6 +197,9 @@ private struct TreatmentEditorScreen: View {
             case .none:
                 EmptyView()
             }
+        }
+        .sheet(isPresented: $editingMealTime) {
+            MealTimePicker(selectedDate: $viewModel.selectedDate, latest: viewModel.latestSelectableDate)
         }
     }
 
@@ -205,6 +209,40 @@ private struct TreatmentEditorScreen: View {
         case .cancelMeal: return "Annuller planlagt måltid?"
         case .deleteWithHealthWarning: return "Slet denne behandling?"
         case .none: return "Bekræft handling"
+        }
+    }
+}
+
+private struct MealTimePicker: View {
+    @Binding var selectedDate: Date
+    @State private var draft: Date
+    @Environment(\.dismiss) private var dismiss
+    let latest: Date
+
+    init(selectedDate: Binding<Date>, latest: Date) {
+        _selectedDate = selectedDate
+        _draft = State(initialValue: min(selectedDate.wrappedValue, latest))
+        self.latest = latest
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                DatePicker("Spisetid", selection: $draft, in: ...latest,
+                           displayedComponents: [.date, .hourAndMinute])
+                    .datePickerStyle(.wheel)
+                    .labelsHidden()
+                Text("Tidspunktet føres tilbage til måltidet. Vælg Gem for at ændre planen eller Bekræft spist for at registrere indtaget.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            .navigationTitle("Vælg spisetid")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Brug tid") { selectedDate = draft; dismiss() }
+                }
+            }
         }
     }
 }
@@ -272,6 +310,10 @@ struct TreatmentEditorView: View {
                     }
                 }
 
+                if viewModel.invalidFingerCheck {
+                    Text("Kontrollér fingerprikken og enheden (\(viewModel.unitText)).")
+                        .font(.footnote).foregroundStyle(ConstantsAppColors.caution)
+                }
                 if viewModel.canAdjustCartridgeAllocation {
                     Button {
                         cartridgeAllocation = viewModel.cartridgeAllocationRequest()
@@ -365,9 +407,13 @@ struct TreatmentEditorView: View {
                 if viewModel.isExistingPlannedMeal {
                     Section {
                         Button("Bekræft spist", action: { onConfirmMeal?() })
-                        Button("Annuller plan", role: .destructive, action: { onCancelMeal?() })
                     } footer: {
                         Text("Mængde og tidspunkt ovenfor kan rettes inden bekræftelse.")
+                    }
+                    Section {
+                        Button("Annuller madplan", role: .destructive, action: { onCancelMeal?() })
+                    } footer: {
+                        Text("Insulin, du har registreret, bliver stående.")
                     }
                 }
                 Section {
@@ -541,6 +587,40 @@ private extension PenFavoriteMeal {
     }
 }
 
+/// A transient receipt belongs to the presenting screen. Never let it cover
+/// low-glucose help, survive a lock, or intercept a touch.
+@MainActor struct BolusReceiptBanner: ViewModifier {
+    @Binding var message: String?
+    let blocked: Bool
+    @Environment(\.scenePhase) private var phase
+    @ObservedObject private var lows = LowHelpMonitor.shared
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .bottom) {
+            if let message, !blocked, phase == .active, !lows.facts().priority {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(message).font(.headline)
+                        Text("Ret i Historik → Behandlinger").font(.footnote)
+                    }
+                }
+                .padding()
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .padding().accessibilityElement(children: .combine)
+                .allowsHitTesting(false)
+            }
+        }
+        .task(id: message) {
+            guard let shown = message else { return }
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled, message == shown { message = nil }
+        }
+        .onChange(of: phase) { if $0 != .active { message = nil } }
+        .onDisappear { message = nil }
+    }
+}
+
 struct PenDoseCalculatorScreen: View {
     @StateObject private var viewModel: PenDoseCalculatorViewModel
     @State private var information: PenDoseInformationSnapshot?
@@ -552,10 +632,11 @@ struct PenDoseCalculatorScreen: View {
     @State private var showsFavoriteMeals = false
     @State private var ingredientDraft: IngredientDraft?
     @State private var showsMealDetails = false
-    // The shortcut is consumed on appearance. Retain the launch order for this sheet.
-    @State private var insulinFirst: Bool
+    // The shortcut is consumed on appearance. Do not reorder mounted fields
+    // when it clears or another advisory arrives while editing a draft.
+    @State private var correctionFirst: Bool
+    @State private var withoutNewFood: Bool
     @State private var showsMoreMeals = false
-    @State private var showsPreviousMeals = false
     @State private var showsFoodCamera = false
     @State private var didSetInitialFocus = false
     @FocusState private var focusedField: InputField?
@@ -565,6 +646,7 @@ struct PenDoseCalculatorScreen: View {
     let refreshRequestRevision: Int
     let startsCartridgeChange: Bool
     private let keepFoodDraft: (PenDoseCalculatorViewModel) -> Void
+    private let onReceipt: (String) -> Void
     let onSave: () -> Void
     let onCancel: () -> Void
 
@@ -582,19 +664,22 @@ struct PenDoseCalculatorScreen: View {
          startsWithCorrection: Bool = false, startsWithInsulin: Bool = false, startsInLibrary: Bool = false,
          viewModel: PenDoseCalculatorViewModel? = nil,
          keepFoodDraft: @escaping (PenDoseCalculatorViewModel) -> Void = { _ in },
+         onReceipt: @escaping (String) -> Void = { _ in },
          onSave: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.coreDataManager = coreDataManager
         self.refreshRequestRevision = refreshRequestRevision
         self.startsCartridgeChange = startsCartridgeChange
-        _insulinFirst = State(initialValue: startsCartridgeChange || startsWithCorrection || startsWithInsulin)
+        _correctionFirst = State(initialValue: startsWithCorrection || startsCartridgeChange)
+        _withoutNewFood = State(initialValue: startsWithCorrection || reminderMealUUID != nil)
         _showsFavoriteMeals = State(initialValue: startsInLibrary && reminderMealUUID == nil &&
                                     !startsCartridgeChange && viewModel == nil)
         self.keepFoodDraft = keepFoodDraft
+        self.onReceipt = onReceipt
         self.onSave = onSave
         self.onCancel = onCancel
         _viewModel = StateObject(wrappedValue: viewModel ?? PenDoseCalculatorViewModel(
             coreDataManager: coreDataManager, reminderMealUUID: reminderMealUUID,
-            automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true, foodOnly: startsInLibrary))
+            offerMealDose: true, enablesCarbohydrateAdvice: true, foodOnly: startsInLibrary))
     }
 
     var body: some View {
@@ -639,7 +724,12 @@ struct PenDoseCalculatorScreen: View {
     private func finishFoodReview() {
         guard viewModel.didLogFromReview else { return }
         if viewModel.postSaveReminderWarning != nil { showsReminderWarning = true }
-        else { onSave() }
+        else { finishRegistration() }
+    }
+
+    private func finishRegistration() {
+        if let message = viewModel.lastRegistrationReceipt { onReceipt(message) }
+        onSave()
     }
 
     private func selectPhoto(_ meal: PenFavoriteMeal, _ original: PenFavoriteMeal?) -> Bool {
@@ -672,8 +762,7 @@ struct PenDoseCalculatorScreen: View {
     private var calculator: some View {
         NavigationStack {
             calculatorForm
-                .navigationTitle(viewModel.reminderMealUUID != nil || startsCartridgeChange
-                                 ? "Bolusberegner" : insulinFirst ? "Beregner" : viewModel.foodOnly ? "Måltid" : "Mad og insulin")
+                .navigationTitle("Bolus")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
@@ -732,14 +821,14 @@ struct PenDoseCalculatorScreen: View {
                     set: { showsLogConfirmation = $0 }
                 )) {
                     Button("Annuller", role: .cancel) { viewModel.cancelLogConfirmation() }
-                    Button(viewModel.confirmationDraft?.insulinUnits == 0 ? "Log kun mad" : "Log alligevel") {
+                    Button(confirmationButtonLabel) {
                         saveConfirmedDraft()
                     }
                 } message: {
                     if viewModel.confirmationDraft?.insulinUnits == 0 {
-                        Text("Der står insulin i feltet. Fortsætter du, gemmes kun maden.")
+                        Text("Du har angivet \(viewModel.insulinToLogText) E. Kun maden bliver gemt.")
                     } else if let draft = viewModel.confirmationDraft {
-                        Text("Registrér kun insulin, du faktisk har taget. \(draft.plannedDate.map { "Du planlægger samtidig \(PenDoseDisplayFormatter.carbs(draft.carbohydrateGrams)) g kulhydrat til \($0.formatted(date: .omitted, time: .shortened))." } ?? "")")
+                        Text("Registrér kun det, du har taget eller spist.\n\(draft.receiptText)")
                     }
                 }
                 .onAppear { viewModel.start() }
@@ -759,6 +848,10 @@ struct PenDoseCalculatorScreen: View {
                     focusedField = .insulin
                 }
                 .modifier(CalculatorUpdates(viewModel: viewModel, coreDataManager: coreDataManager))
+                .onReceive(LowHelpMonitor.shared.$revision.dropFirst().receive(on: RunLoop.main)) { _ in
+                    viewModel.lowHelpChanged()
+                    if viewModel.prioritizesLowHelp { information = nil }
+                }
         }
     }
 
@@ -770,9 +863,10 @@ struct PenDoseCalculatorScreen: View {
             ScrollView {
                 VStack(spacing: 12) {
                     let forecast = viewModel.scenarioForecast
+                    LowHelpPanel(core: coreDataManager, model: viewModel)
                     storageStatus
                     glucoseCard
-                    carbohydrateAdviceCard
+                    if !viewModel.prioritizesLowHelp { carbohydrateAdviceCard }
                     if viewModel.reminderMealUUID != nil {
                         card {
                             Label("Ny beregning efter måltidet", systemImage: "arrow.clockwise")
@@ -782,7 +876,7 @@ struct PenDoseCalculatorScreen: View {
                                 Text("Målt CGM-ændring over 15–20 min · \(change > 0 ? "+" : "")\(delta)")
                                     .font(.subheadline)
                             }
-                            Text("Måltidet er allerede registreret og indgår via COB. Et eventuelt insulinforslag beregnes på ny.")
+                            Text("0 g ny mad. Måltidet er registreret. Et eventuelt forslag beregnes på ny ud fra bl.a. aktive kulhydrater.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
@@ -990,7 +1084,7 @@ struct PenDoseCalculatorScreen: View {
     // Keep both fields in a fixed order even when the keyboard closes.
     // Reuse is optional and must never push the insulin field below a list of meals.
     @ViewBuilder private var calculatorInputs: some View {
-        let order: [InputCard] = viewModel.foodOnly ? [.meal] : insulinFirst ? [.insulin, .meal] : [.meal, .insulin]
+        let order: [InputCard] = viewModel.foodOnly ? [.meal] : correctionFirst ? [.insulin, .meal] : [.meal, .insulin]
         ForEach(order, id: \.self) { inputCard($0) }
         if viewModel.foodOnly {
             Button {
@@ -1004,7 +1098,7 @@ struct PenDoseCalculatorScreen: View {
             .buttonStyle(.bordered)
             .accessibilityIdentifier("calculator.includeInsulin")
         }
-        if viewModel.selectedFavorite == nil, viewModel.repeatedMeal == nil,
+        if !viewModel.prioritizesLowHelp, !withoutNewFood, viewModel.selectedFavorite == nil, viewModel.repeatedMeal == nil,
            viewModel.carbohydratesText.isEmpty, viewModel.manualMealName.isEmpty,
            !viewModel.isPlannedMeal, focusedField == nil, !startsCartridgeChange,
            viewModel.yesterdayMeal != nil || !viewModel.suggestedMeals.isEmpty {
@@ -1014,75 +1108,90 @@ struct PenDoseCalculatorScreen: View {
 
     @inline(never)
     private var previousMeals: AnyView {
-        guard insulinFirst else { return AnyView(card { mealSuggestions }) }
-        return AnyView(
-            DisclosureGroup(isExpanded: $showsPreviousMeals) {
-                if showsPreviousMeals { mealSuggestions }
-            } label: {
-                Label("Tidligere måltider", systemImage: "clock.arrow.circlepath")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: 44)
-            }
-            .padding(.horizontal, 16)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-        )
+        AnyView(card { mealSuggestions })
     }
 
     private var mealCard: some View {
         card {
-            input("Kulhydrat i alt", unit: "g", text: $viewModel.carbohydratesText,
-                  field: .carbohydrates, accessibilityTitle: "Kulhydrater")
-            if viewModel.selectedFavorite != nil || viewModel.repeatedMeal != nil {
-                Divider()
-                selectedMeal
+            // Only the meal options collapse. Typing carbs during a correction
+            // must keep the same text field, focus and insulin draft.
+            input("Nye kulhydrater", unit: "g", text: $viewModel.carbohydratesText,
+                  field: .carbohydrates, accessibilityTitle: "Nye kulhydrater, gram")
+            if withoutNewFood && viewModel.carbohydratesText.isEmpty && !viewModel.isPlannedMeal {
+                Button("Tilføj mad") { withoutNewFood = false }
+                    .frame(minHeight: 44)
             } else {
-                foodActions {
-                    foodAction("Kamera", icon: "camera.fill", id: "calculator.foodCamera", action: openCamera)
-                        .accessibilityHint("Tag eller vælg et foto til et nyt måltid")
-                    foodAction("Min mad", icon: "books.vertical.fill", id: "calculator.favoriteMeals", action: openLibrary)
-                        .accessibilityHint("Søg i varer, retter og tidligere måltider")
+                newMealFields
+            }
+        }
+    }
+
+    @ViewBuilder private var newMealFields: some View {
+        if viewModel.selectedFavorite != nil || viewModel.repeatedMeal != nil {
+            Divider()
+            selectedMeal
+        } else {
+            foodSources
+            if !viewModel.carbohydratesText.isEmpty || !viewModel.manualMealName.isEmpty || focusedField == .mealName {
+                TextField("Måltidets navn (valgfrit)", text: $viewModel.manualMealName)
+                    .focused($focusedField, equals: .mealName)
+                    .textInputAutocapitalization(.sentences).submitLabel(.done)
+                    .onSubmit { focusedField = nil }
+                    .font(.subheadline).frame(minHeight: 44)
+                    .accessibilityIdentifier("calculator.mealName")
+            }
+        }
+        if !viewModel.carbohydratesText.isEmpty || viewModel.isPlannedMeal ||
+            focusedField == .carbohydrates || viewModel.mealKind != .normal {
+            mealOptions
+        }
+        if viewModel.isPlannedMeal {
+            if viewModel.expiredPlan {
+                Label("Spisetiden er passeret", systemImage: "clock.badge.exclamationmark")
+                    .foregroundStyle(ConstantsAppColors.caution)
+                ViewThatFits(in: .horizontal) {
+                    HStack { expiredPlanActions }
+                    VStack(alignment: .leading) { expiredPlanActions }
                 }
-                if viewModel.canStartIngredientMeal && !startsCartridgeChange {
-                    Button {
+                .buttonStyle(.bordered)
+            } else {
+                Text("Kl. \(viewModel.plannedDate.formatted(date: .omitted, time: .shortened)). Maden tæller først, når du bekræfter, at den er spist.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var foodSources: some View {
+        foodActions {
+            foodAction("Min mad", icon: "books.vertical.fill", id: "calculator.favoriteMeals", action: openLibrary)
+                .accessibilityHint("Søg i varer, retter og tidligere måltider")
+            foodAction("Kamera", icon: "camera.fill", id: "calculator.foodCamera", action: openCamera)
+                .accessibilityHint("Tag eller vælg et foto til et nyt måltid")
+        }
+        if viewModel.canStartIngredientMeal && !startsCartridgeChange {
+            let layout = dynamicTypeSize >= .xxLarge
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 10))
+            layout {
+                Button {
+                    focusedField = nil
+                    ingredientDraft = IngredientDraft(review: FoodReview(label: .init(), meals: []),
+                                                      adding: true, newMeal: true)
+                } label: {
+                    Label("Søg vare", systemImage: "magnifyingglass")
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("calculator.findIngredient")
+                if !viewModel.foodOnly && !viewModel.prioritizesLowHelp {
+                    Button("Uden ny mad") {
                         focusedField = nil
-                        ingredientDraft = IngredientDraft(review: FoodReview(label: .init(), meals: []),
-                                                          adding: true, newMeal: true)
-                    } label: {
-                        Label("Søg efter en vare", systemImage: "magnifyingglass")
-                            .font(.subheadline)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
+                        withoutNewFood = true
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier("calculator.findIngredient")
-                }
-                if !viewModel.carbohydratesText.isEmpty || !viewModel.manualMealName.isEmpty || focusedField == .mealName {
-                    TextField("Måltidets navn (valgfrit)", text: $viewModel.manualMealName)
-                        .focused($focusedField, equals: .mealName)
-                        .textInputAutocapitalization(.sentences).submitLabel(.done)
-                        .onSubmit { focusedField = nil }
-                        .font(.subheadline).frame(minHeight: 44)
-                        .accessibilityIdentifier("calculator.mealName")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                    .accessibilityIdentifier("calculator.noNewFood")
                 }
             }
-            if !viewModel.carbohydratesText.isEmpty || viewModel.isPlannedMeal ||
-                focusedField == .carbohydrates || viewModel.mealKind != .normal {
-                mealOptions
-            }
-            if viewModel.isPlannedMeal {
-                if viewModel.expiredPlan {
-                    Label("Spisetiden er passeret", systemImage: "clock.badge.exclamationmark")
-                        .foregroundStyle(ConstantsAppColors.caution)
-                    ViewThatFits(in: .horizontal) {
-                        HStack { expiredPlanActions }
-                        VStack(alignment: .leading) { expiredPlanActions }
-                    }
-                    .buttonStyle(.bordered)
-                } else {
-                    Text("Kl. \(viewModel.plannedDate.formatted(date: .omitted, time: .shortened)). Maden tæller først, når du bekræfter, at den er spist.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-            }
+            .font(.subheadline)
+            .buttonStyle(.borderless)
         }
     }
 
@@ -1162,7 +1271,7 @@ struct PenDoseCalculatorScreen: View {
         let yesterdayFirst = yesterday?.mealName != nil || suggestions.isEmpty
         if count > 0 {
             if yesterdayFirst, let yesterday { yesterdayMealButton(yesterday) }
-            let visible = showsMoreMeals || insulinFirst ? suggestions.count : (yesterdayFirst ? 0 : 1)
+            let visible = showsMoreMeals ? suggestions.count : (yesterdayFirst ? 0 : 1)
             ForEach(suggestions.prefix(visible), id: \.objectID) { meal in
                 Button {
                     focusedField = nil
@@ -1174,8 +1283,8 @@ struct PenDoseCalculatorScreen: View {
                 .accessibilityIdentifier("calculator.suggestedMeal")
                 .accessibilityHint("Åbner måltidet som en kladde. Tidligere insulin følger ikke med.")
             }
-            if showsMoreMeals || insulinFirst, !yesterdayFirst, let yesterday { yesterdayMealButton(yesterday) }
-            if count > 1 && !insulinFirst {
+            if showsMoreMeals, !yesterdayFirst, let yesterday { yesterdayMealButton(yesterday) }
+            if count > 1 {
                 let more = NSLocalizedString("treatments_moreMealChoices", tableName: "Treatments",
                                              value: "More meals", comment: "Show other recent meal suggestions")
                 let fewer = NSLocalizedString("treatments_fewerMealChoices", tableName: "Treatments",
@@ -1311,11 +1420,19 @@ struct PenDoseCalculatorScreen: View {
 
     private var insulinCard: some View {
         card {
-            input("Insulin til logning", unit: "E", text: $viewModel.insulinToLogText, field: .insulin,
-                  accessibilityTitle: "Insulin til logning, enheder")
-            Divider()
-            recommendation
+            if !viewModel.prioritizesLowHelp {
+                recommendation
+                Divider()
+            }
+            input("Insulin taget", unit: "E", text: $viewModel.insulinToLogText, field: .insulin,
+                  accessibilityTitle: "Insulin, jeg allerede har taget, i enheder")
             if viewModel.isReviewCurrent, let details = viewModel.calculationDetails {
+                if viewModel.canCopySuggestion, let percent = details.pizzaPercentageNow,
+                   let minutes = details.pizzaReminderMinutes {
+                    let due = viewModel.currentTime.addingTimeInterval(Double(minutes) * 60)
+                    Text("\(percent) % af forslaget nu. Ny vurdering ca. kl. \(due.formatted(date: .omitted, time: .shortened)).")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 let difference = details.profileDifferences(mgdl: viewModel.glucoseUnitIsMgdl)
                 if difference.ratio != nil || difference.correction != nil {
                     Label("Pen og prognose bruger forskellige faktorer. Se beregningen.", systemImage: "info.circle")
@@ -1327,17 +1444,10 @@ struct PenDoseCalculatorScreen: View {
                         .font(.footnote).foregroundStyle(ConstantsAppColors.caution)
                 }
             }
-            if viewModel.showsCombinedInsulinSuggestion, viewModel.isReviewCurrent,
-               viewModel.canCopySuggestion, let details = viewModel.calculationDetails {
-                let newCarbs = Text("Nye kulhydrater: \(PenDoseDisplayFormatter.carbs(details.newCarbsGrams)) g")
-                let previousCarbs = Text("Anslået aktive fra tidligere mad: \(PenDoseDisplayFormatter.number(details.cobGrams, maxDecimals: 1)) g")
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) { newCarbs; Text("·"); previousCarbs }
-                    VStack(alignment: .leading, spacing: 2) { newCarbs; previousCarbs }
-                }
-                .font(.footnote).foregroundStyle(.secondary)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("calculator.combinedCarbohydrates")
+            if viewModel.canCopySuggestion, let details = viewModel.calculationDetails, details.cobGrams > 0 {
+                Text("Fra tidligere mad indgår ca. \(PenDoseDisplayFormatter.number(details.cobGrams, maxDecimals: 1)) g kulhydrat.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("calculator.combinedCarbohydrates")
             }
             if startsCartridgeChange && viewModel.cartridgeAllocationSummary == nil {
                 Text("Angiv hele den dosis, du tager, også delen fra den gamle ampul. Fordel derefter mellem ampullerne. Er dosis allerede logget, skal du åbne registreringen i historikken.")
@@ -1389,10 +1499,6 @@ struct PenDoseCalculatorScreen: View {
             HStack(spacing: 4) {
                 if viewModel.isCalculating {
                     ProgressView().accessibilityLabel("Beregner forslag")
-                } else if let hold = viewModel.suggestionHoldMessage {
-                    Label(hold, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(suggestionIsBlocked ? Color.red : ConstantsAppColors.caution)
-                        .fixedSize(horizontal: false, vertical: true)
                 } else if viewModel.canCopySuggestion, let suggestion = viewModel.suggestedUnits {
                     let heading = viewModel.showsCombinedInsulinSuggestion
                         ? "Samlet insulinforslag inkl. tidligere mad" : "Forslag nu"
@@ -1428,9 +1534,12 @@ struct PenDoseCalculatorScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             // A meal can have a zero suggestion. Selection binds to the displayed amount.
             if !automatic, let units = viewModel.suggestedUnits, viewModel.canCopySuggestion,
+               viewModel.registration(allowDose: allowProposedRegistration)?.isProposal != true,
                units > 0 || !viewModel.insulinToLogText.isEmpty || !viewModel.carbohydratesText.isEmpty {
+                let generation = viewModel.calculationGeneration
+                let previous = viewModel.insulinToLogText
                 Button {
-                    viewModel.copySuggestion()
+                    viewModel.copySuggestion(displayedUnits: units, generation: generation, replacing: previous)
                     focusedField = nil
                 } label: {
                     Text("Brug forslag").font(.subheadline.weight(.semibold))
@@ -1542,7 +1651,7 @@ struct PenDoseCalculatorScreen: View {
                     .foregroundStyle(statusColor)
                 retryButton
             }
-        } else if let message = viewModel.suggestionHoldMessage {
+        } else if !viewModel.prioritizesLowHelp, let message = viewModel.suggestionHoldMessage {
             VStack(alignment: .leading, spacing: 6) {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(suggestionIsBlocked ? Color.red : ConstantsAppColors.caution)
@@ -1553,11 +1662,16 @@ struct PenDoseCalculatorScreen: View {
     }
 
     private var logConfirmationTitle: String {
-        guard let draft = viewModel.confirmationDraft else { return "Log insulin alligevel?" }
+        guard let draft = viewModel.confirmationDraft else { return "Bekræft registrering" }
         if draft.insulinUnits == 0 {
-            return "Log \(PenDoseDisplayFormatter.carbs(draft.carbohydrateGrams)) g uden insulin?"
+            return "Registrér \(PenDoseDisplayFormatter.carbs(draft.carbohydrateGrams)) g uden insulin?"
         }
-        return "Log \(PenDoseDisplayFormatter.insulinInput(draft.insulinUnits)) E alligevel?"
+        return "Bekræft taget insulin"
+    }
+
+    private var confirmationButtonLabel: String {
+        guard let draft = viewModel.confirmationDraft, draft.insulinUnits > 0 else { return "Registrér kun mad" }
+        return "Jeg har taget \(PenDoseDisplayFormatter.insulinInput(draft.insulinUnits)) E"
     }
 
     private var retryButton: some View {
@@ -1584,36 +1698,32 @@ struct PenDoseCalculatorScreen: View {
         return "exclamationmark.triangle.fill"
     }
 
+    private var allowProposedRegistration: Bool {
+        !startsCartridgeChange && (withoutNewFood || !viewModel.carbohydratesText.isEmpty)
+    }
+
     private var logBar: some View {
-        VStack(spacing: 8) {
+        let allowDose = allowProposedRegistration
+        let action = viewModel.registration(allowDose: allowDose)
+        let food = viewModel.registration(allowDose: false, onlyFood: true)
+        return VStack(spacing: 8) {
             calculationStatus
                 .disabled(viewModel.isSaving)
                 .font(.footnote)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if viewModel.canLog {
-                if viewModel.isLoggingOwnDose {
-                    Label("Du logger din egen mængde", systemImage: "pencil")
-                        .font(.footnote.weight(.semibold))
-                }
-                Text(viewModel.isPlannedMeal
-                     ? "Planlæg maden. Log kun insulin, du har taget. Appen giver aldrig insulin."
-                     : viewModel.foodOnly ? "Kun måltidet bliver registreret."
-                     : "Log kun det, du har spist og taget. Appen giver aldrig insulin.")
+            if let action, action.units > 0 {
+                Text(viewModel.isLoggingOwnDose
+                     ? "Du registrerer din egen dosis. Appen giver aldrig insulin."
+                     : "Registrér først, når du har taget dosis. Appen giver aldrig insulin.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Button {
-                focusedField = nil
-                showsLogConfirmation = viewModel.requestLog()
-                if !showsLogConfirmation, viewModel.confirmationDraft != nil {
-                    saveConfirmedDraft()
-                }
+                if let action { register(action, allowDose: allowDose) }
             } label: {
                 HStack(spacing: 10) {
                     if viewModel.isSaving { ProgressView().tint(.white) }
-                    Text(viewModel.logButtonTitle
-                        .replacingOccurrences(of: " E insulin", with: "\u{00A0}E insulin")
-                        .replacingOccurrences(of: " g kulhydrat", with: "\u{00A0}g kulhydrat"))
+                    Text(action?.title ?? (viewModel.isCalculating && !viewModel.isSaving ? "Beregner…" : viewModel.logButtonTitle))
                         .font(.headline).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1623,11 +1733,10 @@ struct PenDoseCalculatorScreen: View {
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.roundedRectangle(radius: 16))
             .accessibilityIdentifier("calculator.logTreatment")
-            .disabled(!viewModel.canLog || viewModel.isSaving)
-            if viewModel.canChooseFoodOnly {
-                Button("Log kun mad") {
-                    focusedField = nil
-                    if viewModel.requestFoodOnlyLog() { showsLogConfirmation = true }
+            .disabled(action == nil || viewModel.isSaving)
+            if let food, action?.units != 0 {
+                Button(food.title) {
+                    register(food, allowDose: false, onlyFood: true)
                 }
                 .buttonStyle(.borderless)
                 .frame(minHeight: 44)
@@ -1637,9 +1746,18 @@ struct PenDoseCalculatorScreen: View {
         .padding(.horizontal).padding(.vertical, 12)
         .background(.bar)
         .alert("Behandlingen er gemt", isPresented: $showsReminderWarning) {
-            Button("OK", action: onSave)
+            Button("OK", action: finishRegistration)
         } message: {
             Text(viewModel.postSaveReminderWarning ?? "Påmindelsen kunne ikke oprettes.")
+        }
+    }
+
+    private func register(_ action: PenDoseCalculatorViewModel.Registration, allowDose: Bool, onlyFood: Bool = false) {
+        focusedField = nil
+        switch viewModel.requestRegistration(action, allowDose: allowDose, onlyFood: onlyFood) {
+        case .rejected: break
+        case .confirm: showsLogConfirmation = true
+        case .save: saveConfirmedDraft()
         }
     }
 
@@ -1649,7 +1767,7 @@ struct PenDoseCalculatorScreen: View {
                 if viewModel.postSaveReminderWarning != nil {
                     showsReminderWarning = true
                 } else {
-                    onSave()
+                    finishRegistration()
                 }
             }
         }
@@ -1779,6 +1897,7 @@ private struct QuickCarbPurpose: View {
         }
         .accessibilityIdentifier("carbs.juice")
         .sheet(isPresented: $showsJuice) { JuiceEntry(grams: $viewModel.enteredValue) }
+        if let core = viewModel.historyDataManager { LowHistoryButton(core: core) }
     }
 }
 

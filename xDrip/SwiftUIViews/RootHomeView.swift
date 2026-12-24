@@ -188,10 +188,12 @@ struct RootHomeRepeatMealButton: View {
     let currentReading: GlucoseForecastSample?
     let open: () -> Void
     @ObservedObject private var help = HomeCarbohydrateMonitor.shared
+    @ObservedObject private var lows = LowHelpMonitor.shared
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        if let name = MealPlanMetadata.displayName(meal.mealName), help.grams(for: currentReading) == nil {
+        if let name = MealPlanMetadata.displayName(meal.mealName), !lows.facts().priority,
+           help.result(for: currentReading) == nil {
             Button(action: open) {
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.uturn.forward.circle.fill")
@@ -317,6 +319,7 @@ struct RootHomeView: View {
     @State private var repeatMeal = RootHomeRepeatMeal()
     @State private var repeatMealChanged = false
     @State private var foodSaveNotice: String?
+    @State private var bolusReceipt: String?
     @State private var penCalculatorSheetVisible = false
     @State private var calculatorApplicationIsActive = UIApplication.shared.applicationState == .active
     @State private var healthTherapySelectionSignature = ""
@@ -731,6 +734,8 @@ struct RootHomeView: View {
                     penCalculatorSheetVisible = false
                 }
         }
+        .modifier(BolusReceiptBanner(message: $bolusReceipt,
+            blocked: state.isScreenLocked || state.usesScreenLockNightLayout || penCalculatorSheetVisible || foodSaveNotice != nil))
     }
 
     @ViewBuilder
@@ -923,6 +928,7 @@ struct RootHomeView: View {
             }
             glucoseStatusRow
             if !state.isScreenLocked, !loop.isHistorical, !state.usesScreenLockNightLayout {
+                lowHelp
                 WatchMirrorHome()
             }
 
@@ -1133,6 +1139,17 @@ struct RootHomeView: View {
         return min(Layout.ipadPumpGlucoseSpacing, max(availableSpacing, 0))
     }
 
+    @ViewBuilder private var lowHelp: some View {
+        if UserDefaults.standard.isMaster && !state.isScreenLocked && !state.usesScreenLockNightLayout {
+            HomeLowHelp(canOpenCalculator: showsCalculatorShortcut(state.loop)) {
+                guard !showsPenCalculator, showsCalculatorShortcut(state.loop) else { return }
+                foodLaunch = nil
+                opensCalculatorForCartridgeChange = false
+                showsPenCalculator = true
+            }
+        }
+    }
+
     private func ipadCurrentStatusCard(
         loop: RootHomeLoopState,
         height: CGFloat? = nil,
@@ -1141,6 +1158,7 @@ struct RootHomeView: View {
     ) -> some View {
         VStack(spacing: Layout.ipadLoopRowSpacing) {
             glucoseStatusRow(spacing: pumpGlucoseSpacing)
+            if !loop.isHistorical { lowHelp }
 
             if showsTherapyRow(loop) {
                 RootHomeLoopView(state: loop, actions: actions,
@@ -1557,6 +1575,7 @@ struct RootHomeView: View {
                 guard showsPenCalculator, case .scan(_, let active) = foodLaunch, active === model,
                       model.logFoodFromReview(meal, original: original, photo: true) else { return false }
                 foodSaveNotice = model.postSaveReminderWarning
+                bolusReceipt = model.lastRegistrationReceipt
                 showsPenCalculator = false
                 actions.refreshPumpAndLoopStatus()
                 return true
@@ -1576,6 +1595,7 @@ struct RootHomeView: View {
                 startsInLibrary: startsInLibrary,
                 viewModel: reviewedFoodCalculator,
                 keepFoodDraft: { foodLaunch = .reviewed($0) },
+                onReceipt: { bolusReceipt = $0 },
                 onSave: {
                     showsPenCalculator = false
                     actions.refreshPumpAndLoopStatus()
@@ -1607,13 +1627,13 @@ struct RootHomeView: View {
 
     private func newMealCalculator() -> PenDoseCalculatorViewModel {
         PenDoseCalculatorViewModel(coreDataManager: coreDataManager,
-            automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true)
+            offerMealDose: true, enablesCarbohydrateAdvice: true)
     }
 
     private func openRepeatedMeal(_ meal: YesterdayMealShortcut, key: RootHomeRepeatMeal.Key) {
-        guard repeatMealKey == key, repeatMeal.meal == meal, showsTherapyRow(state.loop),
+        guard !LowHelpMonitor.shared.facts().priority, repeatMealKey == key, repeatMeal.meal == meal, showsTherapyRow(state.loop),
               showsCalculatorShortcut(state.loop), foodLaunch == nil, !opensCalculatorForCartridgeChange,
-              HomeCarbohydrateMonitor.shared.grams(for: state.glucose.currentReading) == nil else { return }
+              HomeCarbohydrateMonitor.shared.result(for: state.glucose.currentReading) == nil else { return }
         let model = newMealCalculator()
         guard RootHomeRepeatMeal.prepare(meal, in: model, core: coreDataManager, at: .now) else {
             repeatMeal = RootHomeRepeatMeal()
@@ -1635,7 +1655,7 @@ struct RootHomeView: View {
         guard !showsPenCalculator, !state.isScreenLocked, !state.usesScreenLockNightLayout,
               penCalculatorQuickActionRequest == nil else { return }
         foodLaunch = .scan(FoodCameraPreparation(), PenDoseCalculatorViewModel(coreDataManager: coreDataManager,
-            automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true, foodOnly: true))
+            offerMealDose: true, enablesCarbohydrateAdvice: true, foodOnly: true))
         showsPenCalculator = true
     }
 

@@ -209,7 +209,31 @@ final class WatchStateModel: NSObject, ObservableObject {
 
     // Manual treatments are independent of Libre ownership and its six-hour sensor outbox.
     // They remain on disk until the iPhone confirms a durable Core Data save.
-    @Published private(set) var pendingManualTreatments: [WatchManualTreatment] = []
+    @Published private(set) var pendingManualTreatments: [WatchManualTreatment] = [] {
+        didSet {
+            let next = WatchLowCheck.localReminder(in: pendingManualTreatments, phone: phoneLowStatus)
+            if next != WatchLowCheck.localReminder(in: oldValue, phone: phoneLowStatus) {
+                localAlarms.updatePendingLowCheck(next)
+            }
+        }
+    }
+    @Published private(set) var phoneLowStatus = WatchLowStatus.decode(
+        UserDefaults.standard.string(forKey: WatchLowStatus.key), after: nil)
+    var lowCheck: WatchLowCheck? {
+        WatchLowCheck.next(in: pendingManualTreatments, phone: phoneLowStatus?.check)
+    }
+    func currentLow(at now: Date) -> (mgdl: Double, measuredAt: Date)? {
+        if let value = bgValueInMgDl(), let measured = bgReadingDate(),
+           !isShowingDirectLibreReading || directLibreReadingIsCurrent(at: now),
+           WatchLowStatus.currentLow(value, measuredAt: measured, at: now) { return (value, measured) }
+        if let date = phoneLowStatus?.lowAt, let value = phoneLowStatus?.lowMgdl,
+           WatchLowStatus.currentLow(value, measuredAt: date, at: now) { return (value, date) }
+        return nil
+    }
+    func lowBlocksSuggestion(at now: Date) -> Bool {
+        treatmentQueueNeedsRecovery || phoneLowStatus?.blocksSuggestion(at: now) == true ||
+            pendingManualTreatments.contains { $0.kind == .rescueCarbs } || currentLow(at: now) != nil
+    }
     @Published private(set) var lastStoredManualTreatment: WatchManualTreatment?
     @Published private(set) var manualTreatmentStorageIssue: String?
     @Published private(set) var manualTreatmentDeliveryIssue: String?
@@ -292,6 +316,9 @@ final class WatchStateModel: NSObject, ObservableObject {
         do {
             pendingManualTreatments = try Self.loadManualTreatments()
             pendingBolusOperations = try Self.loadBolusOperations()
+            // Reconcile after termination between phone acknowledgement and handoff.
+            localAlarms.updatePendingLowCheck(WatchLowCheck.localReminder(in: pendingManualTreatments,
+                                                                           phone: phoneLowStatus))
         } catch WatchManualTreatmentKind.DecodingError.unsupportedKind {
             treatmentQueueNeedsRecovery = true
             manualTreatmentStorageIssue = "Ukendt behandlingstype · opdatér appen. Køen er bevaret på uret"
@@ -2079,6 +2106,12 @@ final class WatchStateModel: NSObject, ObservableObject {
                 WatchManualTreatmentMessageKey.treatmentID: treatment.id.uuidString
             ]
             session.transferUserInfo(message)
+            if treatment.kind == .rescueCarbs && session.isReachable {
+                // The durable transport remains the fallback. Both carry the exact same UUID.
+                session.sendMessage(message, replyHandler: { [weak self] reply in
+                    DispatchQueue.main.async { _ = self?.processManualTreatmentReceipt(reply) }
+                }, errorHandler: { _ in })
+            }
             lastManualTreatmentSendAt[treatment.id] = now
             log.info("Queued manual Watch treatment \(treatment.id.uuidString, privacy: .public) for phone delivery")
         }
@@ -2106,6 +2139,14 @@ final class WatchStateModel: NSObject, ObservableObject {
             }
             return true
         }
+        if confirmed.kind == .rescueCarbs {
+            // A legacy or damaged response cannot silently clear the local check.
+            guard WatchLowStatus.decode(message[WatchLowStatus.key], after: nil) != nil else {
+                manualTreatmentDeliveryIssue = "Kontrol afventer svar fra iPhone. Opdatér begge apps."
+                return true
+            }
+            acceptLowStatus(message)
+        }
         let remaining = WatchManualTreatmentQueue.applying(receipt, to: pendingManualTreatments)
         do {
             try Self.persistManualTreatments(remaining)
@@ -2124,7 +2165,31 @@ final class WatchStateModel: NSObject, ObservableObject {
         return true
     }
 
+    private func acceptLowStatus(_ dictionary: [String: Any]) {
+        guard var next = WatchLowStatus.decode(dictionary[WatchLowStatus.key], after: phoneLowStatus) else { return }
+        if next.unavailable {
+            // An unreadable phone ledger is not evidence that the intake was
+            // cancelled or checked. Keep the saved deadline across restarts.
+            next.check = lowCheck ?? next.check
+            next.reminderIsScheduled = false
+        }
+        let changed = phoneLowStatus?.check != next.check ||
+            phoneLowStatus?.unavailable != next.unavailable || phoneLowStatus?.lowAt != next.lowAt ||
+            phoneLowStatus?.lowMgdl != next.lowMgdl || phoneLowStatus?.possibleDuplicate != next.possibleDuplicate ||
+            phoneLowStatus?.reminderIsScheduled != next.reminderIsScheduled
+        let previous = phoneLowStatus
+        phoneLowStatus = next
+        guard changed else { return }
+        UserDefaults.standard.set(next.encoded, forKey: WatchLowStatus.key)
+        let local = WatchLowCheck.localReminder(in: pendingManualTreatments, phone: next)
+        if local != WatchLowCheck.localReminder(in: pendingManualTreatments, phone: previous) {
+            localAlarms.updatePendingLowCheck(local)
+        }
+        if previous != nil || next.blocksSuggestion(at: .now) { invalidateWatchPenCalculation() }
+    }
+
     private func acceptWatchPenSettings(_ dictionary: [String: Any]) {
+        acceptLowStatus(dictionary)
         if dictionary[WatchPenMessageKey.profileAvailable] as? Bool == false {
             watchPenProfileSettings = nil
             UserDefaults.standard.removeObject(forKey: watchPenSettingsStorageKey)
@@ -2175,7 +2240,7 @@ final class WatchStateModel: NSObject, ObservableObject {
 
     func currentWatchPenSuggestion(carbohydrateGrams: Double, mealKindRaw: String, split: Bool,
                                    at now: Date = Date()) -> Double? {
-        guard phoneIsReachable, let request = watchPenRequestInput,
+        guard phoneIsReachable, !lowBlocksSuggestion(at: now), let request = watchPenRequestInput,
               request.carbohydrateGrams == carbohydrateGrams, request.mealKindRaw == mealKindRaw,
               request.splitRequested == split else { return nil }
         return watchPenCalculation?.checkedUnits(for: request, profile: watchPenProfileSettings,
@@ -2186,7 +2251,7 @@ final class WatchStateModel: NSObject, ObservableObject {
     /// separate token so a delayed reply cannot authorize a different action.
     func reviewWatchPenSuggestion(requestID: UUID, onCurrent: @escaping () -> Void) {
         guard watchPenReviewID == nil, let result = watchPenCalculation, result.requestID == requestID,
-              let request = watchPenRequestInput, phoneIsReachable,
+              let request = watchPenRequestInput, phoneIsReachable, !lowBlocksSuggestion(at: .now),
               result.checkedUnits(for: request, profile: watchPenProfileSettings,
                                   signature: watchPenDataSignature, at: Date()) != nil else { return }
         let reviewID = UUID()
@@ -2195,7 +2260,8 @@ final class WatchStateModel: NSObject, ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.watchPenReviewID == reviewID else { return }
                 self.watchPenReviewID = nil
-                guard accepted, self.phoneIsReachable, self.watchPenCalculation?.requestID == requestID,
+                guard accepted, self.phoneIsReachable, !self.lowBlocksSuggestion(at: .now),
+                      self.watchPenCalculation?.requestID == requestID,
                       result.checkedUnits(for: request, profile: self.watchPenProfileSettings,
                                           signature: self.watchPenDataSignature, at: Date()) != nil else {
                     self.invalidateWatchPenCalculation()
@@ -2215,7 +2281,7 @@ final class WatchStateModel: NSObject, ObservableObject {
 
     func expireWatchPenSuggestionIfNeeded(at now: Date = Date()) {
         guard let calculation = watchPenCalculation,
-              !phoneIsReachable || now < calculation.calculatedAt ||
+              !phoneIsReachable || lowBlocksSuggestion(at: now) || now < calculation.calculatedAt ||
               now.timeIntervalSince(calculation.calculatedAt) >= WatchPenCalculationResponse.maximumAge ||
               (calculation.suggestedUnits != nil && now >= (calculation.validUntil ?? calculation.calculatedAt))
         else { return }
@@ -2225,6 +2291,10 @@ final class WatchStateModel: NSObject, ObservableObject {
 
     func calculateWatchPenDose(carbohydrateGrams: Double, mealKindRaw: String, split: Bool) {
         invalidateWatchPenCalculation()
+        guard !lowBlocksSuggestion(at: .now) else {
+            watchPenCalculationIssue = "Insulinforslag på pause. Tjek på iPhone."
+            return
+        }
         guard carbohydrateGrams.isFinite, (0...500).contains(carbohydrateGrams),
               ["fast", "normal", "slow"].contains(mealKindRaw) else {
             watchPenCalculationIssue = "Indtast 0–500 g kulhydrat."
@@ -2249,7 +2319,7 @@ final class WatchStateModel: NSObject, ObservableObject {
         let request = WatchPenCalculationRequest(
             requestID: UUID(), carbohydrateGrams: carbohydrateGrams, mealKindRaw: mealKindRaw,
             pendingTreatmentIDs: pendingManualTreatments.filter {
-                $0.kind == .insulin || $0.kind == .carbs
+                $0.kind == .insulin || $0.kind == .carbs || $0.kind == .rescueCarbs
             }.map(\.id) + pendingBolusOperations.map(\.id),
             pendingReadingIDs: connectivityOutbox.items.filter {
                 $0.reading != nil && $0.sessionID == libreWatchDirectSession?.id
@@ -2284,6 +2354,11 @@ final class WatchStateModel: NSObject, ObservableObject {
     private func receiveWatchPenCalculation(_ reply: [String: Any],
                                              request: WatchPenCalculationRequest) {
         guard watchPenRequestID == request.requestID else { return }
+        acceptLowStatus(reply)
+        guard !lowBlocksSuggestion(at: .now), watchPenRequestID == request.requestID else {
+            invalidateWatchPenCalculation()
+            return
+        }
         watchPenIsCalculating = false
         if let reason = reply[WatchPenMessageKey.calculationError] as? String {
             watchPenCalculationIssue = reason

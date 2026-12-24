@@ -20,7 +20,8 @@ struct LiveActivityViewContent: View {
         let state = context.state
         let now = Date()
         if !isFullscreen, !context.isStale, !state.warnUserToOpenApp, !state.showsSensorWarmupStatus,
-           state.liveActivityType != .disabled, let action = state.penAction, now < action.validUntil,
+           state.liveActivityType != .disabled, state.needsLowHelp != true,
+           let action = state.penAction, now < action.validUntil,
            action.phase != .review || !redactionReasons.contains(.privacy),
            let reading = state.bgReadingDate,
            (0..<ConstantsWidgetExtension.bgReadingDateStaleInMinutes).contains(now.timeIntervalSince(reading)) {
@@ -190,18 +191,22 @@ struct LiveActivityViewContentState: View {
     // The ordinary shortcut never carries a proposal, a dose or an authorization.
     @ViewBuilder private var calculatorShortcut: some View {
         if showsCalculator(at: Date()) {
-            let label = Text("Beregn")
+            let help = state.needsLowHelp == true
+            let title = state.lowCheckAt.map { due in
+                due <= Date() ? "Mål nu" : "Tjek " + due.formatted(date: .omitted, time: .shortened)
+            } ?? (help ? "Tjek" : "Beregn")
+            let label = Text(title)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.cyan)
+                .foregroundStyle(help ? Color.orange : Color.cyan)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .frame(width: 68, height: 34)
-                .background(Color.cyan.opacity(0.17), in: Capsule())
+                .background((help ? Color.orange : Color.cyan).opacity(0.17), in: Capsule())
                 .frame(height: 44)
                 .contentShape(Rectangle())
             if shortcut == .link {
                 Link(destination: XDripWidgetAttributes.penCalculatorURL) { label }
-                    .accessibilityLabel("Åbn bolusberegner i xDrip")
+                    .accessibilityLabel(help ? "Åbn hjælp i xDrip. " + title : "Åbn bolusberegner i xDrip")
                     .buttonStyle(.plain)
             } else {
                 label

@@ -19,6 +19,7 @@ struct TreatmentsView: View {
     @State private var isVisible = false
     @State private var treatmentEditorState: TreatmentEditorState?
     @State private var showsPenCalculator = false
+    @State private var bolusReceipt: String?
     @State private var foodDraft: PenDoseCalculatorViewModel?
     @State private var calculatorReminderMealUUID: String?
     @State private var mealNotice: String?
@@ -87,6 +88,7 @@ struct TreatmentsView: View {
                 reminderMealUUID: calculatorReminderMealUUID,
                 viewModel: calculatorReminderMealUUID == nil ? foodDraft : nil,
                 keepFoodDraft: { foodDraft = $0 },
+                onReceipt: { bolusReceipt = $0 },
                 onSave: {
                     viewModel.reloadTreatments()
                     showsPenCalculator = false
@@ -98,6 +100,7 @@ struct TreatmentsView: View {
                 }
                 .onDisappear { calculatorIsVisible = false }
         }
+        .modifier(BolusReceiptBanner(message: $bolusReceipt, blocked: showsPenCalculator || calculatorIsVisible))
         .onAppear {
             isVisible = true
             openPendingReminders()
@@ -161,7 +164,7 @@ struct TreatmentsView: View {
               openingMealReminder == nil, mealNotice == nil, basalNotice == nil,
               let entry = viewModel.diaryEntryForReuse(item) else { return false }
         let draft = PenDoseCalculatorViewModel(coreDataManager: viewModel.coreDataManager,
-            automaticallyFillMealDose: true, enablesCarbohydrateAdvice: true, foodOnly: true)
+            offerMealDose: true, enablesCarbohydrateAdvice: true, foodOnly: true)
         guard draft.useDiaryMeal(entry) else { return false }
         foodDraft = draft
         calculatorReminderMealUUID = nil

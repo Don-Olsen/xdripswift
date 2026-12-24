@@ -96,8 +96,26 @@ final class CarbohydrateAdviceTests: XCTestCase {
         XCTAssertNil(try homeReview(current: false))
         XCTAssertNil(try homeReview(glucose: 140))
         XCTAssertNil(try homeReview(glucose: 65))
-        XCTAssertNil(try homeReview(glucose: 80))
-        XCTAssertNil(try homeReview(glucose: 93, extra: [fastCarbs(grams: 1, minutesAgo: 1)]))
+        // A missing/invalid prediction must still withhold the entire card.
+        XCTAssertNil(try homeReview(glucose: 80)?.grams)
+        XCTAssertNil(try homeReview(glucose: 93, extra: [fastCarbs(grams: 1, minutesAgo: 1)])?.grams)
+    }
+
+    func testRiskWithoutQuantityRequiresAValidatedCurrentCurve() throws {
+        let imminent = try context(values: [100, 78, 77, 76, 75, 74, 73])
+        let recent = try context(treatments: [fastCarbs(grams: 1, minutesAgo: 1)])
+        for input in [imminent, recent] {
+            let risk = HomeCarbohydrateReview(context: input, grams: nil, inputsAreCurrent: { true })
+            let last = try XCTUnwrap(risk.context.snapshot.glucose.last)
+            XCTAssertNil(risk.visibleGrams(for: last, at: now))
+            let result = try XCTUnwrap(risk.visibleResult(for: last, at: now))
+            XCTAssertTrue([.tooSoon, .recentCarbs].contains(result.status))
+            XCTAssertNil(risk.visibleResult(for: nil, at: now))
+            XCTAssertNil(risk.visibleResult(for: last, at: now.addingTimeInterval(31)))
+        }
+        let gap = HomeCarbohydrateReview(context: try context(forecastReason: .historyGap),
+                                        grams: nil, inputsAreCurrent: { true })
+        XCTAssertNil(gap.visibleResult(for: gap.context.snapshot.glucose.last, at: now))
     }
 
     func testHomeHintCannotOutliveDelayedSensorReading() throws {
@@ -314,5 +332,379 @@ final class CarbohydrateAdviceTests: XCTestCase {
         let data = try JSONEncoder().encode(result)
         let decoded = try JSONDecoder().decode(CarbohydrateAdviceResult.self, from: data)
         XCTAssertEqual(decoded, result)
+    }
+}
+
+/// The check follows the stored intake, never the prevention estimator or
+/// a sensor's predicted time of recovery. No system notifications in tests.
+final class LowFollowUpStoreTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    @MainActor private func fixture() -> (CoreDataManager, LowFollowUpStore, URL) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return (CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName),
+                LowFollowUpStore(directory: directory, schedules: false), directory)
+    }
+
+    @MainActor @discardableResult
+    private func fast(_ data: CoreDataManager, minutesAgo: Double, rescue: Bool = true,
+                      watch: Bool = false) -> TreatmentEntry {
+        let date = now.addingTimeInterval(-minutesAgo * 60)
+        let entry = TreatmentEntry(date: date, value: 14, treatmentType: .Carbs, nightscoutEventType: nil,
+            enteredBy: "test", notes: rescue ? TherapyTreatment.rescueMarker : nil,
+            nsManagedObjectContext: data.mainManagedObjectContext)
+        if watch { entry.watchSourceUUID = UUID().uuidString }
+        else { entry.localTreatmentUUID = UUID().uuidString }
+        entry.createdAt = watch ? now : date
+        entry.modifiedAt = entry.createdAt
+        entry.mealKindRaw = TreatmentMealKind.fast.rawValue
+        entry.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+        return entry
+    }
+
+    @MainActor func testClarifyingExistingFastRowStartsOnlyFromDurableIntake() throws {
+        let (data, store, _) = fixture()
+        let entry = fast(data, minutesAgo: 5, rescue: false)
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.refresh(data, now: now)
+        let recent = try XCTUnwrap(store.recentFast)
+        XCTAssertFalse(store.blocksSuggestion)
+        XCTAssertTrue(store.editableFastEntry(for: recent, in: data) === entry)
+        entry.notes = TherapyTreatment.rescueMarker
+        entry.modifiedAt = now
+        store.refresh(data, now: now)
+        XCTAssertNil(store.pending)
+        XCTAssertNil(store.editableFastEntry(for: recent, in: data))
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.refresh(data, now: now)
+        let check = try XCTUnwrap(store.pending)
+        XCTAssertEqual(check.grams, 14)
+        XCTAssertEqual(check.takenAt, entry.date)
+        XCTAssertEqual(check.dueAt, now.addingTimeInterval(600))
+        XCTAssertTrue(store.editablePendingEntry(in: data) === entry)
+        XCTAssertNil(store.recentFast)
+        XCTAssertEqual(TreatmentEntryAccessor(coreDataManager: data).getLatestTreatments(howOld: nil).count, 1)
+    }
+
+    @MainActor func testEditorConfirmsTheExistingIntakeWithNoAmountOrIdentityChange() throws {
+        let (data, store, folder) = fixture()
+        let entry = fast(data, minutesAgo: 4, rescue: false)
+        let taken = Date().addingTimeInterval(-240)
+        entry.date = taken
+        entry.createdAt = taken
+        entry.modifiedAt = taken
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.refresh(data)
+        let prior = try XCTUnwrap(store.recentFast)
+        let target = try XCTUnwrap(store.editableFastEntry(for: prior, in: data))
+        let editor = TreatmentEditorViewModel(coreDataManager: data, treatmentToEdit: target,
+                                             localSaveJournal: PenDoseLogJournal(directory: folder),
+                                             mealMetadataStore: MealPlanMetadataStore(directory: folder))
+        editor.forLowGlucose = true
+        XCTAssertTrue(editor.isRescueEntry)
+        XCTAssertTrue(editor.saveTreatment())
+        store.refresh(data)
+        XCTAssertEqual(store.pending?.id, prior.stableIdentity)
+        XCTAssertEqual(store.pending?.grams, prior.grams)
+        XCTAssertEqual(store.pending?.dueAt, taken.addingTimeInterval(900))
+        XCTAssertNil(store.editableFastEntry(for: prior, in: data))
+        XCTAssertEqual(try data.mainManagedObjectContext.fetch(TreatmentEntry.fetchRequest()).count, 1)
+    }
+
+    @MainActor func testOrdinarySnackDoesNotOwnPauseAndDeletedOrEditedIntakeReconciles() throws {
+        let (data, store, folder) = fixture()
+        let original = fast(data, minutesAgo: 5)
+        let snack = fast(data, minutesAgo: 1, rescue: false)
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.refresh(data, now: now)
+        let id = try XCTUnwrap(store.pending?.id)
+        XCTAssertEqual(store.recentFast?.date, snack.date)
+        XCTAssertEqual(store.pending?.takenAt, original.date)
+        original.date = now.addingTimeInterval(-120)
+        original.modifiedAt = now
+        XCTAssertTrue(data.saveChangesSynchronously())
+        let restored = LowFollowUpStore(directory: folder, schedules: false)
+        restored.refresh(data, now: now)
+        XCTAssertEqual(restored.pending?.id, id)
+        XCTAssertEqual(restored.pending?.dueAt, now.addingTimeInterval(780))
+        original.treatmentdeleted = true
+        XCTAssertTrue(data.saveChangesSynchronously())
+        restored.refresh(data, now: now)
+        XCTAssertNil(restored.pending)
+        XCTAssertFalse(restored.blocksSuggestion)
+    }
+
+    @MainActor func testLatePhoneEntryUsesIntakeRatherThanDateOfRegistration() throws {
+        let (data, store, _) = fixture()
+        fast(data, minutesAgo: 600)
+        let late = fast(data, minutesAgo: 55)
+        late.createdAt = now
+        late.modifiedAt = now
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.refresh(data, now: now)
+        XCTAssertEqual(store.pending?.dueAt, now.addingTimeInterval(-40 * 60))
+        XCTAssertEqual(store.pending?.id, "local:" + (try XCTUnwrap(late.localTreatmentUUID)))
+    }
+
+    @MainActor func testWatchSyncRetainsOriginalDeadlineWhileAncientUntrackedRowsStayInHistory() throws {
+        let (data, store, directory) = fixture()
+        fast(data, minutesAgo: 500)
+        let late = fast(data, minutesAgo: 70, watch: true)
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.refresh(data, now: now)
+        XCTAssertEqual(store.pending?.id, "watch:" + (try XCTUnwrap(late.watchSourceUUID)))
+        XCTAssertEqual(store.pending?.dueAt, now.addingTimeInterval(-55 * 60))
+        let later = now.addingTimeInterval(3600)
+        let restarted = LowFollowUpStore(directory: directory, schedules: false)
+        restarted.refresh(data, now: later)
+        XCTAssertEqual(restarted.pending, store.pending)
+        XCTAssertTrue(restarted.blocksSuggestion)
+        XCTAssertFalse(restarted.confirmCheck(measuredAt: now, glucoseMgdl: 100, now: later))
+        XCTAssertFalse(restarted.confirmCheck(measuredAt: later.addingTimeInterval(1), glucoseMgdl: 100, now: later))
+        XCTAssertFalse(restarted.confirmCheck(measuredAt: later, glucoseMgdl: 65, now: later))
+        XCTAssertTrue(restarted.blocksSuggestion)
+        let normal = later.addingTimeInterval(60)
+        XCTAssertTrue(restarted.confirmCheck(measuredAt: normal, glucoseMgdl: 100, now: normal))
+        let reopened = LowFollowUpStore(directory: directory, schedules: false)
+        reopened.refresh(data, now: normal)
+        XCTAssertFalse(reopened.blocksSuggestion)
+    }
+
+    @MainActor func testMultipleIntakesRequirePostDueReadingsAndDoNotResurrect() throws {
+        let (data, store, directory) = fixture()
+        fast(data, minutesAgo: 15)
+        let second = fast(data, minutesAgo: 10)
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.refresh(data, now: now)
+        let original = try XCTUnwrap(store.pending)
+        store.observeReading(measuredAt: now.addingTimeInterval(-1), glucoseMgdl: 100, now: now)
+        XCTAssertEqual(store.pending, original)
+        store.observeReading(measuredAt: now, glucoseMgdl: 100, now: now)
+        XCTAssertEqual(store.pending?.takenAt, second.date)
+        let due = now.addingTimeInterval(300)
+        store.observeReading(measuredAt: due, glucoseMgdl: 100, now: due)
+        XCTAssertFalse(store.blocksSuggestion)
+        let restored = LowFollowUpStore(directory: directory, schedules: false)
+        restored.refresh(data, now: due)
+        XCTAssertNil(restored.pending)
+        XCTAssertFalse(restored.unavailable)
+    }
+
+    @MainActor func testConflictingFreshSensorLowOnColdStartKeepsManualCheckPending() throws {
+        let (data, store, directory) = fixture()
+        fast(data, minutesAgo: 18)
+        let finger = TreatmentEntry(date: now, value: 97, treatmentType: .BgCheck,
+            nightscoutEventType: nil, enteredBy: "test", nsManagedObjectContext: data.mainManagedObjectContext)
+        finger.localTreatmentUUID = UUID().uuidString
+        finger.createdAt = now
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.observeReading(measuredAt: now, glucoseMgdl: 65, now: now)
+        store.refresh(data, now: now)
+        XCTAssertEqual(store.manualCheck?.valueMgdl, 97)
+        XCTAssertNotNil(store.pending)
+        let other = LowFollowUpStore(directory: directory, schedules: false)
+        other.refresh(data, now: now.addingTimeInterval(1))
+        XCTAssertNotNil(other.pending)
+        let after = now.addingTimeInterval(360)
+        other.refresh(data, now: after)
+        XCTAssertNil(other.manualCheck)
+        XCTAssertNotNil(other.pending)
+        finger.date = after
+        finger.modifiedAt = after
+        XCTAssertTrue(data.saveChangesSynchronously())
+        other.refresh(data, now: after)
+        XCTAssertFalse(other.blocksSuggestion)
+    }
+
+    @MainActor func testAmbiguousRescueIdentityFailsClosed() throws {
+        let (data, store, _) = fixture()
+        let first = fast(data, minutesAgo: 15)
+        fast(data, minutesAgo: 2).localTreatmentUUID = first.localTreatmentUUID
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.refresh(data, now: now)
+        XCTAssertTrue(store.unavailable)
+        XCTAssertTrue(store.blocksSuggestion)
+    }
+}
+
+extension LowFollowUpStoreTests {
+    @MainActor func testDifferentIDNearDuplicateRetainedAndNeedsReview() throws {
+        let (data, store, _) = fixture()
+        fast(data, minutesAgo: 3)
+        let second = fast(data, minutesAgo: 3, watch: true)
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.refresh(data, now: now)
+        XCTAssertTrue(store.possibleDuplicate)
+        XCTAssertEqual(TreatmentEntryAccessor(coreDataManager: data).getLatestTreatments(howOld: nil).count, 2)
+        second.treatmentdeleted = true
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.refresh(data, now: now)
+        XCTAssertFalse(store.possibleDuplicate)
+        XCTAssertNotNil(store.pending)
+    }
+
+    @MainActor func testChangedTimeCommittedBeforeSensorObservationCannotBeSkipped() throws {
+        let (data, store, _) = fixture()
+        let meal = fast(data, minutesAgo: 16)
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.refresh(data, now: now)
+        meal.date = now.addingTimeInterval(-120)
+        meal.modifiedAt = now
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.observeReading(measuredAt: now, glucoseMgdl: 100, now: now)
+        XCTAssertEqual(store.pending?.dueAt, now.addingTimeInterval(780))
+        XCTAssertTrue(store.blocksSuggestion)
+    }
+}
+
+extension LowFollowUpStoreTests {
+    @MainActor func testManualLowVetoesConflictingCGMThenFreshNewObservationCanResolve() throws {
+        let (data, store, _) = fixture()
+        fast(data, minutesAgo: 16)
+        let finger = TreatmentEntry(date: now, value: 65, treatmentType: .BgCheck,
+            nightscoutEventType: nil, enteredBy: "test", nsManagedObjectContext: data.mainManagedObjectContext)
+        finger.localTreatmentUUID = UUID().uuidString
+        finger.createdAt = now
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.observeReading(measuredAt: now, glucoseMgdl: 99, now: now)
+        store.refresh(data, now: now)
+        XCTAssertNotNil(store.pending)
+        let soon = now.addingTimeInterval(60)
+        store.observeReading(measuredAt: soon, glucoseMgdl: 100, now: soon)
+        XCTAssertTrue(store.blocksSuggestion)
+        let later = now.addingTimeInterval(360)
+        store.observeReading(measuredAt: later, glucoseMgdl: 100, now: later)
+        XCTAssertFalse(store.blocksSuggestion)
+    }
+
+    @MainActor func testCorruptLedgerDoesNotSilentlyReleaseFollowup() throws {
+        let (data, store, directory) = fixture()
+        fast(data, minutesAgo: 7)
+        XCTAssertTrue(data.saveChangesSynchronously())
+        store.refresh(data, now: now)
+        XCTAssertNotNil(store.pending)
+        let file = directory.appendingPathComponent("PenDose/low-checks.json")
+        try Data([0, 7]).write(to: file)
+        let restored = LowFollowUpStore(directory: directory, schedules: false)
+        restored.refresh(data, now: now)
+        XCTAssertTrue(restored.unavailable)
+        XCTAssertTrue(restored.blocksSuggestion)
+        XCTAssertEqual(try Data(contentsOf: file), Data([0, 7]))
+    }
+}
+
+final class LowEpisodeHistoryTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func sample(_ minute: Int, sensor: String = "one") -> LowEpisodeHistory.Point {
+        let value: Double
+        switch minute {
+        case -5: value = 75
+        case 0, 5, 10, 35: value = 62
+        case 15: value = CarbohydrateAdvice.currentLowMgdl
+        default: value = 91
+        }
+        return .init(date: start.addingTimeInterval(Double(minute) * 60), mgdl: value, sensor: sensor)
+    }
+
+    private func course(points: [LowEpisodeHistory.Point]? = nil, carbs: Bool = false,
+                        insulin: Bool = false, minutes: Int = 60) -> LowEpisodeHistory {
+        LowEpisodeHistory.evaluate(date: start, grams: 12, now: start.addingTimeInterval(Double(minutes) * 60),
+            points: points ?? stride(from: -5, through: 60, by: 5).map { sample($0) },
+            iob: nil, walks: [], extraCarbs: carbs, extraInsulin: insulin)
+    }
+
+    func testCountsOnlyObservedCrossingsAndRetainsHistoricalDirection() {
+        let result = course()
+        XCTAssertTrue(result.usable)
+        XCTAssertEqual(result.startMgdl, 62)
+        XCTAssertEqual(result.trend, .lower)
+        XCTAssertEqual(result.firstAbove, start.addingTimeInterval(15 * 60))
+        XCTAssertEqual(result.renewedLow, start.addingTimeInterval(35 * 60))
+        XCTAssertNil(result.iob)
+    }
+
+    func testMissingAndMixedSensorReadingsCannotBecomeRecoveryEvidence() {
+        let full = stride(from: -5, through: 60, by: 5).map { sample($0) }
+        let incomplete = course(points: full.filter { $0.date != start.addingTimeInterval(600) })
+        XCTAssertTrue(incomplete.gap)
+        XCTAssertNil(incomplete.firstAbove)
+        XCTAssertFalse(incomplete.usable)
+        XCTAssertTrue(course(points: full + [sample(25, sensor: "other")]).gap)
+        XCTAssertFalse(course(points: []).usable)
+        XCTAssertFalse(course(points: Array(full.dropFirst())).usable)
+    }
+
+    func testExcludesExtraTreatmentsAndUnfinishedWindowsFromComparisons() {
+        XCTAssertFalse(course(carbs: true).usable)
+        XCTAssertFalse(course(insulin: true).usable)
+        let ongoing = course(minutes: 9)
+        XCTAssertFalse(ongoing.usable)
+        XCTAssertTrue(ongoing.ongoing)
+        XCTAssertNil(ongoing.firstAbove)
+    }
+
+    func testGroupsAdditionalRescuesInsideTheSameWindowAndCapsRecentHistory() {
+        let later = start.addingTimeInterval(3601)
+        XCTAssertEqual(LowEpisodeHistory.anchors([later, start.addingTimeInterval(3600), start, start]),
+                       [later, start])
+        let many = (0..<18).map { start.addingTimeInterval(Double($0) * 7200) }
+        XCTAssertEqual(LowEpisodeHistory.anchors(many), Array(many.suffix(12).reversed()))
+    }
+
+    @MainActor func testReadsOnlySavedLocalMarkedIntakesAndKeepsWalkAndBolusContext() async throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let now = start.addingTimeInterval(7200)
+        let walk = DateInterval(start: start.addingTimeInterval(-1200), duration: 900)
+        let rows: [(TreatmentType, Double, Bool)] = [
+            (.Insulin, -1500, false), (.Carbs, 0, true), (.Carbs, 800, true), (.Insulin, 1300, false),
+            (.Carbs, 4700, false)
+        ]
+        for (type, offset, marked) in rows {
+            let when = start.addingTimeInterval(offset)
+            let row = TreatmentEntry(date: when, value: 2, treatmentType: type, nightscoutEventType: nil,
+                enteredBy: "test", notes: marked ? TherapyTreatment.rescueMarker : nil,
+                nsManagedObjectContext: core.mainManagedObjectContext)
+            row.localTreatmentUUID = UUID().uuidString
+            row.createdAt = when
+            if type == .Carbs {
+                row.mealKindRaw = TreatmentMealKind.fast.rawValue
+                row.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+            }
+        }
+        let unsaved = try await LowEpisodeHistory.load(core: core, now: now, walks: [walk])
+        XCTAssertTrue(unsaved.isEmpty)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let result = try await LowEpisodeHistory.load(core: core, now: now, walks: [walk])
+        XCTAssertEqual(result.count, 1)
+        let first = try XCTUnwrap(result.first)
+        XCTAssertEqual(first.date, start)
+        XCTAssertTrue(first.walking)
+        XCTAssertTrue(first.extraCarbs)
+        XCTAssertTrue(first.extraInsulin)
+        XCTAssertTrue(first.gap)
+        XCTAssertGreaterThan(try XCTUnwrap(first.iob), 0)
+        XCTAssertFalse(core.mainManagedObjectContext.hasChanges)
+    }
+}
+
+extension LowEpisodeHistoryTests {
+    func testResemblanceUsesOnlyEarlierComparableCasesAndNeverAssumesMissingIOBIsZero() {
+        let baseline = course()
+        let date = start.addingTimeInterval(7200)
+        let samples = stride(from: -5, through: 60, by: 5).map { offset -> LowEpisodeHistory.Point in
+            let original = sample(offset)
+            return .init(date: original.date.addingTimeInterval(7200), mgdl: original.mgdl, sensor: "next")
+        }
+        func recent(_ iob: Double?, grams: Double = 12) -> LowEpisodeHistory {
+            LowEpisodeHistory.evaluate(date: date, grams: grams, now: date.addingTimeInterval(3600),
+                points: samples, iob: iob, walks: [], extraCarbs: false, extraInsulin: false)
+        }
+        XCTAssertTrue(baseline.resembles(recent(nil)))
+        XCTAssertFalse(baseline.resembles(baseline))
+        XCTAssertFalse(baseline.resembles(recent(0)))
+        XCTAssertFalse(baseline.resembles(recent(nil, grams: 40)))
+        XCTAssertFalse(course(carbs: true).resembles(recent(nil)))
     }
 }

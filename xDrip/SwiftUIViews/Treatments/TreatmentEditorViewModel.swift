@@ -37,6 +37,7 @@ import UserNotifications
     let didPrefillBasalInjection: Bool
     let carbohydrateAdviceEvidence: CarbohydrateAdviceEvidence?
     @Published var forLowGlucose: Bool
+    @Published private var checkSaveUncertain = false
     private let carbohydrateAdviceJournal: CarbohydrateAdviceJournal
 
     // MARK: - private properties
@@ -270,6 +271,7 @@ import UserNotifications
     }
 
     var isCarbohydrateAdviceEntry: Bool { carbohydrateAdviceEvidence != nil }
+    var historyDataManager: CoreDataManager? { coreDataManager }
 
     var isRescueEntry: Bool {
         selectedType == .Carbs && selectedMealKind == .fast && !isPlanningNewMeal &&
@@ -460,12 +462,13 @@ import UserNotifications
                 treatmentToEdit.modifiedAt = now
                 markHealthWritePendingIfNeeded(treatmentToEdit)
                 treatmentToEdit.uploaded = false
-                let saved = requiresDurableLocalMutation || changesBasal
+                let saved = requiresDurableLocalMutation || changesBasal || selectedType == .BgCheck
                     ? (localSaveOverride?() ?? coreDataManager.saveChangesSynchronously())
                     : coreDataManager.saveChanges()
                 guard saved, !requiresDurableLocalMutation ||
                     localSaveJournal.completeMutationVerified(coreDataManager: coreDataManager,
                         entry: treatmentToEdit) else {
+                    if selectedType == .BgCheck { markCheckUncertain() }
                     if requiresDurableLocalMutation {
                         localSaveGateState = localSaveJournal.recoveryState(coreDataManager: coreDataManager)
                         alertMessage = TreatmentEditorAlertMessage(title: Texts_Common.warning,
@@ -518,13 +521,14 @@ import UserNotifications
             }
             markHealthWritePendingIfNeeded(entry)
 
-            let saved = requiresDurableLocalInsert || changesBasal
+            let saved = requiresDurableLocalInsert || changesBasal || selectedType == .BgCheck
                 ? (localSaveOverride?() ?? coreDataManager.saveChangesSynchronously())
                 : coreDataManager.saveChanges()
             guard saved, !requiresDurableLocalInsert || localSaveJournal.completeVerified(
                 coreDataManager: coreDataManager, operation: localSaveOperation,
                 insulinUnits: selectedType == .Insulin ? storedValue : 0,
                 carbohydrateGrams: selectedType == .Carbs ? storedValue : 0) else {
+                if selectedType == .BgCheck { markCheckUncertain() }
                 if requiresDurableLocalInsert {
                     localSaveGateState = localSaveJournal.recoveryState(coreDataManager: coreDataManager)
                     alertMessage = TreatmentEditorAlertMessage(title: Texts_Common.warning,
@@ -737,6 +741,19 @@ import UserNotifications
         return selectedType != originalTreatment.treatmentType
     }
 
+    private func markCheckUncertain() {
+        checkSaveUncertain = true
+        alertMessage = TreatmentEditorAlertMessage(title: Texts_Common.warning,
+            message: "Fingerprikken kunne ikke bekræftes. Kontrollér Historik, før du registrerer igen.")
+    }
+
+    var invalidFingerCheck: Bool {
+        guard selectedType == .BgCheck, !enteredValue.isEmpty else { return false }
+        guard let input = enteredValue.toDouble(), input.isFinite else { return true }
+        let mgdl = input.mmolToMgdl(mgDl: UserDefaults.standard.bloodGlucoseUnitIsMgDl)
+        return !(20...600).contains(mgdl) || !(20...600).contains(storedValueForCurrentType(input))
+    }
+
     private func normalizedValue() -> Double? {
         guard let value = enteredValue.toDouble(), value.isFinite else { return nil }
         // A number pad helps entry, but pasted values still need whole-unit validation.
@@ -768,7 +785,7 @@ import UserNotifications
     }
 
     private var currentInputIsValid: Bool {
-        guard carbohydrateAdviceEntryIsValid else { return false }
+        guard !checkSaveUncertain, !invalidFingerCheck, carbohydrateAdviceEntryIsValid else { return false }
         guard selectedDate <= latestSelectableDate else { return false }
         if selectedType == .Carbs, isAddMode, isPlanningNewMeal, selectedDate <= Date() { return false }
 
@@ -954,6 +971,23 @@ struct PenDoseLogDraft {
     let favoriteSplitPreference: Bool?
     let mealName: String?
     let diary: MealDiaryDetails?
+
+    var receiptText: String {
+        let time = loggedAt.formatted(date: .omitted, time: .shortened)
+        var lines = [String]()
+        if insulinUnits > 0 {
+            lines.append("\(PenDoseDisplayFormatter.insulinInput(insulinUnits)) E kl. \(time)")
+        }
+        if carbohydrateGrams > 0 {
+            let food = "\(PenDoseDisplayFormatter.carbs(carbohydrateGrams)) g kulhydrat"
+            if let plannedDate {
+                lines.append("\(food) planlagt kl. \(plannedDate.formatted(date: .omitted, time: .shortened))")
+            } else {
+                lines.append("\(food) kl. \(time)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
 }
 
 /// Values captured with the calculation; an open explanation never mixes newer inputs in.
@@ -1209,6 +1243,7 @@ struct PenDoseScenarioForecast {
     private let penObservationLog: GlucoseForecastLog
     @Published private(set) var expiredPlan = false
     @Published private(set) var postSaveReminderWarning: String?
+    private(set) var lastRegistrationReceipt: String?
     @Published private(set) var storageGateState: PenDoseLogJournal.RecoveryState = .ready
     @Published var statusMessage: String?
 
@@ -1232,10 +1267,13 @@ struct PenDoseScenarioForecast {
     private var selectedManualRecord: ManualDoseGlucoseRecord?
     private var pinnedCGM: (value: Double, date: Date, sensorID: String)?
     private var latestGlucoseSamples: [GlucoseForecastSample] = []
-    private var calculationGeneration = 0
+    private(set) var calculationGeneration = 0
     private var debounceTask: Task<Void, Never>?
     private var isOpen = false
     private let automaticallyFillMealDose: Bool
+    // The phone offers a single, checked registration. Its input is reserved
+    // for a dose the user actually typed or deliberately selected.
+    private let offerMealDose: Bool
     private let walkStatus: @MainActor () -> Bool
     var hasOpenWalk: Bool { walkStatus() }
     var rescueHold: Bool { calculation?.heldForRescueCarbs == true }
@@ -1320,6 +1358,7 @@ struct PenDoseScenarioForecast {
          sourceReadyOverride: (() -> Bool)? = nil,
          snapshotProvider: ((Date, Bool) async -> Result<PenDoseInputSnapshot, PenDoseUnavailableReason>)? = nil,
          automaticallyFillMealDose: Bool = false,
+         offerMealDose: Bool = false,
          enablesCarbohydrateAdvice: Bool = false,
          foodOnly: Bool = false,
          penObservationLog: GlucoseForecastLog = .shared,
@@ -1341,7 +1380,8 @@ struct PenDoseScenarioForecast {
         self.profileProvider = profileProvider
         self.sourceReadyOverride = sourceReadyOverride
         self.snapshotProvider = snapshotProvider
-        self.automaticallyFillMealDose = automaticallyFillMealDose
+        self.automaticallyFillMealDose = automaticallyFillMealDose && !offerMealDose
+        self.offerMealDose = offerMealDose
         self.foodOnly = foodOnly && reminderMealUUID == nil
         self.enablesCarbohydrateAdvice = enablesCarbohydrateAdvice
         self.penObservationLog = penObservationLog
@@ -1398,9 +1438,45 @@ struct PenDoseScenarioForecast {
         return PenBolusCalculator.twentyMinuteChange(latestGlucoseSamples, at: latest.date) != nil
     }
     private var canPrefillInsulin: Bool {
-        guard case .checked? = calculation?.safety, !hasOpenWalk, !rescueHold,
+        guard case .checked? = calculation?.safety, !hasOpenWalk, !rescueHold, !prioritizesLowHelp,
               !lowRiskConflict, isReviewCurrent else { return false }
         return true
+    }
+
+    // Help must be independent of dose eligibility, trend and forecast freshness.
+    // Isolated calculators used by the replay tests are not live patient sessions.
+    /// Validate the field even when we cannot build a dose snapshot. A draft
+    /// can veto a suggestion here, but never resolves a persisted follow-up.
+    private func manualInput(at now: Date) -> ManualDoseGlucoseRecord? {
+        guard glucoseChoice == .manual else { return nil }
+        let text = manualGlucoseText.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard let input = Double(text), input.isFinite else { return nil }
+        let mgdl = glucoseUnitIsMgdl ? input : input * PenBolusCalculator.mgdlPerMmol
+        return ManualDoseGlucoseRecord(valueMgdl: mgdl, measuredAt: manualGlucoseDate, recordedAt: now)
+    }
+
+    var lowHelp: LowHelpFacts {
+        let now = max(currentTime, Date())
+        let manual = manualInput(at: now)
+        if LowHelpMonitor.shared.monitors(coreDataManager) {
+            return LowHelpMonitor.shared.facts(manual: manual, now: now)
+        }
+        let last = latestGlucoseSamples.last
+        return LowHelpFacts(sensor: last.map { LowHelpReading(date: $0.date, mgdl: $0.glucoseMgdl, manual: false) },
+                            manual: manual.map(LowHelpReading.init), due: nil, unavailable: false, now: now)
+    }
+
+    var prioritizesLowHelp: Bool { lowHelp.priority }
+    var canLogLowIntake: Bool { localLoggingIsActive && !isSaving && confirmationDraft == nil }
+    private var lowWasVisible = false
+    func lowHelpChanged() {
+        let priority = prioritizesLowHelp
+        objectWillChange.send()
+        guard priority != lowWasVisible else { return }
+        lowWasVisible = priority
+        if priority, frozenSuggestionGeneration != nil, !isSaving { rejectExpiredSuggestion() }
+        if !isSaving && confirmationDraft == nil { scheduleCalculation(debounce: false) }
     }
 
     var canCopySuggestion: Bool {
@@ -1409,6 +1485,7 @@ struct PenDoseScenarioForecast {
     }
 
     var suggestionHoldMessage: String? {
+        if prioritizesLowHelp && !rescueHold { return "Tjek blodsukkeret. Insulinforslaget er sat på pause." }
         if hasOpenWalk {
             return WalkPlanStore.shared.loaded ? Self.walkNotice : "Aktivitet afventer kontrol. Insulinforslag er sat på pause."
         }
@@ -1543,6 +1620,10 @@ struct PenDoseScenarioForecast {
     }
 
     var logValidationMessage: String? {
+        logValidationMessage(for: parsedUnits)
+    }
+
+    private func logValidationMessage(for amount: Double?) -> String? {
         if isSaving { return "Registrerer…" }
         guard storageGateState == .ready else { return storageGateState.message }
         let current = logJournal.recoveryState(coreDataManager: coreDataManager)
@@ -1550,7 +1631,7 @@ struct PenDoseScenarioForecast {
         if confirmationDraft != nil { return "Registrerer…" }
         guard localLoggingIsActive else { return "Lokal logning er ikke klar" }
         let settings = profile.settings
-        guard let units = parsedUnits else { return "Ugyldig insulinmængde" }
+        guard let units = amount else { return "Ugyldig insulinmængde" }
         guard units >= 0, !foodOnly || units == 0 else { return "Kontrollér insulinmængden" }
         guard units == 0 || settings.isValid else { return "Udfyld først doseringsprofilen" }
         if let allocation = cartridgeAllocation, units < allocation.oldUnits {
@@ -1608,6 +1689,80 @@ struct PenDoseScenarioForecast {
         logValidationMessage == nil
     }
 
+    /// Keep a displayed action bound to the exact draft. A tap arriving after a
+    /// refresh must never substitute a different dose or silently log food alone.
+    struct Registration: Equatable {
+        let generation: Int
+        let carbs: Double
+        let units: Double
+        let date: Date?
+        let isProposal: Bool
+        let originalText: String
+
+        var title: String {
+            let dose = "\(PenDoseDisplayFormatter.insulinInput(units)) E"
+            let food = "\(PenDoseDisplayFormatter.carbs(carbs)) g"
+            if let date {
+                let plan = "Planlæg \(food) kl. \(date.formatted(date: .omitted, time: .shortened))"
+                return units > 0 ? "Jeg har taget \(dose)\n\(plan)" : plan
+            }
+            if units == 0 { return "Registrér \(food) uden insulin" }
+            if carbs == 0 { return "Jeg har taget \(dose)" }
+            return "Jeg har spist \(food) og taget \(dose)"
+        }
+    }
+
+    enum RegistrationResult: Equatable { case rejected, confirm, save }
+
+    private var offeredDose: Double? {
+        guard offerMealDose, insulinEntry == .automatic, insulinToLogText.isEmpty,
+              !requiresExplicitPizzaDose, !showsSplitChoice || splitRequested,
+              canCopySuggestion, let units = suggestedUnits, units > 0,
+              units <= profile.settings.maximumSuggestionUnits, unitsAreOnPenStep(units),
+              !cartridgeNeedsReplacement(for: units) else { return nil }
+        return units
+    }
+
+    func registration(allowDose: Bool, onlyFood: Bool = false) -> Registration? {
+        guard let carbs = parsedCarbs, let entered = parsedUnits else { return nil }
+        if !onlyFood, offerMealDose, !foodOnly, insulinEntry == .automatic, entered == 0,
+           carbs > 0, isCalculating { return nil }
+        let proposal = allowDose && !onlyFood ? offeredDose : nil
+        if onlyFood {
+            guard canChooseFoodOnly else { return nil }
+        } else {
+            guard logValidationMessage(for: proposal ?? entered) == nil else { return nil }
+        }
+        return Registration(generation: calculationGeneration, carbs: carbs,
+            units: onlyFood ? 0 : (proposal ?? entered), date: isPlannedMeal ? plannedDate : nil,
+            isProposal: proposal != nil, originalText: insulinToLogText)
+    }
+
+    func requestRegistration(_ shown: Registration, allowDose: Bool, onlyFood: Bool = false) -> RegistrationResult {
+        guard !isSaving, confirmationDraft == nil,
+              registration(allowDose: allowDose, onlyFood: onlyFood) == shown else { return .rejected }
+        if onlyFood {
+            let omittingDose = (parsedUnits ?? 0) > 0
+            guard requestFoodOnlyLog() else { return .rejected }
+            return omittingDose ? .confirm : .save
+        }
+        if shown.isProposal {
+            // Explicit acknowledgement owns this one generation. Keep the same
+            // source re-read, freshness and pen checks as a copied proposal.
+            copySuggestion()
+            guard parsedUnits == shown.units, !hasManualInsulinEntry,
+                  canPrefillInsulin else { return .rejected }
+        }
+        let needsConfirmation = requestLog()
+        guard let draft = confirmationDraft else { return .rejected }
+        guard draft.insulinUnits == shown.units, draft.carbohydrateGrams == shown.carbs,
+              draft.plannedDate == shown.date else {
+            cancelLogConfirmation()
+            return .rejected
+        }
+        return needsConfirmation || isLoggingOwnDose ? .confirm : .save
+    }
+
     /// Alternate action to omit a dose or proceed while no checked proposal is available.
     /// No pending cartridge allocation, reminder or plan may be discarded.
     var canChooseFoodOnly: Bool {
@@ -1615,7 +1770,7 @@ struct PenDoseScenarioForecast {
               !isPlannedMeal, !expiredPlan, reminderMealUUID == nil,
               logOperation == nil, cartridgeAllocation == nil,
               let units = parsedUnits, let carbs = parsedCarbs, carbs > 0,
-              units > 0 || (insulinToLogText.isEmpty && !hasManualInsulinEntry &&
+              units > 0 || offeredDose != nil || (insulinToLogText.isEmpty && !hasManualInsulinEntry &&
                 (insulinEntry == .expiredCopy || (usesAutomaticMealDose && !isReviewCurrent))),
               mealDetailsValid, storageGateState == .ready, localLoggingIsActive else { return false }
         return logJournal.recoveryState(coreDataManager: coreDataManager) == .ready
@@ -1630,6 +1785,8 @@ struct PenDoseScenarioForecast {
     }
 
     func start(now: Date = .now) {
+        LowHelpMonitor.shared.refresh(coreDataManager)
+        lowWasVisible = prioritizesLowHelp
         isOpen = true
         pizzaCheck = nil
         refreshPendingPizza(now: now)
@@ -1638,7 +1795,7 @@ struct PenDoseScenarioForecast {
     }
 
     private func refreshPendingPizza(now: Date) {
-        guard automaticallyFillMealDose, reminderMealUUID == nil else { return }
+        guard (automaticallyFillMealDose || offerMealDose), reminderMealUUID == nil else { return }
         let revision = mealShortcutTherapyManager.treatmentChangeRevision
         if let check = pizzaCheck, check.metadataRevision == metadataStore.revision,
            check.treatmentRevision == revision, now >= check.checkedAt,
@@ -2372,7 +2529,7 @@ struct PenDoseScenarioForecast {
     }
 
     func carbohydrateAdviceEditorRequest(at now: Date = .now) -> CarbohydrateAdviceEditorRequest? {
-        guard !isSaving, confirmationDraft == nil, isReviewCurrent, localLoggingIsActive,
+        guard !prioritizesLowHelp, !isSaving, confirmationDraft == nil, isReviewCurrent, localLoggingIsActive,
               storageGateState == .ready,
               let context = carbohydrateAdviceContext, let previous = carbohydrateAdvice,
               let evidence = carbohydrateAdviceEvidence else { return nil }
@@ -2390,6 +2547,12 @@ struct PenDoseScenarioForecast {
     }
 
     /// A user edit owns the field until an explicit selection of the current suggestion.
+    func copySuggestion(displayedUnits: Double, generation: Int, replacing text: String) {
+        guard generation == calculationGeneration, displayedUnits == suggestedUnits,
+              text == insulinToLogText, canCopySuggestion else { return }
+        copySuggestion()
+    }
+
     func copySuggestion() {
         guard canCopySuggestion, let units = suggestedUnits else { return }
         if insulinEntry == .expiredCopy { statusMessage = nil }
@@ -2413,9 +2576,10 @@ struct PenDoseScenarioForecast {
     }
 
     private func refreshAutomaticInsulin() {
-        guard automaticallyFillMealDose, !isSaving, confirmationDraft == nil else { return }
+        guard automaticallyFillMealDose || offerMealDose, !isSaving, confirmationDraft == nil else { return }
         // A meal can commit while the asynchronous dose calculation is in flight.
         refreshPendingPizza(now: .now)
+        guard automaticallyFillMealDose else { return }
         // An explicit choice survives a refresh only if exactly the same checked
         // amount is still offered. Never substitute another amount or a blank zero.
         if case .selectedMeal(let chosen) = insulinEntry {
@@ -2618,6 +2782,7 @@ struct PenDoseScenarioForecast {
         isSaving = false
         switch result {
         case .success(let receipt):
+            lastRegistrationReceipt = draft.receiptText
             if receipt.insertedBolus, let capture = pendingPenObservation,
                capture.draft.operation == draft.operation {
                 penObservationLog.observeCommittedPenDose(capture, committedAt: Date())
@@ -2805,10 +2970,8 @@ struct PenDoseScenarioForecast {
             return .confirmedStale(valueMgdl: pinnedCGM.value,
                 measuredAt: pinnedCGM.date, sensorID: pinnedCGM.sensorID)
         case .manual:
-            let text = manualGlucoseText.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: ",", with: ".")
-            guard let input = Double(text), input.isFinite else { return nil }
-            let mgdl = glucoseUnitIsMgdl ? input : input * PenBolusCalculator.mgdlPerMmol
+            guard let validated = manualInput(at: now) else { return nil }
+            let mgdl = validated.valueMgdl
             if let existing = selectedManualRecord,
                existing.valueMgdl == mgdl, existing.measuredAt == manualGlucoseDate {
                 return .manual(valueMgdl: existing.valueMgdl, measuredAt: existing.measuredAt)
@@ -2998,7 +3161,7 @@ fileprivate extension PenDoseCalculatorViewModel {
     func liveSignature(at now: Date) -> String? {
         let therapy = TherapyMetricsManager.shared
         let importer = HealthKitTherapyImportManager.shared
-        guard !Task.isCancelled, !isOpen, !isSaving, confirmationDraft == nil,
+        guard !prioritizesLowHelp, !Task.isCancelled, !isOpen, !isSaving, confirmationDraft == nil,
               logOperation == nil, cartridgeAllocation == nil,
               glucoseChoice == .currentCGM, carbohydratesText.isEmpty, insulinToLogText.isEmpty,
               !isPlannedMeal, !splitRequested, reminderMealUUID == nil,

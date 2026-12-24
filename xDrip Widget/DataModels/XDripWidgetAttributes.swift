@@ -109,6 +109,9 @@ struct XDripWidgetAttributes: ActivityAttributes {
         // Navigation only. Older activities have no source eligibility flag.
         var showPenCalculator: Bool?
         var penAction: LivePenAction?
+        // Optional for activities begun on earlier versions. No treatment ID or amount.
+        var lowCheckAt: Date?
+        var needsLowHelp: Bool?
         var aidStatus: AIDStatus?
         var therapyMetrics: TherapyMetricsSnapshot? = nil
         // Optional so activities created before this preference still decode with metrics enabled.

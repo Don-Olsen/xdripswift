@@ -2221,11 +2221,11 @@ private actor DelayedPenDoseSnapshotFeed {
             }
         }
 
-        func model(profile: PenDoseProfile, reminder: String? = nil, forLiveActivity: Bool = false,
+        func model(profile: PenDoseProfile, reminder: String? = nil, forLiveActivity: Bool = false, offerMealDose: Bool = false,
                    beforeReturn: (() async -> Void)? = nil) -> PenDoseCalculatorViewModel {
             PenDoseCalculatorViewModel(coreDataManager: core, reminderMealUUID: reminder,
                 logJournal: PenDoseLogJournal(directory: directory.appendingPathComponent("log")),
-                metadataStore: forLiveActivity ? MealPlanMetadataStore(directory: directory) : nil,
+                metadataStore: forLiveActivity || offerMealDose ? MealPlanMetadataStore(directory: directory) : nil,
                 profileProvider: { profile }, sourceReadyOverride: { true },
                 snapshotProvider: { [self] date, _ in
                     reads += 1
@@ -2236,9 +2236,10 @@ private actor DelayedPenDoseSnapshotFeed {
                             horizonMinutes: 120, defaults: defaults))
                     await beforeReturn?()
                     return result
-                }, automaticallyFillMealDose: !forLiveActivity, enablesCarbohydrateAdvice: !forLiveActivity,
+                }, automaticallyFillMealDose: !forLiveActivity, offerMealDose: offerMealDose,
+                enablesCarbohydrateAdvice: !forLiveActivity,
                 carbohydrateAdviceJournal: journal, forecastDefaults: defaults, mealShortcutDefaults: defaults,
-                cartridgeMonitor: forLiveActivity ? PenCartridgeMonitor(defaults: defaults) : .shared)
+                cartridgeMonitor: forLiveActivity || offerMealDose ? PenCartridgeMonitor(defaults: defaults) : .shared)
         }
 
         func cleanup() {
@@ -3251,6 +3252,87 @@ private actor DelayedPenDoseSnapshotFeed {
         XCTAssertNotEqual(chosen, viewModel.insulinToLogText)
         XCTAssertEqual(viewModel.insulinToLogText,
             PenDoseDisplayFormatter.insulinInput(try XCTUnwrap(viewModel.suggestedUnits)))
+    }
+
+    func testManualLowAppearsWithoutDoseSnapshotAndReflectsCurrentText() {
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
+        let model = fixture.model(profile: .prefilledUnconfirmed)
+        model.glucoseChoice = .manual
+        model.manualGlucoseDate = Date().addingTimeInterval(-61)
+        model.manualGlucoseText = model.glucoseUnitIsMgdl ? "62" : "3,4"
+        XCTAssertTrue(model.lowHelp.low)
+        XCTAssertEqual(model.lowHelp.reading?.manual, true)
+        XCTAssertFalse(model.canCopySuggestion)
+        model.manualGlucoseText = model.glucoseUnitIsMgdl ? "120" : "6,7"
+        XCTAssertFalse(model.lowHelp.low)
+        model.manualGlucoseText = ""
+        XCTAssertNil(model.lowHelp.reading)
+    }
+
+    func testMealOfferKeepsInsulinBlankAndRequiresTheDisplayedCalculation() async throws {
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
+        let model = fixture.model(profile: confirmedProfile(), offerMealDose: true)
+        model.carbohydratesText = "30"
+        await model.calculate()
+        XCTAssertTrue(model.insulinToLogText.isEmpty)
+        let first = try XCTUnwrap(model.registration(allowDose: true))
+        XCTAssertTrue(first.isProposal)
+        XCTAssertGreaterThan(first.units, 0)
+        XCTAssertNil(model.confirmationDraft)
+        model.carbohydratesText = "45"
+        await model.calculate()
+        XCTAssertEqual(model.requestRegistration(first, allowDose: true), .rejected)
+        model.copySuggestion(displayedUnits: first.units, generation: first.generation, replacing: "")
+        XCTAssertTrue(model.insulinToLogText.isEmpty)
+        XCTAssertNil(model.confirmationDraft)
+        XCTAssertTrue(model.insulinToLogText.isEmpty)
+        let shown = try XCTUnwrap(model.registration(allowDose: true))
+        XCTAssertTrue(shown.isProposal)
+        XCTAssertEqual(model.requestRegistration(shown, allowDose: true), .save)
+        XCTAssertEqual(model.confirmationDraft?.insulinUnits, shown.units)
+        XCTAssertEqual(model.confirmationDraft?.carbohydrateGrams, 45)
+        XCTAssertEqual(model.requestRegistration(shown, allowDose: true), .rejected)
+        model.cancelLogConfirmation()
+    }
+
+    func testFoodOnlySkipsOfferedInsulinButWarnsWhenOmittingEnteredInsulin() async throws {
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
+        let model = fixture.model(profile: confirmedProfile(), offerMealDose: true)
+        model.carbohydratesText = "30"
+        await model.calculate()
+        let food = try XCTUnwrap(model.registration(allowDose: false, onlyFood: true))
+        XCTAssertEqual(model.requestRegistration(food, allowDose: false, onlyFood: true), .save)
+        XCTAssertEqual(model.confirmationDraft?.insulinUnits, 0)
+        XCTAssertEqual(model.confirmationDraft?.carbohydrateGrams, 30)
+        model.cancelLogConfirmation()
+        model.insulinToLogText = "1"
+        let omit = try XCTUnwrap(model.registration(allowDose: false, onlyFood: true))
+        XCTAssertEqual(model.requestRegistration(omit, allowDose: false, onlyFood: true), .confirm)
+        XCTAssertEqual(model.confirmationDraft?.insulinUnits, 0)
+        XCTAssertEqual(model.insulinToLogText, "1")
+        model.cancelLogConfirmation()
+        let entered = try XCTUnwrap(model.registration(allowDose: true))
+        XCTAssertFalse(entered.isProposal)
+        XCTAssertEqual(model.requestRegistration(entered, allowDose: true), .confirm)
+        XCTAssertEqual(model.confirmationDraft?.insulinUnits, 1)
+        model.cancelLogConfirmation()
+    }
+
+    func testMealOfferWithoutSensorPermitsOnlyFoodUntilExplicitDoseEntry() async throws {
+        let fixture = ScenarioFixture(); defer { fixture.cleanup() }
+        let profile = confirmedProfile()
+        let model = PenDoseCalculatorViewModel(coreDataManager: fixture.core,
+            profileProvider: { profile }, sourceReadyOverride: { true },
+            snapshotProvider: { _, _ in .failure(.missingGlucose) },
+            offerMealDose: true, forecastDefaults: fixture.defaults)
+        model.carbohydratesText = "30"
+        await model.calculate()
+        let action = try XCTUnwrap(model.registration(allowDose: true))
+        XCTAssertFalse(action.isProposal)
+        XCTAssertEqual(action.units, 0)
+        XCTAssertEqual(model.requestRegistration(action, allowDose: true), .save)
+        XCTAssertEqual(model.confirmationDraft?.insulinUnits, 0)
+        model.cancelLogConfirmation()
     }
 
     func testMissingSensorAllowsExplicitFoodOnlyWithoutCommittingBlankAutomaticInsulin() async {

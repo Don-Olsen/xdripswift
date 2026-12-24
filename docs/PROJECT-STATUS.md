@@ -1,3 +1,12 @@
+### Følingshjælp og registrering efter 4414
+
+- Hjem og beregneren kan vise en aktuel lav måling uden trend, penprofil eller prognose. Ved uenige friske målinger forbliver hjælpen synlig. En manuel kladde kan standse et forslag i beregneren, men kan ikke afslutte en kontrol.
+- En bekræftet registrering mod lavt blodsukker følger det gemte indtags id og tidspunkt. Kontrollen ligger 15 minutter efter indtag. En forfalden kontrol kræver en frisk måling fra kontroltidspunktet eller senere. Et fortsat lavt resultat afslutter den ikke. Den eksisterende pause ved aktive følingskulhydrater gælder fortsat.
+- Almindelig hurtig mad kan afklares på den eksisterende post. Mad alene, indtastet insulin og et kontrolleret forslag har separate handlinger. Rettelse af en madplan ændrer ikke taget insulin. Beregningsformler og de målte alarmer er uændrede.
+- Tidligere følinger sammenligner lokalt op til 12 forløb fra 90 dage ved åbning. Sammenligningen er beskrivende. Den træner ingen dosismodel, ændrer ingen forslag og sender ingen data til AI. Huller, samtidige behandlinger og uafsluttede forløb angives særskilt.
+- Uret gemmer formål og oprindelig tid ved offline registrering. Opdatér begge apps. Et ældre modtagersystem kan ikke bekræfte det nye formål. Låseskærm og ur skal afvise et forslag ved lav måling eller uafklaret kontrol.
+- Åbne enhedstjek omfatter levering ved låst telefon og ændrede notifikationstilladelser, tabt kvittering, perioder med ur og telefon adskilt, Liveaktivitet, stor tekst og VoiceOver. Simulator og syntetiske test dokumenterer hverken klinisk effekt eller fysisk levering. Hold testdata adskilt fra personlige registreringer.
+
 <!-- testflight-7.1.1-4414:start -->
 ### TestFlight 7.1.1 (4414)
 

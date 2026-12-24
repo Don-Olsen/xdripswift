@@ -135,35 +135,65 @@ enum WatchManualTreatmentStore {
         let context = coreDataManager.mainManagedObjectContext
         context.perform {
             let request: NSFetchRequest<TreatmentEntry> = TreatmentEntry.fetchRequest()
-            request.fetchLimit = 1
+            request.fetchLimit = 2
             request.predicate = NSPredicate(format: "watchSourceUUID == %@", treatment.id.uuidString)
             let existing: TreatmentEntry?
             do {
-                existing = try context.fetch(request).first
+                let rows = try context.fetch(request)
+                guard rows.count <= 1 else { completion(.invalid); return }
+                existing = rows.first
             } catch {
                 completion(.failed)
                 return
             }
 
+            let type: TreatmentType
+            switch treatment.kind {
+            case .insulin: type = .Insulin
+            case .carbs, .rescueCarbs: type = .Carbs
+            case .basalInjection: type = .BasalInjection
+            }
             if let existing,
-               (existing.treatmentType != (treatment.kind == .insulin ? .Insulin :
-                    treatment.kind == .carbs ? .Carbs : .BasalInjection) ||
+               (existing.treatmentType != type ||
+                TherapyMetricsManager.isRescueCarbohydrate(existing) != (treatment.kind == .rescueCarbs) ||
                 existing.value != treatment.amount || existing.date != treatment.recordedAt ||
                 existing.treatmentdeleted) {
+                // A receipt can be lost before the user edits or deletes the
+                // intake. Acknowledge only the committed revision for this
+                // Watch ID. Never restore the old amount, time or marker.
+                if treatment.kind == .rescueCarbs, existing.treatmentType == .Carbs,
+                   !existing.hasChanges, !existing.isDeleted,
+                   let created = existing.createdAt, created >= treatment.recordedAt,
+                   let modified = existing.modifiedAt, modified > created,
+                   let store = coreDataManager.privateManagedObjectContext.persistentStoreCoordinator {
+                    let reader = NSManagedObjectContext(concurrencyType: .mainQueueConcurrencyType)
+                    reader.persistentStoreCoordinator = store
+                    guard let rows = try? reader.fetch(request), rows.count == 1, let saved = rows.first,
+                          saved.objectID == existing.objectID, saved.createdAt == created,
+                          saved.modifiedAt == modified, saved.treatmentType == .Carbs,
+                          saved.treatmentdeleted == existing.treatmentdeleted,
+                          saved.value == existing.value, saved.date == existing.date,
+                          saved.notes == existing.notes, saved.isWatchLocalOnly else {
+                        completion(.failed)
+                        return
+                    }
+                    completion(.alreadyStored)
+                    return
+                }
                 completion(.invalid)
                 return
             }
             if existing == nil {
-                let type: TreatmentType
-                switch treatment.kind {
-                case .insulin: type = .Insulin
-                case .carbs: type = .Carbs
-                case .basalInjection: type = .BasalInjection
-                }
                 let entry = TreatmentEntry(date: treatment.recordedAt, value: treatment.amount,
                     treatmentType: type, nightscoutEventType: nil, enteredBy: "xDrip4iOS Watch",
                     nsManagedObjectContext: context)
                 entry.watchSourceUUID = treatment.id.uuidString
+                if treatment.kind == .rescueCarbs {
+                    entry.notes = TherapyTreatment.rescueMarker
+                    entry.mealKindRaw = TreatmentMealKind.fast.rawValue
+                    entry.carbohydrateDurationMinutes = NSNumber(value: TreatmentMealKind.fast.durationMinutes)
+                    entry.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+                }
                 // Receipt on the phone is the first durable proof that this Watch
                 // treatment was available to historical local forecasts.
                 entry.createdAt = now
@@ -310,6 +340,20 @@ final class WatchPenGlucoseRevision: @unchecked Sendable {
     private static weak var glucoseSource: CoreDataManager?
     private static var glucoseRevision: WatchPenGlucoseRevision?
 
+    static var lowStatus: WatchLowStatus {
+        let store = LowFollowUpStore.shared
+        let check = store.pending.map {
+            WatchLowCheck(id: $0.id, takenAt: $0.takenAt, dueAt: $0.dueAt, grams: $0.grams)
+        }
+        let now = Date()
+        let facts = LowHelpMonitor.shared.facts(now: now)
+        return WatchLowStatus(generatedAt: now, check: check, unavailable: store.unavailable,
+                              lowAt: facts.low ? facts.reading?.date : nil,
+                              lowMgdl: facts.low ? facts.reading?.mgdl : nil,
+                              possibleDuplicate: store.possibleDuplicate,
+                              reminderIsScheduled: store.reminderIsScheduled)
+    }
+
     struct CalculationFailure: Error, Equatable {
         let message: String
         init(_ message: String) { self.message = message }
@@ -393,7 +437,10 @@ final class WatchPenGlucoseRevision: @unchecked Sendable {
         let plan = WalkPlanStore.shared.diary.plan
         let now = Date()
         let walk = plan?.isCurrent(at: now) == true ? plan?.id.uuidString : nil
-        let input = [profileSignature(profile), activePeriod(profile, at: now), walk ?? "",
+        let low = LowFollowUpStore.shared
+        let followUp = [low.pending?.id ?? "", String(low.pending?.revision.timeIntervalSince1970 ?? 0),
+                        String(LowHelpMonitor.shared.facts(now: now).priority)].joined(separator: "|")
+        let input = [profileSignature(profile), activePeriod(profile, at: now), walk ?? "", followUp,
             glucoseRevision?.token ?? "",
             String(therapy.treatmentChangeRevision),
             String(therapy.forecastInputChangeRevision),
@@ -774,6 +821,8 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                 status[WatchPenMessageKey.dataSignature] = MainActor.assumeIsolated {
                     WatchPenPhoneService.dataSignature(coreDataManager: self.coreDataManager)
                 }
+                let low: String? = MainActor.assumeIsolated { WatchPenPhoneService.lowStatus.encoded }
+                if let low { status[WatchLowStatus.key] = low }
                 result["status"] = status
                 if self.status.libreAlarmSettings?.revision != self.handoffSnapshotCache.snapshot?.alarmSettings?.revision {
                     self.sendLibreWatchSession()
@@ -909,7 +958,8 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             self?.sendLibreWatchSession()
         })
 
-        for name in [Notification.Name("xDripWalkPlanDidChange"), UIApplication.significantTimeChangeNotification] {
+        for name in [Notification.Name("xDripWalkPlanDidChange"), LowFollowUpStore.changed,
+                     UIApplication.significantTimeChangeNotification] {
             libreWatchObservers.append(NotificationCenter.default.addObserver(
                 forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.processWatchUpdate(updateTypes: [.status], forceComplicationUpdate: false)
@@ -2370,6 +2420,13 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                 if !outcome.isStored {
                     response[WatchManualTreatmentMessageKey.error] = outcome == .invalid
                         ? "invalidTreatment" : "persistenceFailed"
+                } else if treatment.kind == .rescueCarbs {
+                    // This completion runs on main after the persistent parent has committed.
+                    let low: String? = MainActor.assumeIsolated {
+                        LowFollowUpStore.shared.refresh(self.coreDataManager)
+                        return WatchPenPhoneService.lowStatus.encoded
+                    }
+                    if let low { response[WatchLowStatus.key] = low }
                 }
                 if let reply { reply(response) } else { self.sendManualWatchTreatmentReceipt(response) }
             }
@@ -2386,6 +2443,7 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             Task { @MainActor [weak self] in
                 guard let self, UUID(uuidString: id) != nil,
                       !WalkPlanStore.hasOpenWalk, !TherapyMetricsManager.shared.hasUncommittedForecastInputChanges,
+                      !LowHelpMonitor.shared.facts().priority,
                       let expected = message[WatchPenMessageKey.dataSignature] as? String,
                       expected == WatchPenPhoneService.dataSignature(coreDataManager: self.coreDataManager)
                 else {
@@ -2408,6 +2466,11 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                 reply?([WatchPenMessageKey.calculationError: "Opdatér appen på uret for at beregne."])
                 return
             }
+            guard !LowHelpMonitor.shared.facts().priority else {
+                reply?([WatchPenMessageKey.calculationError: "Tjek blodsukker og opfølgning på iPhone.",
+                        WatchLowStatus.key: WatchPenPhoneService.lowStatus.encoded ?? ""])
+                return
+            }
             guard WalkPlanStore.shared.loaded else {
                 reply?([WatchPenMessageKey.calculationError: "Aktivitet afventer kontrol. Lås iPhone op. Forslag er sat på pause."])
                 return
@@ -2422,6 +2485,11 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
                 })
             switch result {
             case .success(let response):
+                guard !LowHelpMonitor.shared.facts().priority else {
+                    reply?([WatchPenMessageKey.calculationError: "Tjek blodsukker og opfølgning på iPhone.",
+                            WatchLowStatus.key: WatchPenPhoneService.lowStatus.encoded ?? ""])
+                    return
+                }
                 guard let encoded = try? JSONEncoder().encode(response) else {
                     reply?([WatchPenMessageKey.calculationError: "Beregningen kunne ikke sendes til uret."])
                     return

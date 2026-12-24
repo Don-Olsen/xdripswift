@@ -154,6 +154,9 @@ extension LiveActivityManager {
             policy: defaults.dataFlowPolicy, cutover: TreatmentSourceCutover.current(),
             iobSource: metrics?.iob.source, cobSource: metrics?.cob.source,
             isHistorical: false, localInputsComplete: metrics?.iob.reason != .readFailed && metrics?.cob.reason != .readFailed)
+        let help = LowHelpMonitor.shared.facts(now: now)
+        next.lowCheckAt = defaults.isMaster ? help.due : nil
+        next.needsLowHelp = defaults.isMaster && help.priority ? true : nil
         next.penAction = currentPenAction(for: next, now: now)
         if shouldRun, !isUpdating, !forceRestart, alreadyDisplayed(next, now: now) { return }
         let contentState = next.limitedForActivityPayload(maximumEncodedBytes: maximumContentStateEncodedBytes)
@@ -421,6 +424,7 @@ extension LiveActivityManager {
     private var penAvailable: Bool {
         let defaults = UserDefaults.standard
         return shouldRun && defaults.isMaster && defaults.liveActivityType != .disabled &&
+            !LowHelpMonitor.shared.facts().priority &&
             TherapyMetricsManager.doseSourceIsReady(defaults.dataFlowPolicy, cutover: TreatmentSourceCutover.current()) &&
             !TherapyMetricsManager.shared.hasUncommittedForecastInputChanges
     }
@@ -441,6 +445,10 @@ extension LiveActivityManager {
     }
 
     private func currentPenAction(for state: LiveActivityRefresh.State, now: Date) -> LivePenAction? {
+        if state.needsLowHelp == true || LowHelpMonitor.shared.facts(now: now).priority {
+            highSession = nil
+            return nil
+        }
         if let session = highSession {
             if penAvailable, session.matches(state, revision: TherapyMetricsManager.shared.forecastInputChangeRevision, now: now) {
                 return session.action
@@ -453,6 +461,12 @@ extension LiveActivityManager {
               feedback.phase != .offer, feedback.phase != .review, now < feedback.validUntil,
               state.bgReadingDate == persistentContentState.bgReadingDate else { return nil }
         return feedback
+    }
+
+    func lowHelpChanged() {
+        if LowHelpMonitor.shared.facts().priority { highSession = nil }
+        guard shouldRun, UserDefaults.standard.liveActivityType != .disabled else { return }
+        update(contentState: persistentContentState)
     }
 
     func invalidateChangedPenReview() {
