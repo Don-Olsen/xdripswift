@@ -15,9 +15,10 @@ Package.resolved
 #####
 # OS X temporary files that should never be committed
 
-.DS_Store
 *.swp
 profile
+__pycache__/
+*.pyc
 
 
 ####
@@ -34,6 +35,7 @@ profile
 # NB: slash on the end, so we only remove the FOLDER, not any files that were badly named "DerivedData"
 
 DerivedData/
+/xdrip-Bridging-Header-swift_*-clang_*.pch
 
 # NB: slash on the end, so we only remove the FOLDER, not any files that were badly named "build"
 

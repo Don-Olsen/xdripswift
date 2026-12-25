@@ -90,7 +90,18 @@ class ArchiveTests(unittest.TestCase):
         roots = archive.extraction_check(Path(tx["archivePath"]), manifest, destination)
         self.assertEqual((Path(roots[str(self.external)]) / "program").stat().st_mode & 0o777, 0o751)
         self.assertEqual(os.readlink(Path(roots[str(self.folder)]) / "build"), str(self.external))
-        self.assertTrue((destination / archive.EMBEDDED_MANIFEST).is_file())
+        self.assertEqual(archive.read_json(destination / archive.EMBEDDED_MANIFEST), manifest)
+        self.assertFalse((cat / archive.EMBEDDED_MANIFEST).exists())
+
+    def test_packaging_rejects_changed_catalog_before_tar(self):
+        manifest = archive.make_manifest([self.folder, self.external], self.state)
+        cat = archive.catalog_root(self.root) / self.folder.name
+        archive.save_json(cat / "manifest.json", dict(manifest, tag="changed"))
+        with mock.patch.object(archive, "run_tar") as run:
+            with self.assertRaisesRegex(archive.ArchiveBlocked, "Catalog manifest changed"):
+                archive.create_package(cat, manifest)
+            run.assert_not_called()
+        self.assertTrue(self.binary.is_file())
 
     def test_pending_upload_retains_every_original(self):
         self.cloud.uploaded = False

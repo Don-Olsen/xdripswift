@@ -484,8 +484,10 @@ def create_package(cat, manifest):
         require(not package.is_symlink() and package.stat().st_nlink == 1, "Unsafe local package")
         tar_check(package, manifest)
         return package  # Restart after rename but before durable packaged stage.
-    embedded = cat / EMBEDDED_MANIFEST
-    save_json(embedded, manifest)
+    # Rename the existing catalog entry only inside tar. A separate staging
+    # copy would outlive the package and duplicate every release manifest.
+    embedded = cat / "manifest.json"
+    require(read_json(embedded) == manifest, "Catalog manifest changed before packaging")
     listing = cat / ("members-%d.nul" % time.time_ns())
     with listing.open("xb") as stream:
         for item in manifest["files"]:
