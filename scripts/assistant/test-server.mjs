@@ -74,10 +74,15 @@ test("the HTTP adapter negotiates portions per photo and preserves legacy reques
       content: [{ type: "output_text", text: JSON.stringify({ foods, isolated: true }) }] }] });
   });
   const photo = [JSON.stringify({ image })];
-  assert.deepEqual(await send(200, { headers: { ...headers, "X-Meal-Portions": "1" } }, photo),
+  const id = "27BDAEE9-9030-4E91-9B72-13B6327C9452";
+  assert.deepEqual(await send(200, { headers: { ...headers, "X-Meal-Portions": "1", "X-Meal-Request-ID": id } }, photo),
     { foods: [serving], isolated: true, portionVersion: 1 });
   assert.deepEqual(await send(200, {}, photo), { foods: [food], isolated: true });
   assert.equal(upstream.mock.callCount(), 2);
+  const [first, second] = upstream.mock.calls.map(call => call.arguments[1]);
+  assert.equal(first.headers["X-Client-Request-Id"], id);
+  assert.equal(first.body.includes(id), false);
+  assert.equal(second.headers["X-Client-Request-Id"], undefined);
 });
 
 test("chunked and declared oversized bodies are rejected, rate limit spans clients", async t => {

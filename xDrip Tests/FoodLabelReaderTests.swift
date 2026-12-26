@@ -8,6 +8,70 @@ final class FoodLabelReaderTests: XCTestCase {
         .init(text: text, box: CGRect(x: x, y: y, width: 0.12, height: 0.07), confidence: confidence)
     }
 
+    func testBackgroundCartonTextAndCodeAreNotAnAutomaticSharingVeto() {
+        let carton = ["Mælk", "Næringsindhold pr. 100 ml", "Kulhydrat 4 g", "Protein 3,5 g", "1 liter"]
+            .enumerated().map { index, text in
+                fragment(text, x: 0.86, y: 0.8 - CGFloat(index) * 0.1)
+            }
+        let result = FoodLabelReader.analyze(fragments: carton, barcodes: [fragment("4006381333931", x: 0.86)])
+        XCTAssertFalse(result.preventAutomaticSharing)
+        XCTAssertNil(result.sharingBlock)
+        XCTAssertNil(result.barcode)
+        XCTAssertNil(result.basis)
+        XCTAssertNil(result.evidence)
+        XCTAssertFalse(result.ambiguous)
+    }
+
+    func testForegroundLabelAndProductCodesRemainLocal() {
+        let text = [fragment("Pr. 100 ml", y: 0.7), fragment("Kulhydrat 4 g", y: 0.6)]
+        let result = FoodLabelReader.analyze(fragments: text, barcodes: [fragment("4006381333931", y: 0.3)])
+        XCTAssertEqual(result.barcode, "4006381333931")
+        XCTAssertEqual(result.basis, FoodBasis(carbs: 4, amount: 100, unit: .ml))
+        XCTAssertTrue(result.preventAutomaticSharing)
+        XCTAssertNil(result.sharingBlock)
+        let main = fragment("4006381333931")
+        let other = fragment("12345670", x: 0.87)
+        for codes in [[fragment("")], [main, fragment("12345670")], [main, other], [other],
+                      [main, fragment("", x: 0.87)], [main, fragment("4006381333932", x: 0.87)]] {
+            let ambiguous = FoodLabelReader.analyze(fragments: text, barcodes: codes)
+            XCTAssertTrue(ambiguous.ambiguous)
+            XCTAssertNil(ambiguous.barcode)
+            XCTAssertNil(ambiguous.basis)
+            XCTAssertTrue(ambiguous.preventAutomaticSharing)
+        }
+        let repeated = FoodLabelReader.analyze(fragments: text, barcodes: [main, fragment(main.text, x: 0.87)])
+        XCTAssertEqual(repeated.barcode, main.text)
+        XCTAssertEqual(repeated.basis, result.basis)
+        XCTAssertFalse(repeated.ambiguous)
+    }
+
+    func testOnlyProminentNonFoodCodeBlocksSharingAndNeverIdentifiesProduct() {
+        let background = FoodLabelReader.analyze(fragments: [], barcodes: [], otherCodes: [fragment("", x: 0.86).box])
+        XCTAssertFalse(background.preventAutomaticSharing)
+        let foreground = FoodLabelReader.analyze(fragments: [], barcodes: [], otherCodes: [fragment("").box])
+        XCTAssertTrue(foreground.preventAutomaticSharing)
+        XCTAssertNotNil(foreground.sharingBlock)
+        XCTAssertNil(foreground.barcode)
+        XCTAssertNil(foreground.basis)
+    }
+
+    func testPrivateInformationStillBlocksSharingAtAnyPositionAndDoesNotAppearInReason() {
+        for text in ["CPR", "Hemmelig@example.com", "Patientjournal", "123456-7890", "7,0 mmol/l", "MitID",
+                     "xDrip4iOS", "Skærmbillede", "Bolusberegner", "4111 1111 1111 1111"] {
+            let result = FoodLabelReader.analyze(fragments: [fragment(text, x: 0.85)], barcodes: [])
+            XCTAssertTrue(result.preventAutomaticSharing, text)
+            XCTAssertTrue(result.sharingBlock?.contains("private oplysninger") == true)
+            XCTAssertFalse(result.sharingBlock?.contains(text) == true)
+        }
+    }
+
+    func testVisibleKitchenScaleStillRequiresAManualWeightCheck() {
+        let result = FoodLabelReader.analyze(fragments: [fragment("TARE", y: 0.1), fragment("96 g")], barcodes: [])
+        XCTAssertEqual(result.scaleGrams, 96)
+        XCTAssertFalse(result.preventAutomaticSharing)
+        XCTAssertNil(result.basis)
+    }
+
     func testKitchenScaleNeedsOneExplicitGramDisplayAndScaleMarking() {
         XCTAssertEqual(FoodLabelReader.scaleReading(in: [fragment("ON/TARE/OFF"), fragment("134 g")]), 134)
         XCTAssertEqual(FoodLabelReader.scaleReading(in: [fragment("Max 5kg x 1g | Max 11lb x 0.1oz"),

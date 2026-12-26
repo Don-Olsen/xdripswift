@@ -276,8 +276,7 @@ struct PenFavoriteMealPicker: View {
     let draftGrams: String
     let draftKind: TreatmentMealKind
     let draftSplit: Bool
-    let selectPortion: (PenFavoriteMeal, PenFavoriteMeal?) -> Bool
-    let selectFood: (PenFavoriteMeal, PenFavoriteMeal?) -> Bool
+    let calculator: PenDoseCalculatorViewModel
     let favoritesDidChange: ([PenFavoriteMeal]) -> Void
     let yesterdayMeal: YesterdayMealShortcut?
     let useYesterday: () -> Bool
@@ -296,6 +295,7 @@ struct PenFavoriteMealPicker: View {
     @State private var scanning = false
     @State private var closeAfterSelection = false
     @State private var unavailableMeal: YesterdayMealShortcut?
+    @State private var pendingRepeat: PenDoseCalculatorViewModel.MealTransfer?
     @State private var draft: FoodLibraryDraft?
     @State private var tab = FoodLibrary.Tab.frequent
     @State private var search = ""
@@ -379,23 +379,28 @@ struct PenFavoriteMealPicker: View {
             }
         }
         .sheet(item: $draft, onDismiss: finishReview) { item in
-            LibraryPortionSheet(draft: item, meals: meals, store: store,
-                                logFoodOnly: item.editing || logPortion == nil ? nil : logLibraryPortion,
-                                cancel: { draft = nil }) { meal, original in
-                if selectPortion(meal, original) {
-                    closeAfterSelection = true
-                    draft = nil
-                }
+            CalculatorMealReview(calculator: calculator, photo: false, accepted: {
+                closeAfterSelection = true
+                draft = nil
+            }) { select in
+                LibraryPortionSheet(draft: item, meals: meals, store: store,
+                                    logFoodOnly: item.editing || logPortion == nil ? nil : logLibraryPortion,
+                                    cancel: { draft = nil }, select: select)
             }
         }
         .fullScreenCover(isPresented: $scanning, onDismiss: finishReview) {
-            FoodScanView(meals: meals, logFoodOnly: logPhoto == nil ? nil : logLibraryPhoto, cancel: { scanning = false }) { meal, original in
-                if selectFood(meal, original) {
-                    closeAfterSelection = true
-                    scanning = false
-                }
+            CalculatorMealReview(calculator: calculator, photo: true, accepted: {
+                closeAfterSelection = true
+                scanning = false
+            }) { select in
+                FoodScanView(meals: meals, logFoodOnly: logPhoto == nil ? nil : logLibraryPhoto,
+                             cancel: { scanning = false }, select: select)
             }
         }
+        .modifier(MealTransferPrompt(pending: $pendingRepeat) { request, choice in
+            if calculator.applyMealTransfer(request, choice: choice) { dismiss() }
+            else { showsError = true; reload() }
+        })
         .onAppear { reload() }
         .alert("Kunne ikke åbne eller gemme maden", isPresented: $showsError) {
             Button("OK") {}
@@ -485,12 +490,24 @@ struct PenFavoriteMealPicker: View {
         }
     }
 
+    private func selectPrevious(_ meal: YesterdayMealShortcut, isYesterday: Bool) {
+        if calculator.hasMealDraft {
+            pendingRepeat = calculator.prepareRepeatTransfer(meal, isYesterday: isYesterday)
+            if pendingRepeat == nil { showsError = true }
+        } else if (isYesterday ? useYesterday() : useRecent(meal)) {
+            dismiss()
+        } else {
+            unavailableMeal = meal
+            reload()
+        }
+    }
+
     private func recentSection(_ recents: [YesterdayMealShortcut]) -> some View {
         let limit = yesterday == nil ? 3 : 2
         return Section("Senest spist") {
             if let yesterday {
                 Button {
-                    if useYesterday() { dismiss() } else { unavailableMeal = yesterday; reload() }
+                    selectPrevious(yesterday, isYesterday: true)
                 } label: { MealRepeatRow(meal: yesterday, showPortion: true) }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("calculator.repeatFromFavorites")
@@ -498,7 +515,7 @@ struct PenFavoriteMealPicker: View {
             }
             ForEach(recents.prefix(showsAllRecent || !query.isEmpty ? recents.count : limit), id: \.objectID) { meal in
                 Button {
-                    if useRecent(meal) { dismiss() } else { unavailableMeal = meal; reload() }
+                    selectPrevious(meal, isYesterday: false)
                 } label: { MealRepeatRow(meal: meal, isSuggestion: true, showPortion: true) }
                 .buttonStyle(.plain)
                 .accessibilityHint("Brug den registrerede portion som kladde")
@@ -533,12 +550,15 @@ struct PenFavoriteMealPicker: View {
         let portion = Button {
             // From Mad, show the same editable meal as a photo. When adding to
             // an open calculator, keep the direct selection and all typed fields.
-            guard logPortion == nil, let draft = FoodLibraryDraft.readyPortion(meal, currentGrams: draftGrams) else {
+            guard logPortion == nil, !calculator.hasMealDraft,
+                  let draft = FoodLibraryDraft.readyPortion(meal, currentGrams: draftGrams) else {
                 open(meal)
                 return
             }
             do {
-                guard try store.meals().contains(meal), selectPortion(draft, meal) else {
+                guard try store.meals().contains(meal),
+                      let transfer = calculator.prepareMealTransfer(draft, original: meal, photo: false),
+                      calculator.applyMealTransfer(transfer, choice: .replace) else {
                     reload()
                     showsError = true
                     return

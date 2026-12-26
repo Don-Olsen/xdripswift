@@ -1,8 +1,9 @@
 # OpenAI i Madfoto og Prognose
 
-Tilvalget kræver en [privat server](../scripts/assistant/README.md).
-TestFlight installerer appen alene. Den lokale madgenkendelse, de faste
-spørgsmål og statistikken virker uafhængigt af serveren.
+Madgenkendelse kræver en [privat server](../scripts/assistant/README.md)
+med adgang til OpenAI. Uden den kan du fortsat bruge etiketter, søgning,
+egne retter og manuel indtastning. De faste spørgsmål og statistikken
+virker lokalt.
 
 ## Sådan bruger du tilvalget
 
@@ -16,27 +17,31 @@ spørgsmål og statistikken virker uafhængigt af serveren.
    Tryk **OpenAI · Auto** i kameraet for at slå deling fra eller fjerne
    forbindelsen. OpenAI-nøglen hører kun til på serveren.
 
-- **Madfoto** deler kun en ny JPEG uden originalfilens metadata. Ved
-  automatisk genkendelse tjekker telefonen først billedet lokalt.
-  Registrerede ansigter, dokumenter og etiketter udelukker automatisk deling.
+- **Madfoto** sender en ny JPEG uden originalfilens metadata. Telefonen
+  tjekker først for ansigter, private dokumenter og følsom tekst. Ved
+  en pause kan du vælge **Beskær foto**, gennemgå udsnittet og selv
+  vælge at sende det. Udsnittet kontrolleres igen. Etiketter og
+  stregkoder i fokus læses på telefonen. Tekst eller en lille
+  produktstregkode i baggrunden stopper ikke i sig selv et madfoto.
   Kontrollen kan overse noget. Undgå altid private oplysninger i billedet.
-  OpenAI foreslår navne og markerer tvivl og delvise portioner. Med en
-  opdateret server kan du også få et anslået antal og en samlet spiselig
-  vægt i gram pr. vare. Vægten dækker alle synlige stykker af den vare.
-  Telefonen slår maden op og beregner kulhydrat lokalt. Den arbejder med
-  billedet samtidig med serveren. Et brugbart LiDAR-skøn for samme vare
-  har forrang. Ved modstridende skøn kan du selv vælge eller taste gram.
-  Når én model genkender en fødevaregruppe og den anden ser præcis én
-  passende variant på samme foto, kan appen i visse tilfælde selv vælge
-  varianten, fx rød peberfrugt. Du kan altid rette mængden i kladden.
-  Hvis begge modeller svarer hurtigt, sammenlignes svarene med det samme.
-  Efter seks sekunder kan et komplet forslag åbne kladden, mens den anden
-  model stadig arbejder. Et tidligt svar skal indeholde brugbare fotoskøn
-  for alle varerne. En standardportion alene afbryder derfor ikke et igangværende
-  opslag. Et sent svar overskriver ikke kladden. Ved forbindelsesfejl bruges iPhones forslag.
-  Hvis OpenAI svarer, at billedet ikke viser mad, kan du selv tilføje maden.
-  Kladden registreres aldrig automatisk. Uden tilvalg kan du sende ét foto
-  med **Få forslag fra OpenAI** og selv vælge at erstatte kladden.
+- **Svar fra OpenAI** giver én kladde. OpenAI kan foreslå navne, antal
+  og samlet spiselig vægt. Antallet ganges aldrig på den samlede vægt.
+  Kulhydrat beregnes på telefonen fra en valgt vare, Frida eller en
+  bekræftet deklaration. LiDAR kan supplere vægten ved én afgrænset
+  vare med kendt massefylde og god dybde. Ved tydelig uenighed kan
+  du vælge mellem skønnene eller skrive vægten. Intet logges automatisk.
+- **Prøv igen** bruger billedet fra den åbne kladde. Ved udfald eller
+  manglende svar kan du også fortsætte selv. Ingen lokal model overtager.
+  Et sent svar må ikke erstatte dine ændringer. Hvis du har tilføjet
+  noget før et nyt forsøg, kan du godkende nye varer separat.
+  Uden automatisk genkendelse kan du vælge **Send foto til OpenAI**.
+- **Test med prøvebillede** under OpenAI-forbindelse sender en fast
+  tegning af en gulerod via den gemte server. Testen bruger API-kredit.
+  Den viser, om varen og vægten kan blive til en kladde med en lokal
+  kulhydratværdi. Den måler ikke nøjagtighed på rigtig mad. Tryk på
+  status ved et almindeligt foto for at se en midlertidig reference
+  og tiden fra udløseren til kladden. Ved et nyt forsøg regnes tiden
+  fra **Prøv igen**. Se [metoden til modeltest](../scripts/assistant/README.md).
 - **Spørg om prognosen** har lokale knapper og et tekstfelt til korte
   danske spørgsmål, fx »Hvad forventer kurven om en time?«. Kun det
   indtastede spørgsmål sendes ved tryk på Send. Undlad personoplysninger,

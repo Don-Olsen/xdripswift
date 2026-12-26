@@ -267,3 +267,24 @@ test("no isolated flag for a mixed plate, a fragment or an uncertain item", asyn
     assert.deepEqual(await send({ image }), { foods, isolated: false });
   }
 });
+
+test("no arbitrary or non-photo identifier can reach OpenAI", async () => {
+  for (const id of ["not-a-reference", "00000000-0000-0000-0000-000000000000"]) {
+    response = completed(plate);
+    await send({ image }, 200, {}, { headers: { ...headers, "X-Meal-Request-ID": id } });
+  }
+  response = completed({ minutes: 30 });
+  await send({ question }, 200, {}, { headers: { ...headers, "X-Meal-Request-ID": "b20af5b8-b08c-4c6a-86da-64eb8073365a" } });
+  assert.equal(calls.length, 3);
+  for (const call of calls) assert.equal(call.options.headers["X-Client-Request-Id"], undefined);
+});
+
+test("distinguish provider timeouts from malformed responses without retrying", async () => {
+  response = new Response(null, { status: 504 });
+  await send({ image }, 504);
+  response = new Response(null, { status: 408 });
+  await send({ image }, 504);
+  response = Promise.reject(new DOMException("timeout", "TimeoutError"));
+  await send({ image }, 504);
+  assert.equal(calls.length, 3);
+});

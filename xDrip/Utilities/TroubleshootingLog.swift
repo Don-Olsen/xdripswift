@@ -1288,7 +1288,7 @@ final class TroubleshootingLogStore {
     private func recordOnQueue(_ entry: TroubleshootingLogEntry) {
         prepareCacheOnQueue()
         let previousEntries = cachedEntries ?? []
-        let pruned = prunedEntries(previousEntries + [entry], referenceDate: now())
+        let pruned = prunedEntries(previousEntries + [entry], referenceDate: now(), appending: true)
 
         // A routine healthy outcome or a repeated problem may add no new information. In that case
         // leave both memory and disk untouched, and do not make an open viewer redraw needlessly.
@@ -1296,24 +1296,20 @@ final class TroubleshootingLogStore {
 
         cachedEntries = pruned
 
-        let appendedEntryWithoutTransformation = pruned.count == previousEntries.count + 1
-            && Array(pruned.dropLast()) == previousEntries
-            && pruned.last == entry
-        let encodedLine = appendedEntryWithoutTransformation ? encodeLine(entry) : nil
-
-        // The cheap append path is safe only when policy accepted exactly the supplied entry. A
-        // recovery can replace a generic success, and retention can remove older entries. Both cases
-        // require an atomic rewrite so the file remains identical to the in-memory history.
+        // A recovery can replace a generic success or accompany an accepted reading. Append the
+        // actual accepted rows only if all previously persisted rows are still an exact prefix.
         let persistenceSucceeded: Bool
-        if persistenceNeedsRewrite
-            || !appendedEntryWithoutTransformation
-            || encodedLine == nil
-            || cachedByteCount + (encodedLine?.count ?? 0) > maximumFileSize {
-            persistenceSucceeded = rewriteOnQueue(pruned)
-        } else if let encodedLine {
-            persistenceSucceeded = appendOnQueue(encodedLine)
+        if !persistenceNeedsRewrite, pruned.count > previousEntries.count, pruned.starts(with: previousEntries) {
+            let added = pruned.dropFirst(previousEntries.count)
+            let lines = added.compactMap(encodeLine)
+            let data = lines.reduce(into: Data()) { $0.append($1) }
+            if lines.count == added.count, cachedByteCount + data.count <= maximumFileSize {
+                persistenceSucceeded = appendOnQueue(data)
+            } else {
+                persistenceSucceeded = rewriteOnQueue(pruned)
+            }
         } else {
-            persistenceSucceeded = false
+            persistenceSucceeded = rewriteOnQueue(pruned)
         }
         persistenceNeedsRewrite = !persistenceSucceeded
 
@@ -1380,21 +1376,43 @@ final class TroubleshootingLogStore {
 
     private func prunedEntries(
         _ entries: [TroubleshootingLogEntry],
-        referenceDate: Date
+        referenceDate: Date,
+        appending: Bool = false
     ) -> [TroubleshootingLogEntry] {
         // Apply age and signal quality before count and encoded-size limits. This prevents a fast
         // polling source from evicting useful glucose, failure and recovery records with timer noise.
         let cutoff = referenceDate.addingTimeInterval(-retentionPeriod)
-        let filteredEntries = signalFilteredEntries(entries.filter { $0.timestamp >= cutoff })
+        let current = entries.filter { $0.timestamp >= cutoff }
+        let filteredEntries = signalFilteredEntries(current)
         let usefulEntries = entriesWithUniqueIDs(filteredEntries)
         let ageAndCountLimited = Array(usefulEntries.suffix(maximumEntryCount))
 
         var byteCount = 0
+        var exceededCapacity = usefulEntries.count > maximumEntryCount
         var sizeLimitedReversed = [TroubleshootingLogEntry]()
         for entry in ageAndCountLimited.reversed() {
-            guard let line = encodeLine(entry), byteCount + line.count <= maximumFileSize else { break }
+            guard let line = encodeLine(entry) else { break }
+            guard byteCount + line.count <= maximumFileSize else {
+                exceededCapacity = true
+                break
+            }
             sizeLimitedReversed.append(entry)
             byteCount += line.count
+        }
+        // Once the file fills, making room for only one line forces an atomic rewrite on every
+        // subsequent reading. Compact up to 1% of the oldest rows during an already-required
+        // rewrite. For age alone, limit that margin to five minutes at the expiry boundary.
+        // A late incoming event that is itself expired must never displace retained history.
+        let margin = sizeLimitedReversed.count / 100
+        if exceededCapacity {
+            sizeLimitedReversed.removeLast(margin)
+        } else if margin > 0, current.count < entries.count,
+                  entries.dropLast(appending ? 1 : 0).contains(where: { $0.timestamp < cutoff }) {
+            let threshold = cutoff.addingTimeInterval(min(300, retentionPeriod / 100))
+            for _ in 0..<margin {
+                guard let oldest = sizeLimitedReversed.last, oldest.timestamp < threshold else { break }
+                sizeLimitedReversed.removeLast()
+            }
         }
         let retainedEntries = Array(sizeLimitedReversed.reversed())
         let retainedIDs = Set(retainedEntries.map(\.id))

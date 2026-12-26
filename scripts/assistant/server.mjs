@@ -35,7 +35,8 @@ export function listen({ RELAY_TOKEN, OPENAI_API_KEY, RELAY_CONTAINER }, port = 
     if (req.headers["x-forwarded-proto"] !== "https") return reject(400);
     try {
       const headers = new Headers();
-      for (const key of ["authorization", "content-type", "content-length", "content-encoding", "x-meal-portions"]) {
+      for (const key of ["authorization", "content-type", "content-length", "content-encoding",
+                         "x-meal-portions", "x-meal-request-id"]) {
         if (req.headers[key] !== undefined) headers.set(key, req.headers[key]);
       }
       // The TLS proxy overwrites X-Forwarded-Proto. Never construct a URL from Host.

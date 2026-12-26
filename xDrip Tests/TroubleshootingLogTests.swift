@@ -773,6 +773,62 @@ final class TroubleshootingLogTests: XCTestCase {
         XCTAssertEqual(values, [107, 106, 105])
     }
 
+    func testBusyLogCompactsInBatchesAtCountSizeAndExpiryLimits() throws {
+        enum Limit: CaseIterable { case count, bytes, age }
+        for limit in Limit.allCases {
+            let fixture = makeStore()
+            defer { removeFixture(fixture.directory) }
+            try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+            let start = referenceDate.addingTimeInterval(-TroubleshootingLogStore.retentionPeriod)
+            let entries = (0..<500).map { offset in
+                TroubleshootingLogEntry.standard(.heartbeatReceived,
+                    timestamp: start.addingTimeInterval(Double(offset) * 10))
+            }
+            let encoder = JSONEncoder.troubleshooting
+            var seed = Data()
+            for entry in entries {
+                seed.append(try encoder.encode(entry))
+                // Match the store's one-byte JSONL delimiter, avoiding the generic Int overload.
+                seed.append(UInt8(0x0A))
+            }
+            XCTAssertFalse(seed.contains(0))
+            try seed.write(to: fixture.fileURL)
+            let countLimit = limit == .count ? entries.count : TroubleshootingLogStore.maximumEntryCount
+            let byteLimit = limit == .bytes ? seed.count : TroubleshootingLogStore.maximumFileSize
+            var now = referenceDate
+            func openStore() -> TroubleshootingLogStore {
+                TroubleshootingLogStore(fileURL: fixture.fileURL, maximumEntryCount: countLimit,
+                                        maximumFileSize: byteLimit, now: { now })
+            }
+            func fileNumber() throws -> UInt64 {
+                let attributes = try FileManager.default.attributesOfItem(atPath: fixture.fileURL.path)
+                return try XCTUnwrap(attributes[.systemFileNumber] as? NSNumber).uint64Value
+            }
+            let store = openStore()
+            var inode = try fileNumber()
+            store.record(.standard(.heartbeatReceived, timestamp: start.addingTimeInterval(-1)))
+            XCTAssertEqual(store.snapshot(), Array(entries.reversed()), "An expired backfill must not evict valid rows")
+            XCTAssertEqual(try fileNumber(), inode)
+            var rewrites = 0
+            for index in 1...12 {
+                if limit == .age { now = referenceDate.addingTimeInterval(Double(index) * 10) }
+                let entry = TroubleshootingLogEntry.standard(.heartbeatReceived, timestamp: now)
+                store.record(entry)
+                let snapshot = store.snapshot()
+                let current = try fileNumber()
+                if current != inode { rewrites += 1 }
+                inode = current
+                XCTAssertEqual(snapshot.first, entry)
+                XCTAssertGreaterThanOrEqual(snapshot.count, entries.count - 5)
+                XCTAssertLessThanOrEqual(snapshot.count, countLimit)
+                XCTAssertTrue(snapshot.allSatisfy { now.timeIntervalSince($0.timestamp) <= TroubleshootingLogStore.retentionPeriod })
+                XCTAssertLessThanOrEqual(try Data(contentsOf: fixture.fileURL).count, byteLimit)
+                XCTAssertEqual(openStore().snapshot(), snapshot)
+            }
+            XCTAssertTrue((1...2).contains(rewrites), "Unexpected rewrites for \(limit): \(rewrites)")
+        }
+    }
+
     func testSizeLimitKeepsNewestCompleteJSONLines() throws {
         let fixture = makeStore(maximumFileSize: 700)
         defer { removeFixture(fixture.directory) }
@@ -1044,7 +1100,7 @@ final class TroubleshootingLogTests: XCTestCase {
         ])
     }
 
-    func testAcceptedFollowerReadingProvesRecoveryWithoutUsingItsMeasurementTimeForOrdering() {
+    func testAcceptedFollowerReadingProvesRecoveryWithoutUsingItsMeasurementTimeForOrdering() throws {
         let fixture = makeStore()
         defer { removeFixture(fixture.directory) }
         let measurementTime = referenceDate.addingTimeInterval(60)
@@ -1054,6 +1110,8 @@ final class TroubleshootingLogTests: XCTestCase {
             .follower(source: .nightscout, activity: .downloadFailed),
             timestamp: referenceDate
         ))
+        XCTAssertEqual(fixture.store.snapshot().count, 1)
+        let before = try FileManager.default.attributesOfItem(atPath: fixture.fileURL.path)
         fixture.store.record(.standard(
             .glucoseAccepted(mgDl: 123, source: .nightscout, measuredAt: measurementTime),
             timestamp: recordedTime
@@ -1067,6 +1125,9 @@ final class TroubleshootingLogTests: XCTestCase {
         ])
         XCTAssertEqual(Set(entries.map(\.id)).count, entries.count)
         XCTAssertEqual(entries[0].timestamp, recordedTime)
+        let after = try FileManager.default.attributesOfItem(atPath: fixture.fileURL.path)
+        XCTAssertEqual(try XCTUnwrap(before[.systemFileNumber] as? NSNumber), after[.systemFileNumber] as? NSNumber)
+        XCTAssertEqual(TroubleshootingLogStore(fileURL: fixture.fileURL, now: { self.referenceDate }).snapshot(), entries)
     }
 
     func testReloadRepairsDuplicatePersistedIDsWithoutDiscardingEitherFact() throws {

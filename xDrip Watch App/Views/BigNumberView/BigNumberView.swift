@@ -101,11 +101,12 @@ struct BigNumberView: View {
             }
             
             if !directReadingIsStale && !awaitsFirstDirectReading {
+                let gauge = watchState.gaugeModel(at: now)
                 VStack(alignment: .center, spacing: 1) {
-                    Gauge(value: watchState.bgValueInMgDl() ?? watchState.gaugeModel().nilValue, in: watchState.gaugeModel().minValue...watchState.gaugeModel().maxValue) {
+                    Gauge(value: gauge.value, in: gauge.range) {
                         // empty. No need for any labels or descriptions
                     }
-                    .tint(watchState.gaugeModel().gaugeGradient)
+                    .tint(gauge.gaugeGradient)
                     .gaugeStyle(.accessoryLinear)
                     .opacity(gaugeOpacityValue)
                     .scaleEffect(0.8)

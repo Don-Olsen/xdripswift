@@ -1125,7 +1125,13 @@ struct PenDoseScenarioForecast {
 @MainActor final class PenDoseCalculatorViewModel: ObservableObject {
     static let clockInterval: TimeInterval = 15
 
-    @Published var carbohydratesText = "" { didSet { scheduleCalculation() } }
+    @Published var carbohydratesText = "" {
+        didSet {
+            mealDraftRevision &+= 1
+            transferUndo = nil
+            scheduleCalculation()
+        }
+    }
     @Published var mealKind: TreatmentMealKind = .normal {
         didSet {
             if oldValue != mealKind {
@@ -1977,6 +1983,190 @@ struct PenDoseScenarioForecast {
         guard meal.food?.calculatedGrams != nil, original == nil || original?.id == meal.id,
               useFavoriteMeal(meal) else { return false }
         scannedFood = (meal, original, true)
+        return true
+    }
+
+    // Keep only the food fields a transfer may replace. Undo must never restore
+    // an old glucose value, insulin suggestion, dose entry or logging operation.
+    fileprivate struct MealSnapshot: Equatable {
+        let revision: UInt
+        let grams, name, protein, fat: String
+        let category: MealDiaryCategory?
+        let favorite: PenFavoriteMeal?
+        let repeated: YesterdayMealShortcut?
+        let original: PenFavoriteMeal?
+        let libraryOnly: Bool?
+        let kind: TreatmentMealKind
+        let split, editedSplit: Bool
+    }
+
+    private var mealDraftRevision: UInt = 0
+    private var mealSnapshot: MealSnapshot {
+        MealSnapshot(revision: mealDraftRevision, grams: carbohydratesText, name: manualMealName, protein: proteinText, fat: fatText,
+                     category: mealCategory, favorite: selectedFavorite, repeated: repeatedMeal,
+                     original: scannedFood?.original, libraryOnly: scannedFood?.libraryOnly,
+                     kind: mealKind, split: splitRequested, editedSplit: favoriteSplitWasEdited)
+    }
+
+    final class MealTransfer {
+        enum Choice { case replace, add }
+        fileprivate let before: MealSnapshot
+        fileprivate let original: PenFavoriteMeal?
+        fileprivate let photo: Bool
+        fileprivate let history: (meal: YesterdayMealShortcut, isYesterday: Bool)?
+        let incoming: PenFavoriteMeal
+        let combined: PenFavoriteMeal?
+        let additionIssue: String?
+        var existingInput: String { before.grams }
+
+        fileprivate init(before: MealSnapshot, original: PenFavoriteMeal?, photo: Bool, incoming: PenFavoriteMeal,
+                         combined: PenFavoriteMeal?, additionIssue: String?,
+                         history: (meal: YesterdayMealShortcut, isYesterday: Bool)? = nil) {
+            self.before = before
+            self.original = original
+            self.photo = photo
+            self.incoming = incoming
+            self.combined = combined
+            self.additionIssue = additionIssue
+            self.history = history
+        }
+    }
+
+    private var transferUndo: (before: MealSnapshot, after: MealSnapshot)?
+    private var canTransferMeal: Bool {
+        reminderMealUUID == nil && !isSaving && confirmationDraft == nil && !didLogFromReview
+    }
+
+    var hasMealDraft: Bool {
+        !carbohydratesText.isEmpty || !manualMealName.isEmpty || selectedFavorite != nil || repeatedMeal != nil ||
+            mealCategory != nil || !proteinText.isEmpty || !fatText.isEmpty
+    }
+
+    /// Preparing the choice leaves both the open review and Bolus untouched.
+    func prepareMealTransfer(_ meal: PenFavoriteMeal, original: PenFavoriteMeal?, photo: Bool) -> MealTransfer? {
+        guard canTransferMeal, meal.isValid, meal.food?.calculatedGrams != nil,
+              original == nil || original?.id == meal.id else { return nil }
+        var issue: String?
+        let combined = hasMealDraft ? addingToDraft(meal, issue: &issue) : nil
+        return MealTransfer(before: mealSnapshot, original: original, photo: photo, incoming: meal,
+                            combined: combined, additionIssue: issue)
+    }
+
+    func prepareRepeatTransfer(_ meal: YesterdayMealShortcut, isYesterday: Bool) -> MealTransfer? {
+        guard canTransferMeal, hasMealDraft else { return nil }
+        let name = meal.mealName ?? "Tidligere måltid"
+        let food = meal.food ?? FoodPortion(parts: [
+            .init(name: name, basis: .init(carbs: meal.grams, amount: 1, unit: .portion), quantity: 1)
+        ])
+        let incoming = PenFavoriteMeal(name: name, grams: meal.grams, kind: meal.kind, food: food)
+        guard incoming.isValid else { return nil }
+        var issue: String?
+        let combined = addingToDraft(incoming, issue: &issue)
+        return MealTransfer(before: mealSnapshot, original: nil, photo: false, incoming: incoming,
+                            combined: combined, additionIssue: issue, history: (meal, isYesterday))
+    }
+
+    private func addingToDraft(_ incoming: PenFavoriteMeal, issue: inout String?) -> PenFavoriteMeal? {
+        guard let grams = parsedCarbs, grams > 0 else {
+            issue = "Indtast et gyldigt antal gram i Bolus for at lægge til."
+            return nil
+        }
+        guard grams + incoming.grams <= 500 else {
+            issue = "Summen overstiger 500 g kulhydrat."
+            return nil
+        }
+        let name = currentMealName ?? "Manuelt indtastet"
+        let existing = editableMeal ?? PenFavoriteMeal(name: name, grams: grams, kind: mealKind)
+        var base = existing
+        if base.food == nil {
+            // A typed carbohydrate amount is one serving, never a food weight.
+            base.food = FoodPortion(parts: [.init(name: name, basis: .init(carbs: grams, amount: 1, unit: .portion),
+                                                 quantity: 1)])
+        }
+        guard var review = FoodReview(editing: base, original: nil, calculatorGrams: grams) else {
+            issue = FoodReview.PhotoAddIssue.invalid.rawValue
+            return nil
+        }
+        // The value typed into Bolus is the chosen value even when an older
+        // ingredient breakdown differs. Never add a partial scan under a full sum.
+        if review.previousGrams != nil { review.useCorrection = true }
+        let expectedCount = review.lines.count + (incoming.food?.parts.count ?? 0)
+        if let failure = review.appendPhoto(incoming, onlyNew: true) {
+            issue = failure.rawValue
+            return nil
+        }
+        guard review.lines.count == expectedCount else {
+            issue = FoodReview.PhotoAddIssue.duplicate.rawValue
+            return nil
+        }
+        review.title = name + " + " + incoming.name
+        guard var combined = review.reviewedMeal(forCalculator: true),
+              abs(combined.grams - (grams + incoming.grams)) < 0.000001 else {
+            issue = "Kontrollér summen af ingredienserne, før du lægger til."
+            return nil
+        }
+        combined.kind = mealKind
+        combined.splitPreference = splitRequested
+        return combined
+    }
+
+    @discardableResult func applyMealTransfer(_ transfer: MealTransfer, choice: MealTransfer.Choice, now: Date = .now) -> Bool {
+        guard canTransferMeal, mealSnapshot == transfer.before else { return false }
+        // The diary row could have changed while the choice was visible.
+        if let history = transfer.history {
+            if history.isYesterday {
+                refreshYesterdayMeal(now: now, force: true)
+                guard yesterdayMeal == history.meal else { return false }
+            } else {
+                guard recentLibraryMeals(now: now).contains(history.meal) else { return false }
+            }
+        }
+        let offerInsulin = canLogFromReview
+        let keepUndo = hasMealDraft
+        switch choice {
+        case .replace:
+            if let history = transfer.history {
+                guard applyRepeatMeal(history.meal) else { return false }
+            } else if transfer.photo {
+                guard useScannedFood(transfer.incoming, original: transfer.original) else { return false }
+            } else {
+                guard useLibraryPortion(transfer.incoming, original: transfer.original) else { return false }
+            }
+        case .add:
+            // A combined dish has its own identity. Neither source favorite
+            // should learn the other one's ingredients or serving size.
+            guard let combined = transfer.combined else { return false }
+            selectedFavorite = combined
+            scannedFood = (combined, nil, true)
+            repeatedMeal = nil
+            manualMealName = ""
+            carbohydratesText = combined.gramsInput
+        }
+        if offerInsulin { includeInsulin() }
+        if keepUndo { transferUndo = (transfer.before, mealSnapshot) }
+        return true
+    }
+
+    var canUndoMealTransfer: Bool {
+        guard canTransferMeal, let transferUndo else { return false }
+        return transferUndo.after == mealSnapshot
+    }
+
+    @discardableResult func undoMealTransfer() -> Bool {
+        guard canUndoMealTransfer, let prior = transferUndo?.before else { return false }
+        selectedFavorite = prior.favorite
+        repeatedMeal = prior.repeated
+        if let food = prior.favorite, let libraryOnly = prior.libraryOnly {
+            scannedFood = (food, prior.original, libraryOnly)
+        } else { scannedFood = nil }
+        manualMealName = prior.name
+        mealCategory = prior.category
+        proteinText = prior.protein
+        fatText = prior.fat
+        mealKind = prior.kind
+        splitRequested = prior.split
+        favoriteSplitWasEdited = prior.editedSplit
+        carbohydratesText = prior.grams
         return true
     }
 

@@ -3,6 +3,45 @@ import XCTest
 
 final class WatchSnapshotSemanticsTests: XCTestCase {
     private let date = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func gauge(_ glucose: Double?, age: TimeInterval? = 0, urgentLow: Double = 60,
+                       low: Double = 80, high: Double = 170, urgentHigh: Double = 250) -> WatchGlucoseGauge? {
+        WatchGlucoseGauge(glucose: glucose, measuredAt: age.map { date.addingTimeInterval(-$0) }, at: date,
+                          urgentLow: urgentLow, low: low, high: high, urgentHigh: urgentHigh)
+    }
+
+    func testWatchGaugeKeepsOneRangeAcrossFreshnessBoundary() throws {
+        let fresh = try XCTUnwrap(gauge(110, age: 420))
+        XCTAssertNil(gauge(110, age: 420.001))
+        XCTAssertEqual(fresh.range, 80...170)
+        XCTAssertEqual(fresh.marker, 110)
+        XCTAssertNil(gauge(110, age: nil))
+        XCTAssertNil(gauge(110, age: -21))
+        XCTAssertNil(gauge(nil))
+    }
+
+    func testWatchGaugeRejectsInvalidLimitsBeforeRangeAndGradient() {
+        XCTAssertNil(gauge(.nan))
+        XCTAssertNil(gauge(.infinity))
+        XCTAssertNil(gauge(110, urgentLow: .nan))
+        XCTAssertNil(gauge(110, low: 180, high: 170))
+        XCTAssertNil(gauge(110, low: 170, high: 170))
+        XCTAssertNil(gauge(110, urgentHigh: .infinity))
+        XCTAssertNil(gauge(110, urgentHigh: .greatestFiniteMagnitude))
+        XCTAssertNil(gauge(510, low: 400, high: 450, urgentHigh: 500))
+    }
+
+    func testWatchGaugeExtendsScaleAtLimitsAndPinsOnlyTheMarker() throws {
+        XCTAssertEqual(try XCTUnwrap(gauge(80)).range, 60...170)
+        XCTAssertEqual(try XCTUnwrap(gauge(170)).range, 80...250)
+        let low = try XCTUnwrap(gauge(35))
+        XCTAssertEqual(low.range, 39...170)
+        XCTAssertEqual(low.marker, 39)
+        let high = try XCTUnwrap(gauge(450))
+        XCTAssertEqual(high.range, 80...400)
+        XCTAssertEqual(high.marker, 400)
+    }
+
     private func fixtures() -> (LibreWatchDirectSession, LibreWatchCalibrationSnapshot, LibreWatchAlarmSettings) {
         let session = LibreWatchDirectSession(createdAt: date, sensorUID: Data([1,2,3,4,5,6,7,8]),
             patchInfo: Data([0,1,2,3,4,5]), sensorSerialNumber: "TEST-SENSOR", sensorTypeRawValue: "7F",

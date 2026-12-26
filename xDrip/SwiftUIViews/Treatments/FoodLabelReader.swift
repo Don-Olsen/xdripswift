@@ -9,6 +9,8 @@ struct FoodLabelRead: Sendable {
     var ambiguous: Bool = false
     var packageAmount: Double? = nil
     var preventAutomaticSharing = false
+    // Generic reason only. Never copy recognized private text into a prompt or log.
+    var sharingBlock: String? = nil
     // Transient OCR suggestion. Only a user can confirm tare and edible quantity.
     var scaleGrams: Int? = nil
 }
@@ -28,7 +30,6 @@ enum FoodLabelReader {
             else { throw CocoaError(.fileReadCorruptFile) }
 
             let codes = VNDetectBarcodesRequest()
-            codes.symbologies = [.ean8, .ean13]
             let text = VNRecognizeTextRequest()
             text.recognitionLevel = .accurate
             text.usesLanguageCorrection = false
@@ -58,18 +59,26 @@ enum FoodLabelReader {
                 try VNImageRequestHandler(cgImage: image).perform(requests)
             }
             try Task.checkCancellation()
-            let fragments = (text.results ?? []).compactMap { row -> Fragment? in
+            guard let textRows = text.results, let observations = codes.results else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            let fragments = textRows.compactMap { row -> Fragment? in
                 guard let best = row.topCandidates(1).first else { return nil }
                 return Fragment(text: best.string, box: row.boundingBox, confidence: best.confidence)
             }
-            let rows = lines(from: fragments)
-            var read = parse(lines: rows, barcodes: (codes.results ?? []).compactMap(\.payloadStringValue))
-            // Text-heavy frames and even unreadable codes may be labels or private documents.
-            read.preventAutomaticSharing = codes.results?.isEmpty != true || text.results == nil || rows.count >= 4
-            if codes.results?.isEmpty == true, !read.ambiguous, read.evidence == nil, read.barcode == nil {
-                read.scaleGrams = scaleReading(in: fragments)
+            guard fragments.count == textRows.count else { throw CocoaError(.fileReadUnknown) }
+            // Only EAN codes identify products. Do not retain or decode other
+            // payloads (for example the QR code on a personal ticket).
+            var barcodes = [Fragment]()
+            var others = [CGRect]()
+            for observation in observations {
+                if observation.symbology == .ean8 || observation.symbology == .ean13 {
+                    barcodes.append(Fragment(text: observation.payloadStringValue ?? "", box: observation.boundingBox))
+                } else {
+                    others.append(observation.boundingBox)
+                }
             }
-            return read
+            return analyze(fragments: fragments, barcodes: barcodes, otherCodes: others)
         }
         return try await withTaskCancellationHandler(operation: { try await scan.value }, onCancel: { scan.cancel() })
     }
@@ -78,6 +87,49 @@ enum FoodLabelReader {
         let text: String
         let box: CGRect
         var confidence: Float = 1
+    }
+
+    /// Only use a product code or a nutrition panel when it is a subject of
+    /// the photo. Never discard an individual column from a selected label.
+    static func analyze(fragments: [Fragment], barcodes: [Fragment], otherCodes: [CGRect] = []) -> FoodLabelRead {
+        let rows = lines(from: fragments)
+        let center = CGRect(x: 0.18, y: 0.18, width: 0.64, height: 0.64)
+        func prominent(_ box: CGRect) -> Bool {
+            return max(box.width, box.height) >= 0.3 ||
+                (max(box.width, box.height) >= 0.12 && center.contains(CGPoint(x: box.midX, y: box.midY)))
+        }
+        let foreground = barcodes.filter { prominent($0.box) }
+        let focusOnPanel = fragments.contains { fragment in
+            !matches(nutrient, fragment.text.trimmingCharacters(in: .whitespacesAndNewlines)).isEmpty &&
+                (fragment.box.width >= 0.3 || (fragment.box.height >= 0.018 && fragment.box.intersects(center)))
+        }
+        var read = parse(lines: focusOnPanel ? rows : [], barcodes: foreground.map(\.text))
+        // Once a label or product is in focus, check *all* codes for conflicts.
+        // Never attach an old code to a second label with a different peripheral
+        // or undecodable code, nor borrow a barcode from a background package.
+        if (focusOnPanel || !foreground.isEmpty) && !barcodes.isEmpty &&
+            (read.barcode == nil || barcodes.contains { normalizedBarcode($0.text) != read.barcode }) {
+            read = FoodLabelRead(ambiguous: true)
+        }
+        if barcodes.isEmpty && otherCodes.isEmpty && read.evidence == nil && !read.ambiguous {
+            read.scaleGrams = scaleReading(in: fragments)
+        }
+        if containsPrivateText(rows) {
+            read.sharingBlock = "Teksten kan indeholde private oplysninger."
+        } else if otherCodes.contains(where: prominent) {
+            read.sharingBlock = "En kode på billedet kan indeholde private oplysninger."
+        }
+        read.preventAutomaticSharing = read.sharingBlock != nil || read.ambiguous ||
+            read.barcode != nil || read.evidence != nil || read.basis != nil
+        return read
+    }
+
+    // Read the full frame for privacy, even when the text is off to one side.
+    // The number of recognized rows on a carton is not a privacy signal.
+    private static func containsPrivateText(_ rows: [String]) -> Bool {
+        let privateTerms = #"\b(?:cpr|personnummer|sundhedskort|journalnummer|patient\w*|recept\w*|insulin\w*|blodsukker|mmol|prescription|diagnos\w*|fødselsdato|adresse|faktura\w*|kontonummer|iban|mitid|password|adgangskode|fortrolig\w*|confidential|xdrip\w*|bolusberegner|sundhedsdata|skærmbillede|screenshot)\b"#
+        let identifiers = #"(?:\b\d{6}[\s–-]?\d{4}\b|\b(?:\d[ -]?){15,18}\d\b|[\w.+-]+\s*@\s*[\w-]+\.\w+)"#
+        return rows.contains { !matches(privateTerms, $0).isEmpty || !matches(identifiers, $0).isEmpty }
     }
 
     /// Only an unambiguous integer display in grams, with independent scale

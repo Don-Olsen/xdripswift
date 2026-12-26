@@ -25,7 +25,7 @@ node --test test-relay.mjs test-server.mjs
 2. Brug en HTTPS-proxy på samme maskine. Videresend kun den præcise
    sti `/v1/assist` til `http://127.0.0.1:8787/v1/assist`. Overskriv
    `X-Forwarded-Proto` med `https` efter TLS. Bevar `Authorization` og
-   den valgfrie `X-Meal-Portions` i forespørgslen.
+   de valgfrie felter `X-Meal-Portions` og `X-Meal-Request-ID` i forespørgslen.
    Slå cache, adgangslog og lagring af indhold fra. Begræns størrelsen
    til 1.000.100 byte og afvis øvrig trafik. Den lokale proces tillader
    ti godkendte kald pr. rullende minut. Tælleren nulstilles ved genstart.
@@ -108,6 +108,14 @@ og [Workerens logindstillinger](https://developers.cloudflare.com/workers/observ
 
 ## Aftale mellem app og server
 
+- Efter Gem kan du i appen bruge **Test med prøvebillede** til at kontrollere
+  hele turen til OpenAI og en lokal madkladde med en fast tegning. Det koster
+  ét billedkald. Hver billedforespørgsel kan have en ny tilfældig UUIDv4.
+  Den sendes videre som [OpenAIs fejlfindingsreference](https://developers.openai.com/api/reference/overview/#debugging-requests).
+  Den indgår aldrig i modelteksten. Klienten viser den under forsøget, og
+  relayet gemmer ingen liste over kald, billeder eller svar. En timeout
+  returnerer 504. Ingen automatisk gentagelse.
+
 Brug HTTPS POST til `/v1/assist` med `Authorization: Bearer` efterfulgt
 af et mellemrum og relayets adgangskode samt `Content-Type: application/json`.
 Én JSON-egenskab er tilladt i en besked på højst 1.000.100 byte.
@@ -139,3 +147,51 @@ Tjenesten sender det valgte indhold via den valgte server til OpenAI med
 beskriver blandt andet, at misbrugslogs normalt kan opbevares i op til
 30 dage. Afbryd forbindelsen ved at fjerne adgangen i appen og tilbagekalde
 nøglerne i de to tjenester.
+
+## Sammenlign madmodeller lokalt
+
+Brug fx 20 forskellige vejede testmåltider i forskelligt lys. Afprøv alle
+modeller på samme foto af hver portion med samme indstillinger. Skift den
+model, der prøves først, fra gang til gang. Hold forsøgene adskilt fra
+rigtige måltider og behandlinger. Gem kun anonyme tal uden for Git og
+synkroniserede mapper. Undlad fotos, navne, tider på dagen og helbredsdata.
+
+Kør fra denne mappe. Programmet læser JSON fra standardinput og skriver
+kun en samlet rapport. Det foretager ingen netværkskald og skifter ingen model.
+
+```sh
+node --test test-compare-meals.mjs
+node compare-meals.mjs < /privat/forsoeg.json
+```
+
+Her er én opdigtet række til at vise formatet.
+
+```json
+[
+  {"plate":1,"light":"day","referenceG":20,"items":2,"results":{
+    "A":{"estimateG":19,"missed":0,"corrections":1,"ms":2100},
+    "B":{"estimateG":16,"missed":1,"corrections":2,"ms":1500}
+  }}
+]
+```
+
+- Brug ét fortløbende tallerkennummer og én række pr. foto og lysforhold
+  (`day`, `indoor`, `dim` eller `mixed`). Samme tallerken skal have samme
+  reference og antal varer ved nyt lys. Brug samme modelbogstaver A–Z hver gang.
+- `referenceG` er gram **kulhydrat** beregnet fra vejede spiselige mængder
+  og kendt næringsindhold. `estimateG` er kladdens kulhydrat før rettelser.
+  Angiv antal forskellige varer, antal oversete varer, antal nødvendige
+  rettelser og millisekunder fra udløser til kladden kan redigeres.
+- Ved manglende svar skal målingen erstattes af fx `{"error":"timeout"}`.
+  Andre gyldige fejl er `network`, `empty` og `invalid`. Brug aldrig nul
+  for et manglende skøn. Medtag kun pris, hvis `costUSD` kendes for
+  hvert forsøg, også ved fejl.
+
+`paired` tæller fotos, hvor alle modeller gav en brugbar kladde. Kun disse
+indgår i den gennemsnitlige absolutte fejl i gram (`maeG`), samlede antal
+oversete varer og rettelser samt median og p90 i millisekunder. P90 er
+tiden på pladsen 0,9 gange antallet rundet op i den sorterede liste.
+Fejl og samlet pris dækker alle forsøg. Ved fejl eller kun én slags lys
+er `best` tom. Ellers prioriteres laveste gramfejl, færrest oversete varer,
+færrest rettelser, laveste median, laveste p90 og til sidst laveste pris.
+Lige resultater deles om førstepladsen. Resultatet gælder kun de prøvede fotos.

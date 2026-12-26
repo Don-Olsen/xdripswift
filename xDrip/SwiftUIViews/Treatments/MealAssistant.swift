@@ -97,7 +97,7 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         case question(String)
     }
 
-    func request(_ input: Input) throws -> URLRequest {
+    func request(_ input: Input, reference: UUID? = nil) throws -> URLRequest {
         guard let url = URL(string: "https://\(host)/v1/assist") else { throw URLError(.badURL) }
         var body: [String: String]
         switch input {
@@ -115,7 +115,10 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         encoder.outputFormatting = .withoutEscapingSlashes
         req.httpBody = try encoder.encode(body)
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if case .photo = input { req.setValue("1", forHTTPHeaderField: "X-Meal-Portions") }
+        if case .photo = input {
+            req.setValue("1", forHTTPHeaderField: "X-Meal-Portions")
+            req.setValue((reference ?? UUID()).uuidString, forHTTPHeaderField: "X-Meal-Request-ID")
+        }
         req.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization")
         return req
     }
@@ -127,13 +130,13 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         }
     }
 
-    func send(_ input: Input, automaticPhoto: Bool = false) async throws -> Data {
+    func send(_ input: Input, automaticPhoto: Bool = false, reference: UUID? = nil) async throws -> Data {
         try Task.checkCancellation()
         if automaticPhoto {
             guard case .photo = input, recognizesAutomatically else { throw URLError(.userAuthenticationRequired) }
         }
         guard Self.read() == self else { throw URLError(.userAuthenticationRequired) }
-        return try await perform(input, timeout: automaticPhoto ? 15 : 30)
+        return try await perform(input, timeout: automaticPhoto ? 20 : 30, reference: reference)
     }
 
     // Verify the exact destination and credential before the first automatic photo.
@@ -146,7 +149,7 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         }
     }
 
-    private func perform(_ input: Input, timeout: TimeInterval) async throws -> Data {
+    private func perform(_ input: Input, timeout: TimeInterval, reference: UUID? = nil) async throws -> Data {
         try Task.checkCancellation()
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -155,7 +158,11 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         config.timeoutIntervalForResource = timeout
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (bytes, response) = try await session.bytes(for: request(input))
+        let (bytes, response) = try await session.bytes(for: request(input, reference: reference))
+        if let http = response as? HTTPURLResponse {
+            if http.statusCode == 401 { throw URLError(.userAuthenticationRequired) }
+            if [408, 504].contains(http.statusCode) { throw URLError(.timedOut) }
+        }
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               response.mimeType == "application/json" else { throw URLError(.badServerResponse) }
         var data = Data()
@@ -248,6 +255,9 @@ struct RelaySetup: View {
                     .disabled(candidate == nil)
                 } footer: {
                     Text("Når du slår det til, sender Madfoto automatisk de måltidsbilleder, du tager eller vælger, via din server til OpenAI. Undgå private oplysninger i billedet. Kun billedet deles, uden metadata. Du tjekker selv kladden før logning.")
+                }
+                if let server, !changing {
+                    MealPhotoProbe(server: server)
                 }
                 Section {
                     Link("OpenAIs behandling af data", destination: URL(string: "https://developers.openai.com/api/docs/guides/your-data")!)
@@ -366,7 +376,7 @@ private struct RelayPanel<Content: View>: View {
                     if let server {
                         Text("Kun ved tryk på Send deles indholdet ovenfor med OpenAI via \(server.host). API-forbrug kan koste penge.")
                     } else {
-                        Text("Ingen forbindelse til OpenAI. Alt fungerer fortsat lokalt.")
+                        Text("Ingen forbindelse til OpenAI. Du kan fortsætte manuelt.")
                     }
                 }
             }
@@ -378,17 +388,127 @@ private struct RelayPanel<Content: View>: View {
     }
 }
 
+/// Display only in the current sheet. Never log the image, credentials or recognition response.
+private struct MealPhotoProbe: View {
+    let server: MealAssistantRelay
+    @State private var testID: UUID?
+    @State private var result: String?
+    @State private var reference: UUID?
+
+    var body: some View {
+        Section {
+            Button {
+                result = nil
+                testID = UUID()
+                reference = testID
+            } label: {
+                Label("Test med prøvebillede", systemImage: "checkmark.icloud")
+            }
+            .disabled(testID != nil)
+            if testID != nil { ProgressView("Sender en tegning af en gulerod…") }
+            if let result { Text(result).font(.subheadline) }
+            if let reference { MealPhotoReference(id: reference) }
+        } footer: {
+            Text("Sender kun en fast tegning gennem din gemte server til OpenAI. Der registreres ingen mad eller insulin. Testen bruger API-kredit.")
+        }
+        .onDisappear { testID = nil }
+        .task(id: testID) {
+            guard let id = testID else { return }
+            defer { if testID == id { testID = nil } }
+            guard let jpeg = MealPhotoAssistant.probeJPEG() else {
+                result = "Prøvebilledet mangler."; return
+            }
+            let start = Date()
+            let reply = await AutomaticMealPhoto.recognize { try await server.send(.photo(jpeg), reference: id) }
+            guard !Task.isCancelled, id == testID else { return }
+            let elapsed = Date().timeIntervalSince(start).formatted(.number.precision(.fractionLength(1)))
+            guard reply.status == .received else {
+                result = reply.status.text + " · \(elapsed) sek."; return
+            }
+            result = MealPhotoAssistant.probeSummary(reply.items) + " · \(elapsed) sek."
+        }
+    }
+}
+
+private struct MealPhotoReference: View {
+    let id: UUID
+    var body: some View {
+        Text("Reference · \(id.uuidString)")
+            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A retry may replace only an untouched blank. Even while a request runs, editing
+/// is available and a stale result must never commit to a different draft.
+struct MealPhotoSnapshot: Equatable {
+    let lines: [FoodLine]
+    let name: String
+    let originalID: UUID?
+    let correction: Double?
+    let useCorrection: Bool?
+    let package: Bool
+
+    init(_ draft: FoodReview) {
+        lines = draft.lines
+        name = draft.title
+        originalID = draft.original?.id
+        correction = draft.lastCorrection
+        useCorrection = draft.useCorrection
+        package = draft.isPackage
+    }
+
+    var blank: Bool {
+        guard lines.count == 1, let line = lines.first else { return false }
+        let empty = FoodLine()
+        return !package && name.isEmpty && originalID == nil && correction == nil && useCorrection == nil &&
+            line.name.isEmpty && line.quantity.isEmpty && line.carbs.isEmpty &&
+            line.per == empty.per && line.unit == empty.unit && !line.savedBasis && line.photoLabel == nil
+    }
+}
+
 struct MealPhotoAssistant: View {
     @Binding var draft: FoodReview
-    let preview: UIImage
-    let depth: FoodDepthMeasurement?
+    @Binding var preview: UIImage?
+    @Binding var depth: FoodDepthMeasurement?
     let meals: [PenFavoriteMeal]
-    @State private var show = false
-    @State private var busy = false
-    @State private var task: Task<Void, Never>?
-    @State private var result: [FoodPlateItem] = []
-    @State private var message = ""
-    @State private var applied = false
+    @Binding var status: AutomaticMealPhoto.Status
+    @Binding var reference: UUID?
+    let started: Date
+    @State private var server: MealAssistantRelay?
+    @State private var setup = false
+    @State private var cropping = false
+    @State private var work: UUID?
+    @State private var details = false
+    @State private var message: String?
+    private final class Merge {
+        let expected: MealPhotoSnapshot
+        let proposed: FoodReview
+        init(expected: MealPhotoSnapshot, proposed: FoodReview) {
+            self.expected = expected
+            self.proposed = proposed
+        }
+    }
+    @State private var merge: Merge?
+    @State private var duration: TimeInterval?
+
+    static func probeJPEG() -> Data? {
+        guard let image = UIImage(named: "SyntheticCarrot", in: .main, compatibleWith: nil) else { return nil }
+        return jpeg(image)
+    }
+
+    static func probeSummary(_ items: [FoodPlateItem]) -> String {
+        let draft = AutomaticMealPhoto.draft(label: .init(), meals: [], items: items, depth: nil)
+        guard items.count == 1, let line = draft.lines.first, !line.needsFoodChoice,
+              let reference = FoodReference.lookup("gulerod"), FoodReference.lookup(line.name)?.foodID == reference.foodID else {
+            return "Svar fra OpenAI · guleroden blev ikke genkendt entydigt"
+        }
+        guard let meal = draft.reviewedMeal(), let weight = meal.food?.parts.first?.quantity,
+              items.first?.imagePortion?.grams.map(Double.init) == weight else {
+            return "Svar fra OpenAI · gulerod genkendt, men vægt mangler"
+        }
+        return "Test OK · \(line.name) · ca. \(weight.formatted()) g · ca. \(meal.grams.formatted()) g kulhydrat"
+    }
 
     // Re-render pixels. Do not copy EXIF, location, depth or the original image attachment.
     static func jpeg(_ image: UIImage) -> Data? {
@@ -404,73 +524,185 @@ struct MealPhotoAssistant: View {
     }
 
     var body: some View {
-        Button {
-            message = ""
-            result = []
-            show = true
-        } label: {
-            Label(applied ? "Tjek igen med OpenAI" : "Få forslag fra OpenAI", systemImage: "sparkles")
-                .frame(minHeight: 44)
-        }
-        .sheet(isPresented: $show, onDismiss: stop) {
-            RelayPanel(title: "Madfoto med OpenAI") { server in
-                Section {
-                    Image(uiImage: preview).resizable().scaledToFit().frame(maxHeight: 210)
-                        .frame(maxWidth: .infinity).accessibilityLabel("Det valgte madfoto")
-                    Text("Kun det viste foto uden metadata sendes. Din madliste, dybdemåling og sensorhistorik bliver på telefonen.")
-                        .font(.subheadline)
-                    if busy {
-                        ProgressView("Finder madvarer…")
-                    } else if let server, result.isEmpty {
-                        Button("Send foto til OpenAI") { analyze(server) }
-                    }
-                    if !message.isEmpty { Text(message).font(.subheadline) }
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                details.toggle()
+            } label: {
+                Label(status.text, systemImage: status == .received ? "sparkles" : "info.circle")
+                    .font(.subheadline).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(.secondary)
+            .accessibilityHint("Vis oplysninger om forsøget")
+            if details, let reference {
+                MealPhotoReference(id: reference)
+                if let duration { Text("\(duration.formatted(.number.precision(.fractionLength(1)))) sek.") }
+            }
+            if let message { Text(message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            if let merge, merge.expected == MealPhotoSnapshot(draft) {
+                Text(merge.proposed.lines.filter { row in
+                    !merge.expected.lines.contains { $0.id == row.id }
+                }.map(\.servingName).joined(separator: ", "))
+                .fixedSize(horizontal: false, vertical: true)
+                Button("Tilføj kun nye varer") {
+                    guard merge.expected == MealPhotoSnapshot(draft) else { return }
+                    draft = merge.proposed
+                    self.merge = nil
+                    message = nil
                 }
-                if !result.isEmpty {
-                    Section {
-                        ForEach(result, id: \.name) { item in
-                            Text(item.name)
-                            if item.needsIdentityChoice { Text("Vælg den rigtige vare i kladden.").font(.caption) }
+                Button("Behold min kladde") { self.merge = nil; message = nil }
+            } else if work != nil {
+                Button("Stop") {
+                    work = nil
+                    status = .failed("Afbrudt · fotoet kan være sendt")
+                }
+            } else if status != .received || details {
+                if case .blocked = status {
+                    Button("Beskær foto") { cropping = true }
+                } else if server != nil {
+                    Button(status == .manual ? "Send foto til OpenAI" : "Prøv igen") { work = UUID() }
+                }
+                if server == nil || details {
+                    Button("OpenAI-forbindelse") { setup = true }
+                }
+            }
+        }
+        .font(.subheadline)
+        .onAppear {
+            server = MealAssistantRelay.read()
+            if duration == nil, reference != nil { duration = Date().timeIntervalSince(started) }
+        }
+        .sheet(isPresented: $setup) { RelaySetup(server: $server) }
+        .sheet(isPresented: $cropping) {
+            if let image = preview?.cgImage {
+                MealPhotoCrop(image: image) { cropped in
+                    preview = UIImage(cgImage: cropped)
+                    // The crop no longer corresponds to the original depth measurement.
+                    depth = nil
+                    status = .manual
+                    reference = nil
+                    message = nil
+                    merge = nil
+                }
+            }
+        }
+        .onDisappear {
+            if work != nil {
+                work = nil
+                status = reference == nil ? .manual : .failure(URLError(.cancelled))
+            }
+        }
+        .task(id: work) {
+            guard let id = work else { return }
+            await retry(id: id)
+        }
+    }
+
+    @MainActor private func retry(id: UUID) async {
+        defer {
+            if work == id {
+                if Task.isCancelled { status = reference == nil ? .manual : .failure(URLError(.cancelled)) }
+                work = nil
+            }
+        }
+        guard let server, let preview, let image = preview.cgImage, let jpeg = Self.jpeg(preview) else {
+            status = .blocked("Billedet kunne ikke klargøres."); return
+        }
+        let previous = MealPhotoSnapshot(draft)
+        let start = Date()
+        duration = nil
+        message = nil
+        merge = nil
+        reference = nil
+        status = .checking
+        async let privacy = FoodPlateRecognition.sharingBlock(image)
+        let label = try? await FoodLabelReader.read(jpeg)
+        let reason = await AutomaticMealPhoto.sharingBlock(label: label, imageBlock: privacy)
+        guard !Task.isCancelled, id == work else { return }
+        guard reason == nil, let label else {
+            status = .blocked(reason ?? "Kontrollen af billedet mislykkedes."); return
+        }
+        status = .sending
+        reference = id
+        let result = await AutomaticMealPhoto.recognize {
+            try await server.send(.photo(jpeg), reference: id)
+        }
+        guard !Task.isCancelled, id == work else { return }
+        duration = Date().timeIntervalSince(start)
+        status = result.status
+        guard result.status == .received else { return }
+        let new = AutomaticMealPhoto.draft(label: label, meals: meals, items: result.items, depth: depth)
+        guard previous == MealPhotoSnapshot(draft) else {
+            message = "Dine rettelser er bevaret. Tryk på status for at prøve igen."
+            return
+        }
+        if previous.blank {
+            draft = new
+        } else if let combined = draft.appendingNewItems(from: new) {
+            merge = Merge(expected: previous, proposed: combined)
+        } else {
+            message = "Ingen nye, entydige varer. Din kladde er bevaret."
+        }
+    }
+}
+
+/// Only the selected pixels can be submitted. Cropping itself never sends a photo.
+private struct MealPhotoCrop: View {
+    let image: CGImage
+    let apply: (CGImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var width = 0.75
+    @State private var height = 0.75
+    @State private var horizontal = 0.5
+    @State private var vertical = 0.5
+
+    private var region: CGRect {
+        CGRect(x: (1 - width) * horizontal, y: (1 - height) * vertical, width: width, height: height)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Image(decorative: image, scale: 1).resizable().scaledToFit()
+                        .overlay {
+                            GeometryReader { proxy in
+                                let size = proxy.size
+                                let box = region.applying(.init(scaleX: size.width, y: size.height))
+                                Path { p in
+                                    p.addRect(CGRect(origin: .zero, size: size))
+                                    p.addRect(box)
+                                }.fill(.black.opacity(0.7), style: FillStyle(eoFill: true))
+                                Rectangle().stroke(.white, lineWidth: 2)
+                                    .frame(width: box.width, height: box.height)
+                                    .position(x: box.midX, y: box.midY)
+                            }
                         }
-                    } header: { Text("Forslag til madvarer") }
-                    Section {
-                        Text("Dit nuværende udkast erstattes. Kontrollér navnene og vægten på hver vare. Der bliver ikke logget noget.")
-                        Button("Erstat kladden med forslaget") {
-                            guard !draft.isPackage, !draft.needsConfirmationOfCode, !draft.unresolved else { return }
-                            draft = FoodReview(label: .init(scaleGrams: draft.label.scaleGrams), meals: meals, items: result,
-                                               volumeML: depth?.moundML, wholeFruitML: depth?.wholeFruitML)
-                            applied = true
-                            show = false
-                        }
+                        .frame(maxHeight: 340)
+                    Text("Hold ansigter og private oplysninger uden for den lyse ramme. Du vælger bagefter, om billedet skal sendes.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    adjustment("Bredde", $width, 0.12...1)
+                    adjustment("Højde", $height, 0.12...1)
+                    adjustment("Vandret", $horizontal, 0...1)
+                    adjustment("Lodret", $vertical, 0...1)
+                }.padding()
+            }
+            .navigationTitle("Beskær foto").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Annuller") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Brug udsnit") {
+                        let box = region.applying(.init(scaleX: CGFloat(image.width), y: CGFloat(image.height)))
+                        if let cropped = image.cropping(to: box) { apply(cropped); dismiss() }
                     }
                 }
             }
         }
-        .onDisappear(perform: stop)
     }
 
-    private func stop() {
-        task?.cancel()
-        task = nil
-        busy = false
-    }
-
-    private func analyze(_ server: MealAssistantRelay) {
-        guard !busy, let data = Self.jpeg(preview) else { return }
-        busy = true
-        message = ""
-        task = Task { @MainActor in
-            do {
-                let response = try await server.send(.photo(data))
-                let items = try MealAssistantRelay.items(response)
-                guard !Task.isCancelled, show else { return }
-                result = items
-                if items.isEmpty { message = "Ingen sikre forslag. Du kan fortsætte med din kladde." }
-            } catch {
-                guard !Task.isCancelled, show else { return }
-                message = "Billedet kunne ikke analyseres. Din kladde er bevaret."
-            }
-            busy = false
+    private func adjustment(_ title: String, _ amount: Binding<Double>, _ range: ClosedRange<Double>) -> some View {
+        HStack {
+            Text(title).frame(minWidth: 76, alignment: .leading)
+            Slider(value: amount, in: range).accessibilityLabel(title)
         }
     }
 }

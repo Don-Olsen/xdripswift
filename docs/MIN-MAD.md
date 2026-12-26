@@ -5,19 +5,19 @@ behandlingsdata er klar.
 
 - **Mad** åbner Min mad. Søg, vælg noget fra Senest spist, eller begynd et nyt måltid.
 - **Kamera** åbner Madfoto direkte. Tag et billede af maden eller en etiket.
-  Tjek navn og mængde for hver vare. Brug **Tilføj ingrediens** til det, der mangler.
+  Tjek navn og mængde for hver vare. Brug **Tilføj vare** til det, der mangler.
 - **Insulin** åbner beregneren med insulin øverst. Du kan også angive kulhydrat
   eller søge efter en vare fra en tom madkladde.
 
-Fra **Mad** eller **Kamera** kan du kontrollere mængderne og vælge **Log kun mad**
-for at registrere måltidet nu uden insulin. **Tilføj insulin** åbner i stedet
-måltidet i beregneren. Kontrollér tidspunkt og indhold før du logger.
+Fra **Mad** eller **Kamera** kan du kontrollere mængderne og vælge **Registrér kun mad**
+for at registrere måltidet nu uden insulin. **Åbn Bolus med …** åbner
+måltidet i beregneren uden at registrere noget. Kontrollér tidspunkt og indhold før du logger.
 Appen giver aldrig insulin. At gemme en favorit registrerer ingen behandling.
 
 Kameraet fokuserer og justerer lyset løbende, hvis det understøttes.
-Kameraikonet ved **Tilføj ingrediens** føjer flere varer til den åbne portion.
-Fotografér kun det nye. Genkendte overlap afvises, men kontrollér altid
-listen for gengangere. Et nyt foto, der erstatter en kladde, kræver bekræftelse.
+Kameraikonet ved **Tilføj vare** føjer flere varer til den åbne portion.
+Hvis det næste foto også viser noget, du allerede har med, viser kladden
+de genkendte gengangere for sig. Tjek listen, og vælg **Tilføj kun nye varer**. Et nyt foto, der erstatter en kladde, kræver bekræftelse.
 
 **Ret portion** og **Tilføj ingrediens** ændrer din aktuelle portion.
 **Skift** giver adgang til andre retter og til at rydde måltidet.
@@ -33,29 +33,37 @@ Når der står **OpenAI · Auto** i kameraet, skal du blot tage et foto
 og vente på måltidet. Appen finder varerne, slår dem op på telefonen og
 beregner kulhydrat for de portioner, den kan vurdere. Du kan rette en
 vare eller dens vægt direkte i måltidet. Tjek resultatet, før du logger.
-**Spring over og indtast selv** afbryder genkendelsen og lader dig selv
-udfylde mængderne. Tryk på **OpenAI · Auto** for at slå tilvalget fra.
-Uden tilvalget kan du stadig hente et forslag manuelt.
+**Indtast selv** afbryder genkendelsen. Er billedet allerede sendt,
+kan det ikke trækkes tilbage. Tryk på **OpenAI · Auto** for at ændre
+tilvalget. Uden automatisk genkendelse kan du vælge **Send foto til OpenAI**.
 
 **AI-skøn** angiver den samlede spiselige vægt for den viste vare, også
-når der er flere stykker. Tryk på gram for at rette vægten. Er der stor
-forskel på telefonens og serverens skøn, skal du selv vælge mængden.
+når der er flere stykker. Tryk på gram for at rette vægten. Tryk på
+**Kulhydrat i alt** for at rette totalen. Med **Fortryd** kan du gå
+én ændring tilbage, mens du gennemgår portionen.
+**Ret med stemmen** åbner et felt til tastaturets mikrofon. Sig for
+eksempel »Kun én skive« eller »80 gram banan«, og tryk **Ret**.
+Det kræver et entydigt match i den åbne kladde. Du kan også skrive
+rettelsen. Denne funktion kan hverken registrere mad eller ændre insulin.
+
+Hvis der allerede er kulhydrat i Bolus, kan du vælge at erstatte det
+eller lægge det nye måltid til. Du ser den nye total før dit valg og
+kan annullere eller fortryde. Retter du en ingrediens, skal du igen
+kontrollere en tidligere manuelt rettet total.
 Når flere varianter passer, kan du trykke på den rigtige direkte i
 måltidet. Et brugbart fotoskøn følger varen, når du præciserer varianten.
 Vil du søge efter en anden vare, kan du åbne menuen ved navnet. Ved et
 uafklaret forslag er søgefeltet udfyldt med navnet fra billedet.
 
-Når iPhonen genkender de samme varer og desuden en ekstra ingrediens,
-kan der stå **Er den også med?**. Vælg dens fotoskøn, skriv mængden
-eller tryk **Nej, fjern**. De andre mængder bliver stående. Ved flere
-citrusfrugter uden et samlet skøn vælger du vægten uden skræl for alle
-frugterne. En standardportion for fx grøntsager gælder hele portionen.
-Tjek den samlede vægt, før du går videre.
+Hvis svaret udebliver, kan du fortsætte selv eller vælge **Prøv igen**.
+Har du allerede rettet i kladden, kan du beholde den eller tilføje nye
+varer fra svaret. Se efter manglende eller dobbelte ingredienser.
+Ved flere citrusfrugter angiver du vægten uden skræl for alle frugterne.
 
 **Smørrebrød.** Når appen kun kender navnet på den samlede mad, kan du
 vælge brødtype og trykke på **1 skive** eller **2 skiver**. Gram under
 skiverne gælder alene brødet. Tjek pålægget, og tilføj det, der mangler,
-med **Tilføj ingrediens**. Er brødet allerede genkendt separat, skal det
+med **Tilføj vare**. Er brødet allerede genkendt separat, skal det
 kun med én gang.
 
 **Køkkenvægt.** Når én vare og et tydeligt display kan aflæses, kan du
@@ -84,7 +92,8 @@ I den almindelige bolusberegner kan du vælge **Kamera** eller åbne
 kameraet øverst i **Min mad**.
 Annullering her bevarer den åbne kladde. Pizzapåmindelsens genberegning har
 ingen madindtastning. Ved et kamerafoto kan brugbar LiDAR-dybde og en kendt
-fødevaretæthed give et portionsskøn for én madvare. Tag billedet lige oppefra.
+fødevaretæthed give et portionsskøn for én entydigt genkendt madvare,
+der ligger for sig selv på et fladt underlag. Tag billedet lige oppefra.
 Kameraet forsøger automatisk at bruge LiDAR, når det er muligt. Under
 varens navn kan du se kilden til et skøn. Retter du skønnet manuelt, står
 der **Indtastet vægt**. Du kan stadig tage billeder uden LiDAR. Hvis
@@ -127,7 +136,7 @@ vare fra søgningen, selv om listen allerede indeholder lignende varer.
 
 Vælg **Nyt måltid** for at starte uden et billede. Vælg en gemt vare,
 søg i Frida eller vælg **Indtast selv**. Skriv mængden og tryk på
-**Tilføj ingrediens** for at tilføje flere varer. Hver vare har sin egen
+**Tilføj vare** for at tilføje flere varer. Hver vare har sin egen
 mængde. Kontrollér enheden. Tryk på navnet for at udskifte en vare,
 rette næringsindhold eller fjerne en ingrediens.
 
@@ -140,13 +149,13 @@ at være en favorit. Forskellige portioner kan vises hver for sig.
 Tryk på en gemt ret for at se portionen. Ret mængderne til dagens måltid.
 Når du logger, følger de med i maddagbogen. Din gemte standardportion bevares.
 Brug stjernen for at gemme en ændret portion som en ny favorit.
-Et madfoto kan huskes uden at blive fastgjort som favorit. En stregkode
+En portion kan huskes uden at blive fastgjort som favorit. En stregkode
 kan kun tilhøre én vare. Vil du opdatere selve favoritten, skal du vælge
 blyanten og **Gem ændringer**. Tidligere måltider bevares.
 
 ## Vare og tallerken
 
-- Vælg **Tilføj ingrediens** efter et madfoto eller en etiket. Skriv først
+- Vælg **Tilføj vare** efter et madfoto eller en etiket. Skriv først
   varens navn og den mængde du spiser. Søg derefter efter næste ingrediens,
   og angiv dens mængde. Når en vare indgår i en ret, beholder den sin
   næringsdeklaration. Stregkoden og pakkestørrelsen følger kun enkeltvaren.
@@ -163,21 +172,11 @@ blyanten og **Gem ændringer**. Tidligere måltider bevares.
 - Ved to tydeligt mærkede kolonner vælges pr. 100 g/ml. En ren portionsangivelse
   er også mulig. Ingen omregning mellem vægt og volumen. Uden sikker aflæsning
   indtastes værdier manuelt. Hel og Halv forudsætter en kendt pakkestørrelse.
-- Ved en tallerken kan Apples lokale billedmodel på iOS 27 foreslå navne og antal,
-  hvis modellen er tilgængelig og understøtter billeder og struktureret svar.
-  Kun billedet uden metadata og et begrænset udvalg af navne sendes til den lokale
-  model. Ved tvivl kan Vision afgrænse dele af tallerkenen, og en lokal
-  SigLIP 2-billedmodel kan foreslå madvarer til et udsnit. Forslagene vises til
-  valg. Tryk på varen for at rette den, eller søg fx efter »appelsin« i
-  fødevarelisten. Ved rettelse starter søgningen med det genkendte navn.
-  Tastaturet åbner, når du trykker i søgefeltet. De øvrige dele af måltidet
-  beholder deres portioner. Hvis den ene model ser smørrebrød og den anden
-  genkender de enkelte varer, kan du få én samlet kladde, når oplysninger om
-  antal og vægt passer sammen. Tjek, at alt pålæg er med.
-  Fotos og udsnit bruges kun under gennemgangen. Gemte retter og manuel
-  indtastning kan også bruges. Hver del kræver et bekræftet
-  kulhydratgrundlag eller en manuel angivelse. Kontrollér især skjulte ingredienser,
-  antal, portionsstørrelse og manglende mad. En optalt genstand er ikke en vejet portion.
+- OpenAI kan foreslå madvarer, antal og samlet vægt pr. vare. Appen slår
+  varerne op på iPhone og beregner kulhydrat. Mangler du en vare eller er
+  den forkert, kan du søge, vælge en gemt vare eller skrive selv.
+  De øvrige dele af måltidet beholder deres portioner. Kontrollér især
+  skjulte ingredienser, antal og portionsstørrelse.
 - I madkladden ser du fotoet, hver madvares bidrag til kulhydrat og den
   spiselige portion. Tryk på portionen for at rette gram. Er fotoskønnet
   for fx én skive rugbrød 120 g og appens standardskive 50 g, kan du
@@ -193,8 +192,8 @@ blyanten og **Gem ændringer**. Tidligere måltider bevares.
   eller hele skønnet. En gemt vægt kan være et særskilt valg.
   Appen bruger ingen af dem før dit valg. Et foto
   kan stadig forveksle stykker med hel frugt. Kontrollér vægten før brug.
-- Ved ét foto af plausible frugt-, brød- eller pizzavarianter kan uafhængig
-  genkendelse udløse et valg før overførsel. En tidligere logget rettelse
+- Hvis flere varianter passer, kan du blive bedt om at vælge den rigtige.
+  En tidligere logget rettelse
   kan flytte en aktuel kandidat øverst. Et annulleret valg gemmes ikke.
 - Under **Fra Min mad** kan du vælge en gemt ret, der ligner hele måltidet.
   Andre retter findes i **Erstat med en gemt ret**. Valget erstatter hele
@@ -301,13 +300,10 @@ I Historik kan du vælge **Giv navn** eller stryge en lokal måltidsrække mod
 højre for at ændre navnet. Det ændrer hverken behandlingen, favoritten eller
 en gemt prognose.
 
-På et tallerkenfoto kan du under **Flere valg** vælge **Gem foto i maddagbogen ved Log nu**.
-Tilvalget gælder kun dette billede og er som standard slået fra. En lille
-gengivelse uden originale metadata gemmes i en separat beskyttet fil på
-iPhone ved bekræftet logning af mad nu. Ingen billedkopi ved annullering,
-planlagt mad eller genbrug. Billedet følger den oprindelige registrering
-og fjernes ved sletning af dette måltid. Stryg mod højre i Historik og vælg
-**Fjern foto** for at fjerne billedet alene. Ingen overførsel til integrationer.
+Nye madfotos bruges kun i den åbne kladde. Ældre fotos i maddagbogen
+følger fortsat den oprindelige registrering og fjernes ved sletning af
+dette måltid. Stryg mod højre i Historik og vælg **Fjern foto** for at
+fjerne billedet alene.
 
 **Hvordan gik det sidst?** bruger den eksisterende måltidskurve. Ved
 tilstrækkelige femtimersforløb vises laveste og højeste måling og tid til
@@ -316,23 +312,23 @@ tidspunktet og antal forløb med målinger under eller over rapportens
 målområde. Senere mad, insulin og huller i data begrænser sammenligningen.
 Det er historik, som ikke styrer dosisforslag eller alarmer.
 
-## Valgfri afprøvning af Apple Private Cloud Compute
+## Hvad deles fra et madfoto?
 
-Funktionen er forberedt og slået fra. Der kræves både
-[Apples adgang til PCC](https://developer.apple.com/private-cloud-compute/)
-og en særskilt godkendt ændring af iPhone-appens rettigheder.
-Aktivér først byggeflaget **XDRIP_PCC_PHOTOS** sammen med den godkendte
-rettighed i det signerede produkt. Kontrollér profil og signering før test.
-Adgang til TestFlight alene giver ikke adgang til PCC.
+Madgenkendelse kræver en forbindelse til OpenAI via din server. Appen
+sender et nedskaleret billede uden originale metadata. Der medsendes ingen
+favoritliste, sensordata eller behandlingshistorik. Ved manglende
+forbindelse får du ingen automatisk madgenkendelse. Du kan stadig
+læse etiketter, søge og indtaste mad på iPhone.
 
-Når funktionen er tilgængelig, gælder tilvalget i kameraet ét foto ad
-gangen. Stregkoder og etiketter læses stadig lokalt. Til madgenkendelse
-bruges billedpunkterne fra den nedskalerede optagelse. Det valgte billede
-kan også vise omgivelserne. Der medsendes ingen favoritliste, sensordata
-eller behandlingshistorik. Ved manglende adgang, opbrugt kvote eller
-forbindelsesfejl fortsætter genkendelsen lokalt. Et tomt svar eller en
-annullering starter ingen ny analyse. Frida-opslag og beregning af
-kulhydrat foregår på iPhone.
+Kontrollér også baggrunden inden optagelse. Appen tjekker for ansigter,
+dokumenter, skærmbilleder og tegn på private oplysninger. Kontrollen kan
+overse noget. Hvis et foto blokeres, kan du vælge **Beskær foto** og
+derefter **Send foto til OpenAI**. Appen tjekker udsnittet igen.
+
+En mælkekarton med lidt tekst eller en lille stregkode i baggrunden
+behøver ikke stoppe et madfoto. En tydelig næringsdeklaration eller
+produktkode i fokus behandles på telefonen. Ved forskellige stregkoder
+eller tvivl om koden skal du tage et billede af én vare ad gangen.
 
 ## Prøve på en fysisk iPhone
 
@@ -341,7 +337,7 @@ kulhydrat foregår på iPhone.
 2. Brug varens trykte kulhydratlinje som reference. Prøv to næsten ens varianter
    og en halv flaske. Sammenlign g med etiketværdi gange valgt mængde divideret
    med deklarationens reference. Notér tvetydige og manglende svar særskilt.
-3. Test en kendt ret samt en ukendt blandet ret med og uden tilgængelig lokal AI.
+3. Test en kendt ret samt en ukendt blandet ret med og uden automatisk genkendelse.
    Sammenlign genkendte ingredienser og antal med det faktiske indhold. Ret tre
    stykker til to. Brug vejede portioner og kendte opskrifter til at vurdere gramfejl.
    Prøv også et foto med brød og en frugt ved siden af. Ret kun frugten,
@@ -349,12 +345,17 @@ kulhydrat foregår på iPhone.
 4. Ved næste rigtige måltid kan en portion genfindes efter Log og genstart.
    Tæl tryk fra åben beregner til overført kladde og kontrollér forkerte varianter.
 5. Sammenlign en hel skrællet mandarin med enkelte vejede både. Kontrollér
-   madnavn, valg af vægt og gram kulhydrat hver for sig. Efter PCC-godkendelse
-   kan samme foto prøves med og uden tilvalg. Tjek også nyt foto, manglende
+   madnavn, valg af vægt og gram kulhydrat hver for sig. Tjek også nyt foto, manglende
    forbindelse og annullering. Undlad at logge testmåltider.
+6. Prøv en vare foran en karton, en næringsdeklaration i fokus og to
+   forskellige stregkoder. Prøv også et syntetisk dokument uden persondata.
+   Tjek at et blokeret billede kun kan sendes efter ny kontrol af udsnittet.
 
 Simulatorbilleder og syntetiske etiketter dækker layout og udvalgte tilfælde.
 De dokumenterer hverken genkendelsesprocent, gramfejl i praksis eller klinisk præcision.
+
+## Tidligere test af den udgåede lokale madgenkendelse
+
 Ved afprøvning på Mac gav den lokale arbejdsgang en genkendelig rugbrødsskive
 og gulerødder. Til en hel citrusfrugt tilbød den appelsin og mandarin. På
 offentlige Food-101-billeder kunne den stadig kalde nachos for tacos og foreslå

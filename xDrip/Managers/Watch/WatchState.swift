@@ -280,6 +280,37 @@ struct WatchBgReadings: WatchPayload {
     var deltaValueInUserUnit: Double = 0
 }
 
+/// One redraw of the Watch gauge. Never mix bounds from opposite sides of the
+/// seven-minute freshness cutoff. Only the marker is limited to the visual scale.
+struct WatchGlucoseGauge {
+    let range: ClosedRange<Double>
+    let marker: Double
+
+    init?(glucose: Double?, measuredAt: Date?, at now: Date,
+          urgentLow: Double, low: Double, high: Double, urgentHigh: Double) {
+        guard let glucose, glucose.isFinite, glucose > 0, let measuredAt,
+              (-20...420).contains(now.timeIntervalSince(measuredAt)),
+              urgentLow > 0, urgentLow <= low, low < high, high <= urgentHigh,
+              urgentHigh <= ConstantsCalibrationAlgorithms.maximumBgReadingCalculatedValueLimit else { return nil }
+
+        var lower = low
+        var upper = high
+        if glucose <= urgentLow {
+            lower = ConstantsCalibrationAlgorithms.minimumBgReadingCalculatedValue
+        } else if glucose <= low {
+            lower = urgentLow
+        }
+        if glucose >= urgentHigh {
+            upper = ConstantsCalibrationAlgorithms.maximumBgReadingCalculatedValue
+        } else if glucose >= high {
+            upper = urgentHigh
+        }
+        guard lower < upper else { return nil }
+        range = lower...upper
+        marker = min(upper, max(lower, glucose))
+    }
+}
+
 /// Compact AGP background data for the Watch main chart.
 ///
 /// AGP is generated on iOS because the phone has Core Data access. The Watch only receives

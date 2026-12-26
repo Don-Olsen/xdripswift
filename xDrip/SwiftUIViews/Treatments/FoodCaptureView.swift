@@ -25,15 +25,13 @@ import UIKit
 /// Food photos stay in memory. Only the chosen item is requested from Photos.
 @MainActor struct FoodCaptureView: View {
     let preparation: FoodCameraPreparation?
-    let onCapture: (Data, FoodDepthMeasurement?) -> Void
+    let onCapture: (Data, FoodDepthMeasurement?, Date) -> Void
     let onCancel: () -> Void
 
     private enum CameraState { case checking, ready, denied, unavailable }
     @Environment(\.scenePhase) private var scenePhase
-    @Binding var useCloudForPhoto: Bool
     @Binding var photoServer: MealAssistantRelay?
     @State private var showRecognitionSetup = false
-    @State private var explainCloud = false
     @State private var state = CameraState.checking
     @State private var lidar: FoodDepthCamera?
     @State private var retryDepth = false
@@ -41,6 +39,7 @@ import UIKit
     @State private var guide = FoodCameraGuide.neutral
     @State private var shutter = FoodCameraShutter()
     @State private var selection: PhotosPickerItem?
+    @State private var shutterTime = Date()
     @State private var takingPhoto = false
     @State private var finished = false
     @State private var failed = false
@@ -74,40 +73,20 @@ import UIKit
                     }
                     .accessibilityLabel("Luk")
                     Spacer()
-                    if !useCloudForPhoto {
-                        Button { showRecognitionSetup = true } label: {
-                            let automatic = photoServer?.recognizesAutomatically == true
-                            ViewThatFits(in: .horizontal) {
-                                Label(automatic ? "OpenAI · Auto" : "Genkendelse", systemImage: automatic ? "sparkles" : "slider.horizontal.3")
-                                    .fixedSize()
-                                Image(systemName: automatic ? "sparkles" : "slider.horizontal.3")
-                            }
-                            .font(.subheadline.weight(.medium)).padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
-                            .background(.black.opacity(0.7), in: Capsule())
+                    Button { showRecognitionSetup = true } label: {
+                        let automatic = photoServer?.recognizesAutomatically == true
+                        ViewThatFits(in: .horizontal) {
+                            Label(automatic ? "OpenAI · Auto" : "Genkendelse", systemImage: automatic ? "sparkles" : "slider.horizontal.3")
+                                .fixedSize()
+                            Image(systemName: automatic ? "sparkles" : "slider.horizontal.3")
                         }
-                        .accessibilityLabel(photoServer?.recognizesAutomatically == true
-                                             ? "Automatisk madgenkendelse med OpenAI. Indstillinger" : "Indstil madgenkendelse")
-                        .disabled(takingPhoto || selection != nil)
-                        Spacer()
+                        .font(.subheadline.weight(.medium)).padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
+                        .background(.black.opacity(0.7), in: Capsule())
                     }
-                    if useCloudForPhoto || (photoServer?.recognizesAutomatically != true && FoodPlateRecognition.cloudAvailable) {
-                        Button {
-                            if useCloudForPhoto { useCloudForPhoto = false }
-                            else { explainCloud = true }
-                        } label: {
-                            Label(useCloudForPhoto ? "Sky valgt" : "Apple-sky", systemImage: useCloudForPhoto ? "checkmark.icloud.fill" : "icloud")
-                                .font(.subheadline).padding(.horizontal, 12).frame(minHeight: 44)
-                                .background(.black.opacity(0.7), in: Capsule())
-                        }
-                        .disabled(takingPhoto || selection != nil)
-                        .alert("Brug Apple Private Cloud Compute?", isPresented: $explainCloud) {
-                            Button("Brug til næste foto") { useCloudForPhoto = true }
-                            Button("Annuller", role: .cancel) {}
-                        } message: {
-                            Text("Kun selve madbilledet sendes til Apple. Favoritter og behandlingsdata bliver på din iPhone. Ved manglende adgang fortsætter genkendelsen lokalt.")
-                        }
-                        Spacer()
-                    }
+                    .accessibilityLabel(photoServer?.recognizesAutomatically == true
+                                         ? "Automatisk madgenkendelse med OpenAI. Indstillinger" : "Indstil madgenkendelse")
+                    .disabled(takingPhoto || selection != nil)
+                    Spacer()
                     photoPicker
                         .labelStyle(.iconOnly)
                         .frame(width: 44, height: 44)
@@ -127,6 +106,7 @@ import UIKit
                         .accessibilityHint(lidar == nil ? "Kamera uden LiDAR" : "LiDAR klar")
                     Button {
                         guard !takingPhoto else { return }
+                        shutterTime = Date()
                         if let lidar {
                             takingPhoto = true
                             lidar.capture { data, volume in
@@ -198,6 +178,7 @@ import UIKit
         .onDisappear { resetCamera() }
         .task(id: selection) {
             guard let selection else { return }
+            shutterTime = Date()
             let data = try? await selection.loadTransferable(type: Data.self)
             guard !Task.isCancelled else { return }
             receive(data)
@@ -256,7 +237,7 @@ import UIKit
         }
         finished = true
         lidar?.stop()
-        onCapture(data, volume)
+        onCapture(data, volume, shutterTime)
     }
 }
 

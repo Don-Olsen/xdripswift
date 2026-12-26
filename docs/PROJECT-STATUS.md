@@ -8,6 +8,21 @@
 - Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
 <!-- testflight-7.1.1-4415:end -->
 
+### Apple Watch og aktivitetslog efter 4415 · 26. december 2026
+
+- Uret beregner interval, markør og farver på samme tidspunkt. Hvis målingen er for gammel, eller grænserne er ugyldige, bliver måleren neutral. Visningen ændrer ingen glukoseværdier. Testene dækker skiftet ved syv minutter, ugyldige intervaller og yderværdier.
+- Aktivitetsloggen gemmer nye linjer med det samme, også når en måling dokumenterer, at forbindelsen er genoprettet. Når en grænse kræver omskrivning, kan op til 1 % af de ældste resterende logposter ryddes samtidig. Ved tidsudløb alene gælder det højst de næste fem minutter af loggen. De øvre grænser på 24 timer, 5.000 poster og 2 MiB gælder fortsat. Denne oprydning berører kun fejlloggen.
+- Kontrollér efter installation overgangen til en gammel måling på et fysisk ur og omfanget af diskaktivitet på telefonen ved normal brug. Der foreligger ingen ny batterimåling.
+
+### Madfoto og Bolus efter 4415 · 26. december 2026
+
+- [Madfoto](MIN-MAD.md) bruger kun OpenAI til at foreslå madvarer. Den lokale madmodel og fristen på seks sekunder er fjernet. Med gemt samtykke går en ny billedkopi via den valgte server. Etiketter, kontrol af private oplysninger, portionsberegning og opslag i Frida forbliver lokale. Ved en pause kan brugeren beskære og sende igen. Hvis serveren ikke svarer, kan brugeren rette i samme kladde eller prøve igen.
+- Kamera, Min mad og Bolus deler madkladden. Et ekstra foto kan tilføje kun nye varer. Gram gælder hele den synlige portion pr. vare. En tidligere portion er et aktivt valg. LiDAR kræver en enkelt afgrænset vare med kendt massefylde. Man kan rette totalen, diktere en entydig rettelse med tastaturet og fortryde. Ved eksisterende kulhydrat kan man vælge erstat eller læg til. Fortryd genskaber kun madfelter. Dosisformler og separat insulinbekræftelse er bevaret.
+- [Forbindelsestest](OPENAI-OG-PROGNOSE.md) med fast tegning går gennem den gemte server og videre til OpenAI. Kaldet danner en prøvekladde uden personligt måltid eller behandling. Ét kunstigt billede fra Mac gav HTTP 200 og gulerod på 2,89 sekunder. Efter opdatering af serverens timeout og midlertidige fejlfindingsreference blev intern forbindelse og ekstern HTTPS-adgang kontrolleret med ping uden billedkald. Serveren meldte klar.
+- Lokal kontrol med `scripts/local-build.sh release-test` i `20261226T102940Z-42587` gav 2.518 beståede XCTest, ingen fejl og ingen oversprungne. Python-kontroller og begge simulatorbygninger bestod. Skærmbilleder af én og tre varer samt ekstra foto er kontrolleret. Ingen ændring af versionsnummeret.
+- Alle 24 lokale servertest og 6 test af det [lokale sammenligningsværktøj](../scripts/assistant/README.md#sammenlign-madmodeller-lokalt) bestod. Blandede måltider testes nu både med en entydig slags brød og et generelt svar, som kræver ét valg uden tab af gram.
+- **Afventer fysisk iPhone** med den nye version til prøvekald, kamerahastighed fra udløser til kladde, LiDAR, diktering og sammenligning af modeller på de samme vejede testmåltider under forskellig belysning. Et svar på en tegning dokumenterer hverken vægtpræcision eller målet om 2–5 sekunder på telefonen. Serverens model er uændret.
+
 De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
 
 ### Følingshjælp og registrering efter 4414

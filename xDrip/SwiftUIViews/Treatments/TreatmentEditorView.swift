@@ -621,6 +621,66 @@ private extension PenFavoriteMeal {
     }
 }
 
+/// Present on the review itself. Cancelling leaves the photo, any corrections
+/// and the original calculator fields mounted exactly as they were.
+struct CalculatorMealReview<Content: View>: View {
+    let calculator: PenDoseCalculatorViewModel
+    let photo: Bool
+    let accepted: () -> Void
+    let content: (@escaping (PenFavoriteMeal, PenFavoriteMeal?) -> Void) -> Content
+    @State private var pending: PenDoseCalculatorViewModel.MealTransfer?
+    @State private var failed = false
+
+    var body: some View {
+        content { meal, original in
+            guard pending == nil else { return }
+            guard let transfer = calculator.prepareMealTransfer(meal, original: original, photo: photo) else {
+                failed = true
+                return
+            }
+            if calculator.hasMealDraft { pending = transfer }
+            else { apply(transfer, .replace) }
+        }
+        .modifier(MealTransferPrompt(pending: $pending, apply: apply))
+        .alert("Gennemgå måltidet igen", isPresented: $failed) {
+            Button("OK") {}
+        } message: {
+            Text("Kladden kunne ikke overføres. Kontrollér mængderne og prøv igen.")
+        }
+    }
+
+    private func apply(_ transfer: PenDoseCalculatorViewModel.MealTransfer,
+                       _ choice: PenDoseCalculatorViewModel.MealTransfer.Choice) {
+        guard calculator.applyMealTransfer(transfer, choice: choice) else {
+            failed = true
+            return
+        }
+        accepted()
+    }
+}
+
+struct MealTransferPrompt: ViewModifier {
+    typealias Transfer = PenDoseCalculatorViewModel.MealTransfer
+    @Binding var pending: Transfer?
+    let apply: (Transfer, Transfer.Choice) -> Void
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("Kulhydrat i Bolus", isPresented: Binding(
+            get: { pending != nil }, set: { if !$0 { pending = nil } }),
+            titleVisibility: .visible, presenting: pending) { transfer in
+            Button("Erstat med \(transfer.incoming.gramsInput) g") { apply(transfer, .replace) }
+            if let combined = transfer.combined {
+                Button("Læg til, i alt \(combined.gramsInput) g") { apply(transfer, .add) }
+            }
+            Button("Annuller", role: .cancel) {}
+        } message: { transfer in
+            let current = transfer.existingInput.isEmpty ? "Der er allerede en kladde." :
+                "Du har allerede \(transfer.existingInput) g i Bolus."
+            Text([current, transfer.additionIssue].compactMap { $0 }.joined(separator: " "))
+        }
+    }
+}
+
 struct PenDoseCalculatorScreen: View {
     @StateObject private var viewModel: PenDoseCalculatorViewModel
     @State private var information: PenDoseInformationSnapshot?
@@ -691,9 +751,9 @@ struct PenDoseCalculatorScreen: View {
                 .allowsHitTesting(!showsFoodCamera)
                 .accessibilityHidden(showsFoodCamera)
             if showsFoodCamera {
-                FoodScanView(logFoodOnly: viewModel.canLogFromReview ? logCameraMeal : nil,
-                             cancel: { showsFoodCamera = false }) { meal, original in
-                    if selectPhoto(meal, original) { showsFoodCamera = false }
+                CalculatorMealReview(calculator: viewModel, photo: true, accepted: { showsFoodCamera = false }) { select in
+                    FoodScanView(logFoodOnly: viewModel.canLogFromReview ? logCameraMeal : nil,
+                                 cancel: { showsFoodCamera = false }, select: select)
                 }
             }
         }
@@ -732,25 +792,11 @@ struct PenDoseCalculatorScreen: View {
         onSave()
     }
 
-    private func selectPhoto(_ meal: PenFavoriteMeal, _ original: PenFavoriteMeal?) -> Bool {
-        let include = viewModel.canLogFromReview
-        guard viewModel.useScannedFood(meal, original: original) else { return false }
-        if include { viewModel.includeInsulin() }
-        return true
-    }
-
-    private func selectPortion(_ meal: PenFavoriteMeal, _ original: PenFavoriteMeal?) -> Bool {
-        let include = viewModel.canLogFromReview
-        guard viewModel.useLibraryPortion(meal, original: original) else { return false }
-        if include { viewModel.includeInsulin() }
-        return true
-    }
-
     @inline(never)
     private var librarySheet: AnyView {
         let direct = viewModel.canLogFromReview
         return AnyView(PenFavoriteMealPicker(draftGrams: viewModel.carbohydratesText, draftKind: viewModel.mealKind,
-            draftSplit: viewModel.splitRequested, selectPortion: selectPortion, selectFood: selectPhoto,
+            draftSplit: viewModel.splitRequested, calculator: viewModel,
             favoritesDidChange: viewModel.favoritesDidChange, yesterdayMeal: viewModel.yesterdayMeal,
             useYesterday: { [shown = viewModel.yesterdayMeal] in
                 shown == viewModel.yesterdayMeal && viewModel.useYesterdayMeal()
@@ -1117,6 +1163,17 @@ struct PenDoseCalculatorScreen: View {
             // must keep the same text field, focus and insulin draft.
             input("Nye kulhydrater", unit: "g", text: $viewModel.carbohydratesText,
                   field: .carbohydrates, accessibilityTitle: "Nye kulhydrater, gram")
+            if viewModel.canUndoMealTransfer {
+                Button {
+                    focusedField = nil
+                    viewModel.undoMealTransfer()
+                } label: {
+                    Label("Fortryd ændring af måltid", systemImage: "arrow.uturn.backward")
+                        .font(.subheadline).frame(minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("calculator.undoMealTransfer")
+            }
             if withoutNewFood && viewModel.carbohydratesText.isEmpty && !viewModel.isPlannedMeal {
                 Button("Tilføj mad") { withoutNewFood = false }
                     .frame(minHeight: 44)
@@ -1206,8 +1263,8 @@ struct PenDoseCalculatorScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             Menu {
-                Button(action: openCamera) { Label("Erstat med nyt foto", systemImage: "camera") }
-                Button(action: openLibrary) { Label("Erstat fra Min mad", systemImage: "books.vertical") }
+                Button(action: openCamera) { Label("Nyt foto", systemImage: "camera") }
+                Button(action: openLibrary) { Label("Vælg fra Min mad", systemImage: "books.vertical") }
                 Divider()
                 Button(role: .destructive) {
                     focusedField = nil

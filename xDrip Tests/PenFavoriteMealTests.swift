@@ -162,6 +162,18 @@ import SwiftUI
         XCTAssertEqual(recent.map(\.grams), [25, 15])
         XCTAssertEqual(vm.yesterdayMeal?.mealName, "Vare A + Vare B")
         let smaller = try XCTUnwrap(recent.last)
+        vm.carbohydratesText = "30"
+        let repeatChoice = try XCTUnwrap(vm.prepareRepeatTransfer(smaller, isYesterday: false))
+        XCTAssertTrue(vm.applyMealTransfer(repeatChoice, choice: .add, now: now))
+        XCTAssertEqual(vm.carbohydratesText, "45")
+        XCTAssertEqual(vm.ingredientReview()?.portion?.parts.map(\.quantity), [1, 50, 50])
+        XCTAssertTrue(vm.undoMealTransfer())
+        XCTAssertEqual(vm.carbohydratesText, "30")
+        var staleMeal = smaller
+        staleMeal.mealName = "Tidligere navn"
+        let staleChoice = try XCTUnwrap(vm.prepareRepeatTransfer(staleMeal, isYesterday: false))
+        XCTAssertFalse(vm.applyMealTransfer(staleChoice, choice: .replace, now: now))
+        XCTAssertEqual(vm.carbohydratesText, "30")
         XCTAssertTrue(vm.useRecentLibraryMeal(smaller, now: now))
         XCTAssertEqual(vm.ingredientReview()?.portion?.parts.map(\.quantity), [50, 50])
         XCTAssertEqual(vm.carbohydratesText, "15")
@@ -179,6 +191,131 @@ import SwiftUI
         XCTAssertTrue(vm.insulinToLogText.isEmpty)
         XCTAssertNil(vm.confirmationDraft)
         XCTAssertFalse(context.hasChanges)
+    }
+
+    func testMealTransferOffersReplaceOrAddAndUndoKeepsManualDoseAndPlan() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let vm = PenDoseCalculatorViewModel(coreDataManager: core, profileProvider: { .prefilledUnconfirmed })
+        vm.carbohydratesText = "15"
+        vm.manualMealName = "Frokost"
+        vm.mealKind = .slow
+        vm.mealCategory = .lunch
+        vm.proteinText = "3"
+        vm.fatText = "2"
+        vm.insulinToLogText = "1,5"
+        vm.isPlannedMeal = true
+        let time = vm.plannedDate
+        let part = FoodPortion.Part(name: "Vare", basis: .init(carbs: 20, amount: 100, unit: .g), quantity: 150)
+        let meal = PenFavoriteMeal(name: "Tilbehør", grams: 30, kind: .normal, food: .init(parts: [part]))
+        let transfer = try XCTUnwrap(vm.prepareMealTransfer(meal, original: nil, photo: true))
+        // Dismissing the choice needs no rollback, as nothing is applied yet.
+        XCTAssertEqual(transfer.incoming.grams, 30)
+        XCTAssertEqual(transfer.combined?.grams, 45)
+        XCTAssertEqual(vm.carbohydratesText, "15")
+        XCTAssertNil(vm.selectedFavorite)
+        XCTAssertFalse(vm.canUndoMealTransfer)
+        XCTAssertTrue(vm.applyMealTransfer(transfer, choice: .add))
+        XCTAssertFalse(vm.applyMealTransfer(transfer, choice: .add))
+        XCTAssertEqual(vm.carbohydratesText, "45")
+        XCTAssertNil(vm.currentFavoriteID)
+        let parts = try XCTUnwrap(vm.ingredientReview()?.portion?.parts)
+        XCTAssertEqual(parts.map(\.name), ["Frokost", "Vare"])
+        XCTAssertEqual(parts.first?.basis, FoodBasis(carbs: 15, amount: 1, unit: .portion))
+        XCTAssertEqual(parts.last, part)
+        XCTAssertEqual(vm.mealKind, .slow)
+        XCTAssertEqual(vm.insulinToLogText, "1,5")
+        XCTAssertTrue(vm.undoMealTransfer())
+        XCTAssertFalse(vm.applyMealTransfer(transfer, choice: .replace))
+        let library = try XCTUnwrap(vm.prepareMealTransfer(meal, original: meal, photo: false))
+        XCTAssertTrue(vm.applyMealTransfer(library, choice: .replace))
+        XCTAssertEqual(vm.carbohydratesText, "30")
+        XCTAssertEqual(vm.currentFavoriteID, meal.id)
+        XCTAssertEqual(vm.insulinToLogText, "1,5")
+        XCTAssertTrue(vm.undoMealTransfer())
+        XCTAssertFalse(vm.undoMealTransfer())
+        XCTAssertEqual(vm.carbohydratesText, "15")
+        XCTAssertEqual(vm.currentMealName, "Frokost")
+        XCTAssertEqual(vm.mealCategory, .lunch)
+        XCTAssertEqual(vm.proteinText, "3")
+        XCTAssertEqual(vm.fatText, "2")
+        XCTAssertEqual(vm.mealKind, .slow)
+        XCTAssertEqual(vm.insulinToLogText, "1,5")
+        XCTAssertTrue(vm.isPlannedMeal)
+        XCTAssertEqual(vm.plannedDate, time)
+        XCTAssertNil(vm.confirmationDraft)
+        XCTAssertFalse(core.mainManagedObjectContext.hasChanges)
+    }
+
+    func testMealTransferRejectsDuplicatesInvalidSumsAndStaleOrFrozenChanges() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let vm = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: .init(directory: directory),
+            metadataStore: .init(directory: directory), profileProvider: { .prefilledUnconfirmed },
+            sourceReadyOverride: { true }, foodOnly: true)
+        let part = FoodPortion.Part(name: "Vare", basis: .init(carbs: 30, amount: 100, unit: .g), quantity: 100)
+        let meal = PenFavoriteMeal(name: "Vare", grams: 30, kind: .normal, food: .init(parts: [part]))
+        vm.carbohydratesText = "480"
+        let excessive = try XCTUnwrap(vm.prepareMealTransfer(meal, original: nil, photo: true))
+        XCTAssertNil(excessive.combined)
+        XCTAssertFalse(vm.applyMealTransfer(excessive, choice: .add))
+        vm.carbohydratesText = "15"
+        XCTAssertFalse(vm.applyMealTransfer(excessive, choice: .replace))
+        XCTAssertFalse(vm.logFoodFromReview(meal, original: nil, photo: true))
+        let choice = try XCTUnwrap(vm.prepareMealTransfer(meal, original: nil, photo: true))
+        XCTAssertTrue(vm.applyMealTransfer(choice, choice: .add))
+        let duplicate = try XCTUnwrap(vm.prepareMealTransfer(meal, original: nil, photo: true))
+        XCTAssertNil(duplicate.combined)
+        XCTAssertFalse(vm.applyMealTransfer(duplicate, choice: .add))
+        vm.requestLog()
+        XCTAssertEqual(vm.confirmationDraft?.carbohydrateGrams, 45)
+        XCTAssertEqual(vm.confirmationDraft?.insulinUnits, 0)
+        XCTAssertFalse(vm.undoMealTransfer())
+        XCTAssertFalse(vm.applyMealTransfer(duplicate, choice: .replace))
+        vm.cancelLogConfirmation()
+        vm.carbohydratesText = "44"
+        XCTAssertFalse(vm.undoMealTransfer())
+        XCTAssertEqual(vm.carbohydratesText, "44")
+    }
+
+    func testMealTransferAddsCorrectedTotalsOnceAndLogsOneIndependentMeal() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "MealTransfer." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let store = MealPlanMetadataStore(directory: directory)
+        let favorites = PenFavoriteMealStore(defaults: defaults)
+        let vm = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: .init(directory: directory),
+            metadataStore: store, profileProvider: { .prefilledUnconfirmed }, sourceReadyOverride: { true },
+            foodOnly: true, mealShortcutDefaults: defaults)
+        let first = FoodPortion.Part(name: "Første", basis: .init(carbs: 20, amount: 100, unit: .g), quantity: 100)
+        let second = FoodPortion.Part(name: "Anden", basis: .init(carbs: 30, amount: 100, unit: .g), quantity: 100)
+        let favorite = PenFavoriteMeal(name: first.name, grams: 20, kind: .normal, food: .init(parts: [first]))
+        let incoming = PenFavoriteMeal(name: second.name, grams: 29, kind: .normal, food: .init(parts: [second]))
+        try favorites.save(favorite)
+        XCTAssertTrue(vm.useLibraryPortion(favorite, original: favorite))
+        vm.carbohydratesText = "15"
+        let transfer = try XCTUnwrap(vm.prepareMealTransfer(incoming, original: nil, photo: true))
+        XCTAssertTrue(vm.applyMealTransfer(transfer, choice: .add))
+        XCTAssertEqual(vm.carbohydratesText, "44")
+        XCTAssertEqual(vm.ingredientReview()?.previousGrams, 44)
+        vm.requestLog()
+        let committed = await vm.confirmLog()
+        XCTAssertTrue(committed)
+        XCTAssertFalse(vm.canUndoMealTransfer)
+        XCTAssertFalse(vm.applyMealTransfer(transfer, choice: .add))
+        let records = try store.allMetadata()
+        XCTAssertEqual(records.count, 1)
+        XCTAssertNil(records.first?.bolusUUID)
+        XCTAssertNil(records.first?.favoriteID)
+        XCTAssertEqual(records.first?.lastStoredMealGrams, 44)
+        XCTAssertEqual(records.first?.food?.parts, [first, second])
+        XCTAssertEqual(records.first?.food?.correctedGrams, 44)
+        XCTAssertEqual(try favorites.meals(), [favorite])
     }
 
     func testOneTapFoodReviewCommitsOnceWithoutInsulinOrChangingFavorite() throws {
