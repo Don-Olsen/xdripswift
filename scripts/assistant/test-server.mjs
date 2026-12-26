@@ -18,7 +18,7 @@ async function fixture(t) {
   await once(server, "listening");
   const { address: host, port } = server.address();
   assert.equal(host, "127.0.0.1");
-  async function send(status, options = {}, chunks = [ping]) {
+  async function send(status, options = {}, chunks = [ping], productVersion = undefined) {
     const req = request({ host, port, path: "/v1/assist", method: "POST", headers, ...options });
     const response = once(req, "response");
     for (const chunk of chunks) req.write(chunk);
@@ -29,6 +29,7 @@ async function fixture(t) {
     assert.equal(result.statusCode, status);
     assert.equal(result.headers["cache-control"], "no-store");
     assert.equal(result.headers["content-type"], "application/json");
+    assert.equal(result.headers["x-meal-products"], productVersion);
     if (status !== 200) assert.equal(data, "{}");
     return JSON.parse(data);
   }
@@ -83,6 +84,26 @@ test("the HTTP adapter negotiates portions per photo and preserves legacy reques
   assert.equal(first.headers["X-Client-Request-Id"], id);
   assert.equal(first.body.includes(id), false);
   assert.equal(second.headers["X-Client-Request-Id"], undefined);
+});
+
+test("authenticated product ping stays local and product photos require both opt-ins", async t => {
+  const { send, upstream } = await fixture(t);
+  const version = { ...headers, "X-Meal-Products": "1" };
+  await send(401, { headers: { ...version, authorization: "Bearer " + secret() } });
+  assert.deepEqual(await send(200, { headers: version }, [ping], "1"), { minutes: 0 });
+  assert.deepEqual(await send(200), { minutes: 0 });
+  assert.equal(upstream.mock.callCount(), 0);
+  const image = Buffer.from([255, 216, 255, 224, 0, 2, 255, 217]).toString("base64");
+  const product = { name: "Fjord Milk Chocolate", amount: 330, unit: "ml", carbsPer100: 6.25 };
+  const visible = { foods: [], isolated: false, product: { ...product, panel: "readable" } };
+  upstream.mock.mockImplementation(async () => Response.json({ status: "completed", output: [
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify(visible) }] }
+  ] }));
+  const photo = [JSON.stringify({ image })];
+  const options = { headers: { ...version, "X-Meal-Portions": "1" } };
+  assert.deepEqual(await send(200, options, photo), { foods: [], isolated: false, portionVersion: 1, product: { ...product, sourceURL: null } });
+  await send(502, { headers: version }, photo);
+  assert.equal(upstream.mock.callCount(), 2);
 });
 
 test("chunked and declared oversized bodies are rejected, rate limit spans clients", async t => {

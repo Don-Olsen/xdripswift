@@ -6,6 +6,111 @@ import XCTest
 @MainActor final class MealAssistantTests: XCTestCase {
     private let pass = String(repeating: "a", count: 64)
 
+    func testProductProposalKeepsSizeSeparateFromConsumedAmountAndSurvivesSaving() async throws {
+        let response = Data(#"{"portionVersion":1,"isolated":false,"foods":[],"product":{"name":"Demo Protein Karamel","amount":500,"unit":"ml","carbsPer100":7.3,"sourceURL":"https://demo.example.com/karamel"}}"#.utf8)
+        let result = await AutomaticMealPhoto.recognize { response }
+        XCTAssertEqual(result.status, .received)
+        XCTAssertTrue(result.items.isEmpty)
+        let label = FoodLabelRead().combining(result.product)
+        var draft = FoodReview(label: label, meals: [])
+        XCTAssertTrue(draft.isPackage)
+        XCTAssertEqual(draft.title, "Demo Protein Karamel")
+        XCTAssertEqual(draft.label.product?.sourceURL?.host, "demo.example.com")
+        XCTAssertNil(draft.label.barcode)
+        XCTAssertEqual(draft.package, 500)
+        XCTAssertEqual(draft.lines[0].unit, .ml)
+        XCTAssertNil(draft.reviewedMeal())
+        draft.lines[0].quantity = "500"
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 36.5)
+        draft.lines[0].quantity = "250"
+        let meal = try XCTUnwrap(draft.reviewedMeal())
+        XCTAssertEqual(meal.grams, 18.25)
+        let reopened = try XCTUnwrap(FoodReview(libraryMeal: meal))
+        XCTAssertTrue(reopened.isPackage)
+        XCTAssertEqual(reopened.package, 500)
+        XCTAssertEqual(reopened.reviewedMeal()?.grams, 18.25)
+    }
+
+    func testProductConflictsRequireReviewAndFollowUpDoesNotReuseLookup() {
+        let web = FoodPackageProduct(name: "Demo Juice", amount: 500, unit: .ml, carbsPer100: 7.3,
+                                     sourceURL: URL(string: "https://demo.example.com/juice"))
+        let local = FoodLabelRead(basis: .init(carbs: 5, amount: 100, unit: .ml), evidence: "5 pr. 100 ml")
+        let conflict = local.combining(web)
+        XCTAssertTrue(conflict.productConflict)
+        XCTAssertNil(conflict.basis)
+        XCTAssertNil(conflict.packageAmount)
+        XCTAssertNil(FoodLabelRead().combining(web, declarationOnly: true).basis)
+        let pending = FoodLabelFollowUp(name: "Demo Juice", code: "4006381333931")
+        let retake = pending.draft(read: local, meals: [])
+        XCTAssertEqual(retake.title, "Demo Juice")
+        XCTAssertTrue(retake.needsConfirmationOfCode)
+        XCTAssertNil(retake.package)
+        XCTAssertEqual(retake.lines.first?.declaration, local.basis)
+        var another = local
+        another.barcode = "96385074"
+        let swapped = pending.draft(read: another, meals: [])
+        XCTAssertNotEqual(swapped.title, pending.name)
+        XCTAssertEqual(swapped.replacedCode, pending.code)
+        XCTAssertTrue(swapped.needsConfirmationOfCode)
+    }
+
+    func testIncompleteProductDoesNotInventCarbsOrTrustAnInvalidSource() throws {
+        let front = FoodPackageProduct(name: "Demo Protein", amount: 330, unit: .ml, carbsPer100: nil, sourceURL: nil)
+        var draft = FoodReview(label: FoodLabelRead().combining(front), meals: [])
+        draft.lines[0].quantity = "330"
+        XCTAssertEqual(draft.lines[0].unit, .ml)
+        XCTAssertNil(draft.reviewedMeal())
+        let encoded = #"{"portionVersion":1,"isolated":false,"foods":[],"product":{"name":"Demo Juice","amount":250,"unit":"ml","carbsPer100":3.5,"sourceURL":"https://demo.example.com/juice"}}"#
+        for (part, replacement) in [("https:", "http:"), ("demo.example.com", "127.0.0.1"),
+                                    ("3.5", "101"), ("250", "5500"), ("false", "true"),
+                                    ("\"ml\"", "\"portion\""), ("Version\":1", "Version\":2")] {
+            XCTAssertThrowsError(try MealAssistantRelay.recognition(Data(encoded.replacingOccurrences(of: part, with: replacement).utf8)))
+        }
+    }
+
+    func testBackLabelCanBeReadWithoutBrandAndAmbiguousRowsNeedConfirmation() throws {
+        let response = Data(#"{"portionVersion":1,"isolated":false,"foods":[],"product":{"name":"","amount":null,"unit":"g","carbsPer100":5.5,"sourceURL":null}}"#.utf8)
+        let product = try XCTUnwrap(MealAssistantRelay.recognition(response).product)
+        let followUp = FoodLabelFollowUp(name: "Demo", code: nil)
+        let back = FoodLabelRead(barcode: "96385074").combining(product, declarationOnly: true)
+        let matched = followUp.draft(read: back, meals: [])
+        XCTAssertEqual(matched.title, "Demo")
+        XCTAssertEqual(matched.lines.first?.declaration, product.basis)
+        XCTAssertTrue(matched.needsConfirmationOfCode)
+        let split = FoodLabelRead(evidence: "Kulhydrat", ambiguous: true)
+        XCTAssertNil(AutomaticMealPhoto.sharingBlock(label: split, imageBlock: nil, allowLabels: true))
+        var draft = followUp.draft(read: split.combining(product, declarationOnly: true), meals: [])
+        XCTAssertEqual(draft.title, "Demo")
+        XCTAssertNil(draft.label.basis)
+        XCTAssertNil(draft.lines.first?.declaration)
+        draft.confirmPanel()
+        XCTAssertEqual(draft.lines.first?.declaration, product.basis)
+        XCTAssertNil(draft.reviewedMeal())
+        XCTAssertNil(FoodLabelRead(ambiguous: true).combining(product).panelToConfirm)
+    }
+
+    func testExistingMealConsentDoesNotSilentlyEnableLabels() throws {
+        let legacy = Data(#"{"host":"demo.example.com","pass":"\#(pass)","autoPhotos":true}"#.utf8)
+        let older = try JSONDecoder().decode(MealAssistantRelay.self, from: legacy)
+        XCTAssertTrue(older.recognizesAutomatically)
+        XCTAssertFalse(older.applyingPhotoConsent(older).includesLabels)
+        let sample = MealAssistantRelay.Input.photo(Data([255, 216, 255]))
+        XCTAssertNil(try older.request(sample).value(forHTTPHeaderField: "X-Meal-Products"))
+        XCTAssertEqual(try older.request(sample, explicitLookup: true).value(forHTTPHeaderField: "X-Meal-Products"), "1")
+        let optedIn = older.usingAutomaticPhotos(true)
+        XCTAssertEqual(try optedIn.request(sample, declarationOnly: true).value(forHTTPHeaderField: "X-Meal-Products"), "label")
+        XCTAssertTrue(try JSONDecoder().decode(MealAssistantRelay.self, from: JSONEncoder().encode(optedIn)).includesLabels)
+        var attempt = AutomaticMealPhoto()
+        let id = UUID()
+        var label = FoodLabelRead(barcode: "4006381333931", preventAutomaticSharing: true)
+        XCTAssertFalse(attempt.begin(id: id, server: older, label: label, pendingCode: nil, imageBlock: nil))
+        XCTAssertFalse(attempt.begin(id: id, server: optedIn, label: label, pendingCode: nil, imageBlock: "Ansigt"))
+        XCTAssertTrue(attempt.begin(id: id, server: optedIn, label: label, pendingCode: nil, imageBlock: nil))
+        XCTAssertFalse(attempt.begin(id: id, server: optedIn, label: label, pendingCode: nil, imageBlock: nil))
+        label.sharingBlock = "Privat tekst"
+        XCTAssertFalse(attempt.begin(id: UUID(), server: optedIn, label: label, pendingCode: nil, imageBlock: nil))
+    }
+
     func testOneAutomaticAttemptPerPhotoAndOnlyAfterLocalChecks() throws {
         var attempt = AutomaticMealPhoto()
         let manual = try XCTUnwrap(MealAssistantRelay(host: "demo.example.com", pass: pass))
@@ -358,6 +463,8 @@ import XCTest
         let pixels = Data([255, 216, 255]) + Data(repeating: 255, count: 749_997)
         let request = try relay.request(.photo(pixels))
         XCTAssertEqual(request.value(forHTTPHeaderField: "X-Meal-Portions"), "1")
+        XCTAssertEqual(try relay.usingAutomaticPhotos(true).request(.photo(pixels)).value(forHTTPHeaderField: "X-Meal-Products"), "1")
+        XCTAssertNil(try relay.request(.question("ping")).value(forHTTPHeaderField: "X-Meal-Products"))
         let reference = try XCTUnwrap(request.value(forHTTPHeaderField: "X-Meal-Request-ID"))
         XCTAssertNotNil(UUID(uuidString: reference))
         XCTAssertNotEqual(try relay.request(.photo(pixels)).value(forHTTPHeaderField: "X-Meal-Request-ID"), reference)

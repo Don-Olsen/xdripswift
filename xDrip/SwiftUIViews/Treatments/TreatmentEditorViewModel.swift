@@ -1679,17 +1679,7 @@ struct PenDoseScenarioForecast {
         guard let units = parsedUnits, let carbs = parsedCarbs, units > 0 || carbs > 0 else {
             return "Indtast kulhydrater eller insulin"
         }
-        let insulin = units > 0 ? "\(PenDoseDisplayFormatter.number(units, maxDecimals: 15)) E" : nil
-        let food = carbs > 0 && reminderMealUUID == nil
-            ? "\(PenDoseDisplayFormatter.carbs(carbs)) g" : nil
-        if isPlannedMeal, let food {
-            let time = plannedDate.formatted(date: .omitted, time: .shortened)
-            return insulin.map { "Log \($0) · planlæg \(food) kl. \(time)" }
-                ?? "Planlæg \(food) · kl. \(time)"
-        }
-        if let insulin, let food { return "Log \(food) kulhydrat og \(insulin) insulin" }
-        if let insulin { return "Log \(insulin) insulin" }
-        return "Log kun mad · \(food ?? "") kulhydrat"
+        return Registration.actionTitle(carbs: carbs, units: units, date: isPlannedMeal ? plannedDate : nil)
     }
     var canLog: Bool {
         logValidationMessage == nil
@@ -1706,15 +1696,20 @@ struct PenDoseScenarioForecast {
         let originalText: String
 
         var title: String {
-            let dose = "\(PenDoseDisplayFormatter.insulinInput(units)) E"
-            let food = "\(PenDoseDisplayFormatter.carbs(carbs)) g"
+            Self.actionTitle(carbs: carbs, units: units, date: date)
+        }
+
+        /// Describe the pending action. Only a separate confirmation may speak for the user.
+        static func actionTitle(carbs: Double, units: Double, date: Date?) -> String {
+            let dose = "\(PenDoseDisplayFormatter.insulinInput(units)) E insulin"
+            let food = "\(PenDoseDisplayFormatter.carbs(carbs)) g kulhydrat"
             if let date {
                 let plan = "Planlæg \(food) kl. \(date.formatted(date: .omitted, time: .shortened))"
-                return units > 0 ? "Jeg har taget \(dose)\n\(plan)" : plan
+                return units > 0 ? "Registrér \(dose)\n\(plan)" : plan
             }
             if units == 0 { return "Registrér \(food) uden insulin" }
-            if carbs == 0 { return "Jeg har taget \(dose)" }
-            return "Jeg har spist \(food) og taget \(dose)"
+            if carbs == 0 { return "Registrér \(dose)" }
+            return "Registrér \(food)\nog \(dose)"
         }
     }
 

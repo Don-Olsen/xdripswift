@@ -1481,8 +1481,8 @@ struct PenDoseCalculatorScreen: View {
                 recommendation
                 Divider()
             }
-            input("Insulin taget", unit: "E", text: $viewModel.insulinToLogText, field: .insulin,
-                  accessibilityTitle: "Insulin, jeg allerede har taget, i enheder")
+            input("Insulin til registrering", unit: "E", text: $viewModel.insulinToLogText, field: .insulin,
+                  accessibilityTitle: "Insulin til registrering, i enheder")
             if viewModel.isReviewCurrent, let details = viewModel.calculationDetails {
                 if viewModel.canCopySuggestion, let percent = details.pizzaPercentageNow,
                    let minutes = details.pizzaReminderMinutes {
@@ -1502,7 +1502,7 @@ struct PenDoseCalculatorScreen: View {
                 }
             }
             if viewModel.canCopySuggestion, let details = viewModel.calculationDetails, details.cobGrams > 0 {
-                Text("Fra tidligere mad indgår ca. \(PenDoseDisplayFormatter.number(details.cobGrams, maxDecimals: 1)) g kulhydrat.")
+                Text("Forslaget medregner ca. \(PenDoseDisplayFormatter.number(details.cobGrams, maxDecimals: 1)) g kulhydrat fra tidligere måltider. De registreres ikke igen.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .accessibilityIdentifier("calculator.combinedCarbohydrates")
             }
@@ -1604,7 +1604,7 @@ struct PenDoseCalculatorScreen: View {
                         .background(Color.accentColor.opacity(0.14), in: Capsule())
                 }
                 .buttonStyle(.borderless)
-                .accessibilityHint("Kopierer forslaget til insulin. Du kan ændre mængden før Log.")
+                .accessibilityHint("Kopierer forslaget til insulinfeltet. Du kan rette dosis før registrering.")
             }
         }
     }
@@ -1721,7 +1721,7 @@ struct PenDoseCalculatorScreen: View {
     private var logConfirmationTitle: String {
         guard let draft = viewModel.confirmationDraft else { return "Bekræft registrering" }
         if draft.insulinUnits == 0 {
-            return "Registrér \(PenDoseDisplayFormatter.carbs(draft.carbohydrateGrams)) g uden insulin?"
+            return "Registrér \(PenDoseDisplayFormatter.carbs(draft.carbohydrateGrams)) g kulhydrat uden insulin?"
         }
         return "Bekræft taget insulin"
     }
@@ -1796,6 +1796,8 @@ struct PenDoseCalculatorScreen: View {
                     register(food, allowDose: false, onlyFood: true)
                 }
                 .buttonStyle(.borderless)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("calculator.logOnlyFood")
             }

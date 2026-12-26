@@ -1,3 +1,10 @@
+### Madfoto og Bolus efter 4416 · 26. december 2026
+
+- Med tilvalget i [OpenAI-forbindelse](OPENAI-OG-PROGNOSE.md) genkendes også emballage og næringsdeklarationer. En tidligere godkendelse af automatisk madgenkendelse udvides først efter et nyt valg. Stregkoder og kontroller for private oplysninger behandles fortsat lokalt før afsendelse.
+- Én tydelig mærkevare uden synlig deklaration kan give et separat opslag på producentens side med kildelink. Et foto af bagsiden kan supplere navnet uden endnu et webopslag. Tjek altid variant og enhed. Hel, halv og egen portion er aktive valg. Appen beregner selv kulhydrat og viser, hvad der registreres i Bolus. Ingen ændring af dosisberegning, alarmer eller behandlingshistorik.
+- Den private server er opdateret. Gamle og nye autentificerede forbindelsesprøver bestod over HTTPS. Alle 42 Node-tests bestod lokalt, heraf 36 tests af server og protokol også i den isolerede servercontainer. Et kunstigt forsidebillede gav produktnavnet. Første opslag savnede næringsværdier. Et nyt opslag med samme navn kunne åbne producentens side og gav korrekt kilde, volumen og kulhydrat pr. 100 ml. Det er én prøve, ingen måling af træfsikkerhed.
+- Lokal test efter rettelse af varenavn ved genåbning uden stregkode bestod med 2.527 af 2.527 XCTest, ingen udeladt, samt Python-kontroller og begge simulatorbuilds. Skærmbilleder af portionsvalg og Bolus er gennemgået. Fysisk test mangler med en telefon efter opgradering, front og bagside af flere produkter samt kontrol af billeddeling, kildelink, portionsvalg og gemt vare. Åbne sager fra tidligere udgivelser står nedenfor.
+
 <!-- testflight-7.1.1-4416:start -->
 ### TestFlight 7.1.1 (4416)
 

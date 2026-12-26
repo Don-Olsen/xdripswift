@@ -30,12 +30,20 @@ vurdering uden at overføre mængden eller registrere noget.
 Tryk på billedet for at se det større. Under **Madfoto → Genkendelse**
 kan du tilvælge [automatisk genkendelse med OpenAI](OPENAI-OG-PROGNOSE.md).
 Når der står **OpenAI · Auto** i kameraet, skal du blot tage et foto
-og vente på måltidet. Appen finder varerne, slår dem op på telefonen og
+og vente på måltidet. Appen finder varerne med OpenAI og
 beregner kulhydrat for de portioner, den kan vurdere. Du kan rette en
 vare eller dens vægt direkte i måltidet. Tjek resultatet, før du logger.
 **Indtast selv** afbryder genkendelsen. Er billedet allerede sendt,
 kan det ikke trækkes tilbage. Tryk på **OpenAI · Auto** for at ændre
 tilvalget. Uden automatisk genkendelse kan du vælge **Send foto til OpenAI**.
+
+For en mærkevare kan du starte med forsiden. OpenAI kan læse en synlig
+deklaration eller foreslå næringsindhold fra producentens side med et
+link til kilden. Kontrollér navn, variant og tal pr. 100 g eller 100 ml.
+Tryk **Hel** eller **Halv**, når pakningsstørrelsen er kendt, eller
+skriv din egen mængde. Pakningens vægt bliver aldrig automatisk din
+portion. Med **Scan næringsdeklaration** kan du supplere navnet med
+et foto af bagsiden. Kontrollér altid, at billederne viser samme vare.
 
 **AI-skøn** angiver den samlede spiselige vægt for den viste vare, også
 når der er flere stykker. Tryk på gram for at rette vægten. Tryk på
@@ -253,11 +261,12 @@ bevares. Tidligere insulin og spisetid kopieres ikke.
 **Gentag** på Hjem viser én tidligere, navngivet portion og gram kulhydrat.
 Genvejen vises kun, når der er en egnet portion og plads til den aktuelle
 handling. En besked om hurtige kulhydrater har forrang.
-Tryk på måltidet for at åbne en ny kladde. Kontrollér mængderne og tryk
-**Log**, når de passer. Et ændret grundlag kræver et nyt eftersyn.
-Den tidligere insulindosis bliver aldrig kopieret med. Hvis der allerede
-står insulin i feltet, kan du vælge **Log kun mad** og bekræfte mængden
-af kulhydrat, før maden bliver gemt.
+Tryk på måltidet for at åbne en ny kladde. Kontrollér mængderne på
+**Registrér**. Knappen viser, hvad der bliver gemt. Et ændret grundlag
+kræver et nyt eftersyn. Den tidligere insulindosis kopieres aldrig med.
+Hvis der allerede står insulin i feltet, kan du vælge **Registrér …
+g kulhydrat uden insulin** og bekræfte mængden. Aktivt kulhydrat fra
+tidligere måltider bliver aldrig registreret igen via den nye knap.
 
 Ved genbrug kan du se, hvordan mængderne i den gemte portion blev bestemt.
 Fold ingredienserne ud ved flere varer. Et gemt fotoskøn er stadig et skøn.
@@ -326,8 +335,12 @@ overse noget. Hvis et foto blokeres, kan du vælge **Beskær foto** og
 derefter **Send foto til OpenAI**. Appen tjekker udsnittet igen.
 
 En mælkekarton med lidt tekst eller en lille stregkode i baggrunden
-behøver ikke stoppe et madfoto. En tydelig næringsdeklaration eller
-produktkode i fokus behandles på telefonen. Ved forskellige stregkoder
+behøver ikke stoppe et madfoto. Telefonen kontrollerer altid billedet
+før deling. Den tidligere indstilling for automatisk genkendelse lader
+fortsat tydelige etiketter og produktkoder blive på telefonen, indtil
+du vælger **Aktivér vareopslag og etiketter** og **Gem**. Med tilvalget
+kan OpenAI også se disse fotos. Et særskilt webopslag kan få et varenavn
+og evt. den synlige størrelse med enhed. Ved forskellige stregkoder
 eller tvivl om koden skal du tage et billede af én vare ad gangen.
 
 ## Prøve på en fysisk iPhone

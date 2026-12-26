@@ -396,7 +396,7 @@ import SwiftUI
         XCTAssertEqual(vm.carbohydratesText, "12")
         XCTAssertFalse(vm.usesAutomaticMealDose)
         XCTAssertTrue(vm.canLog)
-        XCTAssertEqual(vm.logButtonTitle, "Log kun mad · 12 g kulhydrat")
+        XCTAssertEqual(vm.logButtonTitle, "Registrér 12 g kulhydrat uden insulin")
         vm.includeInsulin()
         XCTAssertTrue(vm.usesAutomaticMealDose)
         XCTAssertFalse(vm.canLogFromReview)

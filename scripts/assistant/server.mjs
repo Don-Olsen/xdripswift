@@ -36,7 +36,7 @@ export function listen({ RELAY_TOKEN, OPENAI_API_KEY, RELAY_CONTAINER }, port = 
     try {
       const headers = new Headers();
       for (const key of ["authorization", "content-type", "content-length", "content-encoding",
-                         "x-meal-portions", "x-meal-request-id"]) {
+                         "x-meal-portions", "x-meal-products", "x-meal-request-id"]) {
         if (req.headers[key] !== undefined) headers.set(key, req.headers[key]);
       }
       // The TLS proxy overwrites X-Forwarded-Proto. Never construct a URL from Host.
@@ -46,11 +46,12 @@ export function listen({ RELAY_TOKEN, OPENAI_API_KEY, RELAY_CONTAINER }, port = 
       });
       const response = await relay.fetch(request, env);
       res.statusCode = response.status;
+      if (response.headers.get("x-meal-products") === "1") res.setHeader("X-Meal-Products", "1");
       res.end(await response.text());
     } catch { reject(502); }
   });
   server.maxConnections = 32;
-  server.setTimeout(25_000);
+  server.setTimeout(30_000); // The optional product lookup follows a 15 s photo call with a 10 s cap.
   // Only for a private container network with no published port.
   return server.listen(port, RELAY_CONTAINER === "1" ? "0.0.0.0" : "127.0.0.1");
 }

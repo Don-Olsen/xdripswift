@@ -2956,12 +2956,15 @@ private actor DelayedPenDoseSnapshotFeed {
         defer { model.stop() }
         model.insulinToLogText = "0"
         model.carbohydratesText = "20"
-        XCTAssertEqual(model.logButtonTitle, "Log kun mad · 20 g kulhydrat")
-        model.insulinToLogText = "2"
-        let units = PenDoseDisplayFormatter.insulin(2)
-        XCTAssertEqual(model.logButtonTitle, "Log 20 g kulhydrat og \(units) E insulin")
+        XCTAssertEqual(model.logButtonTitle, "Registrér 20 g kulhydrat uden insulin")
+        XCTAssertEqual(model.registration(allowDose: true)?.title, model.logButtonTitle)
+        model.insulinToLogText = "2,5"
+        XCTAssertEqual(model.logButtonTitle, "Registrér 20 g kulhydrat\nog 2,5 E insulin")
+        XCTAssertEqual(model.registration(allowDose: true)?.title, model.logButtonTitle)
         model.carbohydratesText = ""
-        XCTAssertEqual(model.logButtonTitle, "Log \(units) E insulin")
+        XCTAssertEqual(model.logButtonTitle, "Registrér 2,5 E insulin")
+        XCTAssertEqual(model.registration(allowDose: false)?.title, model.logButtonTitle)
+        XCTAssertNil(model.confirmationDraft)
         model.insulinToLogText = "?"
         XCTAssertFalse(model.canLog)
         XCTAssertEqual(model.logButtonTitle, model.logValidationMessage)
@@ -3011,7 +3014,11 @@ private actor DelayedPenDoseSnapshotFeed {
         XCTAssertEqual(suggestion, details.suggestedNowUnits)
         XCTAssertEqual(viewModel.plannedDate, planned)
         XCTAssertTrue(viewModel.canLog)
-        XCTAssertTrue(viewModel.logButtonTitle.contains("planlæg"))
+        let time = planned.formatted(date: .omitted, time: .shortened)
+        let plan = "Planlæg 45 g kulhydrat kl. \(time)"
+        XCTAssertEqual(viewModel.logButtonTitle, "Registrér \(PenDoseDisplayFormatter.insulinInput(suggestion)) E insulin\n\(plan)")
+        XCTAssertEqual(viewModel.registration(allowDose: true)?.title, viewModel.logButtonTitle)
+        XCTAssertEqual(PenDoseCalculatorViewModel.Registration.actionTitle(carbs: 45, units: 0, date: planned), plan)
         viewModel.insulinToLogText = "1"
         viewModel.chooseMealSplit(false)
         await viewModel.calculate()
@@ -3288,6 +3295,7 @@ private actor DelayedPenDoseSnapshotFeed {
         XCTAssertTrue(model.insulinToLogText.isEmpty)
         let shown = try XCTUnwrap(model.registration(allowDose: true))
         XCTAssertTrue(shown.isProposal)
+        XCTAssertEqual(shown.title, "Registrér 45 g kulhydrat\nog \(PenDoseDisplayFormatter.insulinInput(shown.units)) E insulin")
         XCTAssertEqual(model.requestRegistration(shown, allowDose: true), .save)
         XCTAssertEqual(model.confirmationDraft?.insulinUnits, shown.units)
         XCTAssertEqual(model.confirmationDraft?.carbohydrateGrams, 45)
@@ -3307,12 +3315,14 @@ private actor DelayedPenDoseSnapshotFeed {
         model.cancelLogConfirmation()
         model.insulinToLogText = "1"
         let omit = try XCTUnwrap(model.registration(allowDose: false, onlyFood: true))
+        XCTAssertEqual(omit.title, "Registrér 30 g kulhydrat uden insulin")
         XCTAssertEqual(model.requestRegistration(omit, allowDose: false, onlyFood: true), .confirm)
         XCTAssertEqual(model.confirmationDraft?.insulinUnits, 0)
         XCTAssertEqual(model.insulinToLogText, "1")
         model.cancelLogConfirmation()
         let entered = try XCTUnwrap(model.registration(allowDose: true))
         XCTAssertFalse(entered.isProposal)
+        XCTAssertEqual(entered.title, "Registrér 30 g kulhydrat\nog 1,0 E insulin")
         XCTAssertEqual(model.requestRegistration(entered, allowDose: true), .confirm)
         XCTAssertEqual(model.confirmationDraft?.insulinUnits, 1)
         model.cancelLogConfirmation()
@@ -3330,6 +3340,7 @@ private actor DelayedPenDoseSnapshotFeed {
         let action = try XCTUnwrap(model.registration(allowDose: true))
         XCTAssertFalse(action.isProposal)
         XCTAssertEqual(action.units, 0)
+        XCTAssertEqual(action.title, "Registrér 30 g kulhydrat uden insulin")
         XCTAssertEqual(model.requestRegistration(action, allowDose: true), .save)
         XCTAssertEqual(model.confirmationDraft?.insulinUnits, 0)
         model.cancelLogConfirmation()

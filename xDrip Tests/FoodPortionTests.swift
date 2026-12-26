@@ -505,7 +505,7 @@ import SwiftUI
         draft.unresolved = false
         draft.lines[0].quantity = ""
         XCTAssertTrue(draft.companionFoods(in: [meal]).isEmpty)
-        XCTAssertEqual(draft.nextStep, "Skriv den mængde, du spiser")
+        XCTAssertEqual(draft.nextStep, "Vælg eller skriv din mængde")
         draft.lines[0].quantity = "200"
         draft.lines[0].carbs = "6"
         XCTAssertTrue(draft.companionFoods(in: [meal]).isEmpty)

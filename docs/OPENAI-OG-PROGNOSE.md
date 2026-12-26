@@ -10,8 +10,10 @@ virker lokalt.
 1. Åbn **Madfoto → Genkendelse**. Indsæt den private opsætningskode
    eller angiv servernavn og kode separat. Tjek servernavnet.
 2. Slå **Genkend mad automatisk** til, hvis dine nye madfotos må deles
-   med OpenAI via din server. Tryk **Gem**. Tidligere forbindelser kræver
-   samme tilvalg. Appen tjekker forbindelsen med en fast testbesked
+   med OpenAI via din server. Tryk **Gem**. Ser du **Aktivér vareopslag**
+   i kameraet, dækker din tidligere tilladelse kun almindelige madfotos.
+   Tryk på knappen, vælg **Aktivér vareopslag og etiketter** og tryk
+   **Gem** én gang. Appen tjekker forbindelsen med en fast testbesked
    uden foto, før den gemmer tilvalget og serverkoden i telefonens nøglering.
 3. Tag eller vælg et billede. Gennemgå kladden og ret mængderne.
    Tryk **OpenAI · Auto** i kameraet for at slå deling fra eller fjerne
@@ -20,14 +22,22 @@ virker lokalt.
 - **Madfoto** sender en ny JPEG uden originalfilens metadata. Telefonen
   tjekker først for ansigter, private dokumenter og følsom tekst. Ved
   en pause kan du vælge **Beskær foto**, gennemgå udsnittet og selv
-  vælge at sende det. Udsnittet kontrolleres igen. Etiketter og
-  stregkoder i fokus læses på telefonen. Tekst eller en lille
+  vælge at sende det. Udsnittet kontrolleres igen. Med vareopslag kan
+  billedet også vise en næringsdeklaration eller stregkode. Tekst eller en lille
   produktstregkode i baggrunden stopper ikke i sig selv et madfoto.
   Kontrollen kan overse noget. Undgå altid private oplysninger i billedet.
+- **Emballage** kan fotograferes fra forsiden. Hvis én mærkevare og
+  variant er tydelig, kan serveren lave ét ekstra betalt opslag med
+  OpenAIs websøgning. Opslaget får kun det foreslåede varenavn og evt.
+  pakningsstørrelse med enhed. Tryk på linket i kladden for at tjekke
+  kilden. Modellen kan fejllæse en side eller finde en anden variant.
+  Ved tvivl kan du vælge **Scan næringsdeklaration**. Dette foto
+  bruges kun til aflæsning, uden nyt webopslag. Vælg **Hel**, **Halv**
+  eller skriv **Min portion**. Kontrollér enheden på din emballage.
 - **Svar fra OpenAI** giver én kladde. OpenAI kan foreslå navne, antal
   og samlet spiselig vægt. Antallet ganges aldrig på den samlede vægt.
   Kulhydrat beregnes på telefonen fra en valgt vare, Frida eller en
-  bekræftet deklaration. LiDAR kan supplere vægten ved én afgrænset
+  kontrolleret produktværdi. LiDAR kan supplere vægten ved én afgrænset
   vare med kendt massefylde og god dybde. Ved tydelig uenighed kan
   du vælge mellem skønnene eller skrive vægten. Intet logges automatisk.
 - **Prøv igen** bruger billedet fra den åbne kladde. Ved udfald eller

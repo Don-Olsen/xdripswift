@@ -15,7 +15,10 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
     }
     // Missing in older Keychain records. A manual connection never implies consent.
     private var autoPhotos: Bool?
+    // Older versions explicitly kept barcodes and nutrition panels local.
+    private var autoLabels: Bool?
     var recognizesAutomatically: Bool { autoPhotos == true }
+    var includesLabels: Bool { recognizesAutomatically && autoLabels == true }
 
     init?(host: String, pass: String) {
         let domain = host.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -47,17 +50,22 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         }
         self = relay
         autoPhotos = try fields.decodeIfPresent(Bool.self, forKey: .autoPhotos)
+        autoLabels = try fields.decodeIfPresent(Bool.self, forKey: .autoLabels)
     }
 
     func usingAutomaticPhotos(_ value: Bool) -> Self {
         var copy = self
         copy.autoPhotos = value
+        copy.autoLabels = value
         return copy
     }
 
     // The setup form may change the destination or credential after the user opts in.
     func applyingPhotoConsent(_ approved: Self?) -> Self {
-        usingAutomaticPhotos(approved == usingAutomaticPhotos(true))
+        guard let approved, approved.host == host, approved.pass == pass, approved.recognizesAutomatically else {
+            return usingAutomaticPhotos(false)
+        }
+        return approved
     }
 
     private static var key: [String: Any] {
@@ -97,7 +105,8 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         case question(String)
     }
 
-    func request(_ input: Input, reference: UUID? = nil) throws -> URLRequest {
+    func request(_ input: Input, reference: UUID? = nil, declarationOnly: Bool = false,
+                 explicitLookup: Bool = false) throws -> URLRequest {
         guard let url = URL(string: "https://\(host)/v1/assist") else { throw URLError(.badURL) }
         var body: [String: String]
         switch input {
@@ -109,7 +118,7 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
                   text.utf8.count <= 300 else { throw URLError(.badURL) }
             body = ["question": text]
         }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30)
         req.httpMethod = "POST"
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
@@ -117,6 +126,9 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if case .photo = input {
             req.setValue("1", forHTTPHeaderField: "X-Meal-Portions")
+            if includesLabels || explicitLookup {
+                req.setValue(declarationOnly ? "label" : "1", forHTTPHeaderField: "X-Meal-Products")
+            }
             req.setValue((reference ?? UUID()).uuidString, forHTTPHeaderField: "X-Meal-Request-ID")
         }
         req.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization")
@@ -130,13 +142,15 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         }
     }
 
-    func send(_ input: Input, automaticPhoto: Bool = false, reference: UUID? = nil) async throws -> Data {
+    func send(_ input: Input, automaticPhoto: Bool = false, reference: UUID? = nil,
+              declarationOnly: Bool = false, explicitLookup: Bool = false) async throws -> Data {
         try Task.checkCancellation()
         if automaticPhoto {
             guard case .photo = input, recognizesAutomatically else { throw URLError(.userAuthenticationRequired) }
         }
         guard Self.read() == self else { throw URLError(.userAuthenticationRequired) }
-        return try await perform(input, timeout: automaticPhoto ? 20 : 30, reference: reference)
+        return try await perform(input, timeout: 30, reference: reference, declarationOnly: declarationOnly,
+                                 explicitLookup: !automaticPhoto && explicitLookup)
     }
 
     // Verify the exact destination and credential before the first automatic photo.
@@ -149,7 +163,8 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         }
     }
 
-    private func perform(_ input: Input, timeout: TimeInterval, reference: UUID? = nil) async throws -> Data {
+    private func perform(_ input: Input, timeout: TimeInterval, reference: UUID? = nil,
+                         declarationOnly: Bool = false, explicitLookup: Bool = false) async throws -> Data {
         try Task.checkCancellation()
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -158,7 +173,8 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         config.timeoutIntervalForResource = timeout
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (bytes, response) = try await session.bytes(for: request(input, reference: reference))
+        let req = try request(input, reference: reference, declarationOnly: declarationOnly, explicitLookup: explicitLookup)
+        let (bytes, response) = try await session.bytes(for: req)
         if let http = response as? HTTPURLResponse {
             if http.statusCode == 401 { throw URLError(.userAuthenticationRequired) }
             if [408, 504].contains(http.statusCode) { throw URLError(.timedOut) }
@@ -186,11 +202,21 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         let foods: [Suggestion]
         let isolated: Bool
         let portionVersion: Int?
+        let product: FoodPackageProduct?
     }
 
-    /// Only the negotiated schema may supply a visible total. Nutrients are always local.
     static func items(_ data: Data) throws -> [FoodPlateItem] {
+        try recognition(data).items
+    }
+
+    /// A single packaged product and a plate are mutually exclusive responses.
+    static func recognition(_ data: Data) throws -> (items: [FoodPlateItem], product: FoodPackageProduct?) {
         let result = try JSONDecoder().decode(PhotoResult.self, from: data)
+        if let product = result.product {
+            guard result.portionVersion == 1, result.foods.isEmpty, !result.isolated, product.valid
+            else { throw FoodPlateRecognition.Failure.inconclusive }
+            return ([], product)
+        }
         var items = try FoodPlateRecognition.validated(result.foods.map { ($0.name, nil) }, names: [])
         var seen = Set<Int>()
         for index in items.indices {
@@ -209,7 +235,7 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
             items[index].isolatedOnFlatSurface = result.foods.count == 1 && result.isolated &&
                 !suggestion.uncertain && !suggestion.partial && (items[index].count ?? 1) == 1
         }
-        return items
+        return (items, nil)
     }
 
     static func horizon(_ data: Data) throws -> Int? {
@@ -253,8 +279,13 @@ struct RelaySetup: View {
                         set: { approved = $0 ? candidate?.usingAutomaticPhotos(true) : nil }
                     ))
                     .disabled(candidate == nil)
+                    if configured?.recognizesAutomatically == true, configured?.includesLabels == false {
+                        Button("Aktivér vareopslag og etiketter") {
+                            approved = candidate?.usingAutomaticPhotos(true)
+                        }
+                    }
                 } footer: {
-                    Text("Når du slår det til, sender Madfoto automatisk de måltidsbilleder, du tager eller vælger, via din server til OpenAI. Undgå private oplysninger i billedet. Kun billedet deles, uden metadata. Du tjekker selv kladden før logning.")
+                    Text("Når du slår det til, sendes madfotos, også emballage og etiketter, via din server til OpenAI uden billedmetadata. For en mærkevare kan OpenAI slå produktnavnet op på nettet. Undgå private oplysninger. Tjek variant, næringsindhold og portion før registrering.")
                 }
                 if let server, !changing {
                     MealPhotoProbe(server: server)
@@ -560,6 +591,9 @@ struct MealPhotoAssistant: View {
                     Button("Beskær foto") { cropping = true }
                 } else if server != nil {
                     Button(status == .manual ? "Send foto til OpenAI" : "Prøv igen") { work = UUID() }
+                    if server?.includesLabels != true {
+                        Text("OpenAI kan slå varenavnet op på nettet.").font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 if server == nil || details {
                     Button("OpenAI-forbindelse") { setup = true }
@@ -616,7 +650,7 @@ struct MealPhotoAssistant: View {
         status = .checking
         async let privacy = FoodPlateRecognition.sharingBlock(image)
         let label = try? await FoodLabelReader.read(jpeg)
-        let reason = await AutomaticMealPhoto.sharingBlock(label: label, imageBlock: privacy)
+        let reason = await AutomaticMealPhoto.sharingBlock(label: label, imageBlock: privacy, allowLabels: true)
         guard !Task.isCancelled, id == work else { return }
         guard reason == nil, let label else {
             status = .blocked(reason ?? "Kontrollen af billedet mislykkedes."); return
@@ -624,19 +658,23 @@ struct MealPhotoAssistant: View {
         status = .sending
         reference = id
         let result = await AutomaticMealPhoto.recognize {
-            try await server.send(.photo(jpeg), reference: id)
+            try await server.send(.photo(jpeg), reference: id, declarationOnly: label.evidence != nil,
+                                  explicitLookup: true)
         }
         guard !Task.isCancelled, id == work else { return }
         duration = Date().timeIntervalSince(start)
         status = result.status
         guard result.status == .received else { return }
-        let new = AutomaticMealPhoto.draft(label: label, meals: meals, items: result.items, depth: depth)
+        let new = AutomaticMealPhoto.draft(label: label.combining(result.product), meals: meals,
+                                          items: result.items, depth: depth)
         guard previous == MealPhotoSnapshot(draft) else {
             message = "Dine rettelser er bevaret. Tryk på status for at prøve igen."
             return
         }
         if previous.blank {
             draft = new
+        } else if new.isPackage {
+            message = "Dine rettelser er bevaret. Brug kameraet ved Tilføj ingrediens for at tilføje en vare."
         } else if let combined = draft.appendingNewItems(from: new) {
             merge = Merge(expected: previous, proposed: combined)
         } else {

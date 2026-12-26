@@ -25,7 +25,7 @@ node --test test-relay.mjs test-server.mjs
 2. Brug en HTTPS-proxy på samme maskine. Videresend kun den præcise
    sti `/v1/assist` til `http://127.0.0.1:8787/v1/assist`. Overskriv
    `X-Forwarded-Proto` med `https` efter TLS. Bevar `Authorization` og
-   de valgfrie felter `X-Meal-Portions` og `X-Meal-Request-ID` i forespørgslen.
+   de valgfrie felter `X-Meal-Portions`, `X-Meal-Products` og `X-Meal-Request-ID`.
    Slå cache, adgangslog og lagring af indhold fra. Begræns størrelsen
    til 1.000.100 byte og afvis øvrig trafik. Den lokale proces tillader
    ti godkendte kald pr. rullende minut. Tælleren nulstilles ved genstart.
@@ -136,6 +136,21 @@ af et mellemrum og relayets adgangskode samt `Content-Type: application/json`.
   med `null`. Der sendes stadig kun ét billede. Klienter uden dette
   versionsvalg får det oprindelige svar uden mængder. Serveren beregner
   hverken kulhydrat eller insulin.
+- Med portionsvalg og `X-Meal-Products: 1` kan én emballeret vare
+  give `foods: []`, `isolated: false` og `product` med `name`, `amount`,
+  `unit`, `carbsPer100` og `sourceURL`. Ukendte værdier er `null`.
+  Et tomt navn kræver en tydelig deklaration. Appen registrerer aldrig
+  en pakningsstørrelse som spist uden et portionsvalg.
+- En mærkevare med tydelig variant uden synlig deklaration kan udløse
+  ét særskilt betalt kald til [OpenAIs websøgning](https://developers.openai.com/api/docs/guides/tools-web-search/).
+  Kaldet modtager kun filtreret produktnavn og evt. størrelse med enhed.
+  Højst tre værktøjshandlinger tillader søgning og læsning af kilden.
+  Kildelinket kræver en HTTPS-adresse fra søgeresultatet eller et citat.
+  Tal og variant er stadig modelforslag. Ved manglende belæg, fejl eller
+  timeout bortfalder netforslaget. Billedkaldet har 15 sekunder, opslaget
+  har yderligere 10 sekunder. `X-Meal-Products: label` aflæser kun fotoet.
+  Et godkendt `ping` med `X-Meal-Products: 1` returnerer samme svarheader
+  på en opdateret server. Ingen billeddata eller modelkald er nødvendige.
 - `question` er et kort dansk spørgsmål på højst 300 UTF-8-byte.
   Svaret har kun `minutes` med 0, 30, 60 eller 120. Nul betyder intet
   sikkert opslag. Kun et snævert udvalg af prognosespørgsmål genkendes.

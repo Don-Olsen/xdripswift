@@ -34,35 +34,40 @@ struct AutomaticMealPhoto {
 
     private var attempted: UUID?
 
-    static func sharingBlock(label: FoodLabelRead?, imageBlock: String?) -> String? {
+    static func sharingBlock(label: FoodLabelRead?, imageBlock: String?, allowLabels: Bool = false) -> String? {
         if let imageBlock { return imageBlock }
         guard let label else { return "Billedet kunne ikke kontrolleres." }
         if let reason = label.sharingBlock { return reason }
-        if label.preventAutomaticSharing { return "Billedet kan indeholde private oplysninger." }
-        if label.barcode != nil || label.basis != nil || label.ambiguous || label.evidence != nil {
-            return "Etiketten læses på din iPhone."
+        if label.isPackage {
+            guard allowLabels, !label.ambiguous || label.uncertainPanel,
+                  label.barcode.map({ FoodLabelReader.normalizedBarcode($0) == $0 }) ?? true,
+                  label.evidence == nil || label.basis != nil || label.uncertainPanel else { return "Etiketten læses på din iPhone." }
+            return nil
         }
+        if label.preventAutomaticSharing { return "Billedet kan indeholde private oplysninger." }
         return nil
     }
 
     mutating func begin(id: UUID, server: MealAssistantRelay?, label: FoodLabelRead?,
                         pendingCode: String?, imageBlock: String?) -> Bool {
-        guard attempted != id, server?.recognizesAutomatically == true, pendingCode == nil,
-              Self.sharingBlock(label: label, imageBlock: imageBlock) == nil else { return false }
+        guard attempted != id, let server, server.recognizesAutomatically,
+              pendingCode == nil || (server.includesLabels && label?.isDeclarationRetake == true),
+              Self.sharingBlock(label: label, imageBlock: imageBlock, allowLabels: server.includesLabels) == nil else { return false }
         attempted = id
         return true
     }
 
     /// The relay is the only source of food names. Never map invalid or empty replies to a local guess.
-    static func recognize(send: () async throws -> Data) async -> (items: [FoodPlateItem], status: Status) {
+    static func recognize(send: () async throws -> Data) async -> (items: [FoodPlateItem], status: Status, product: FoodPackageProduct?) {
         do {
             try Task.checkCancellation()
             let response = try await send()
             try Task.checkCancellation()
-            guard !response.isEmpty else { return ([], .failed("Intet svar modtaget")) }
-            let items = try MealAssistantRelay.items(response)
-            return (items, items.isEmpty ? .noMatch : .received)
-        } catch { return ([], .failure(error)) }
+            guard !response.isEmpty else { return ([], .failed("Intet svar modtaget"), nil) }
+            let result = try MealAssistantRelay.recognition(response)
+            let empty = result.items.isEmpty && result.product == nil
+            return (result.items, empty ? .noMatch : .received, result.product)
+        } catch { return ([], .failure(error), nil) }
     }
 
     static func draft(label: FoodLabelRead, meals: [PenFavoriteMeal], items: [FoodPlateItem],
@@ -93,8 +98,9 @@ struct FoodScanView: View {
     @State private var request = UUID()
     @State private var review: FoodReview?
     @State private var preview: UIImage?
-    @State private var pendingCode: String?
+    @State private var followUp: FoodLabelFollowUp?
     @State private var photoServer: MealAssistantRelay?
+    @State private var setupProducts = false
     @State private var automatic = AutomaticMealPhoto()
     @State private var status = AutomaticMealPhoto.Status.checking
     @State private var reference: UUID?
@@ -114,14 +120,21 @@ struct FoodScanView: View {
                                                           meals: meals ?? [], status: $status,
                                                           reference: $reference, started: started))
                     }
-                    if case .blocked = status {
+                    if binding.wrappedValue.isPackage, photoServer?.includesLabels != true,
+                       binding.wrappedValue.label.sharingBlock == nil, reference == nil {
+                        return AnyView(Button("Aktivér vareopslag og etiketter") { setupProducts = true }
+                            .font(.subheadline)
+                            .sheet(isPresented: $setupProducts) { RelaySetup(server: $photoServer) })
+                    }
+                    switch status {
+                    case .blocked, .failed:
                         return AnyView(Text(status.text).font(.subheadline).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true))
+                    default: return AnyView(EmptyView())
                     }
-                    return AnyView(EmptyView())
                 }, logFoodOnly: logFoodOnly, addingFromCamera: addingFromCamera,
-                existingIngredients: existingIngredients, cancel: cancel, retake: { code in
-                    pendingCode = code
+                existingIngredients: existingIngredients, cancel: cancel, retake: { next in
+                    followUp = next
                     // Pick up any dish saved in the previous review.
                     meals = nil
                     status = .checking
@@ -153,9 +166,10 @@ struct FoodScanView: View {
                     Button("Indtast selv") {
                         guard id == request, review == nil else { return }
                         request = UUID()
-                        if pendingCode != nil || preview != nil { self.photo = nil }
+                        if followUp != nil || preview != nil { self.photo = nil }
                         status = status == .sending ? .failed("Afbrudt · fotoet kan være sendt") : .manual
-                        review = FoodReview(label: .init(barcode: pendingCode), meals: meals)
+                        review = followUp?.draft(read: .init(barcode: followUp?.code), meals: meals)
+                            ?? FoodReview(label: .init(), meals: meals)
                     }
                     Button("Annuller") {
                         request = UUID()
@@ -181,59 +195,52 @@ struct FoodScanView: View {
 
     @MainActor private func scan(_ data: Data, meals: [PenFavoriteMeal], id: UUID) async {
         let server = photoServer
+        let next = followUp
         async let reading = try? FoodLabelReader.read(data)
         let pixels = await Self.reviewPreview(data)
         guard !Task.isCancelled, id == request else { return }
         preview = pixels.map { UIImage(cgImage: $0) }
         async let privacy = Self.imageBlock(pixels)
-        let scan = await reading
+        var scan = await reading
+        scan?.isDeclarationRetake = next != nil
         let block = await privacy
         guard !Task.isCancelled, id == request else { return }
         var label = scan ?? FoodLabelRead()
-        let attachCode = pendingCode != nil && label.barcode == nil && label.basis != nil && !label.ambiguous
-        if attachCode { label.barcode = pendingCode }
-        if label.barcode != nil || label.evidence != nil || label.ambiguous || label.basis != nil || pendingCode != nil {
-            var draft = FoodReview(label: label, meals: meals)
-            if let pendingCode, let new = label.barcode, new != pendingCode { draft.replacedCode = pendingCode }
-            draft.needsConfirmationOfCode = attachCode || draft.replacedCode != nil
-            if draft.isPackage {
-                status = .blocked(block ?? scan?.sharingBlock ?? "Etiketten læses på din iPhone.")
-                preview = nil
-            } else {
-                status = .blocked("Stregkoden mangler en læsbar etiket.")
-            }
-            depth = nil
-            photo = nil
-            review = draft
-            return
-        }
-
         var items = [FoodPlateItem]()
-        if let reason = AutomaticMealPhoto.sharingBlock(label: scan, imageBlock: block) {
+        if let reason = AutomaticMealPhoto.sharingBlock(label: scan, imageBlock: block,
+                                                       allowLabels: server?.includesLabels == true) {
             status = .blocked(reason)
         } else if let server, let preview, server.recognizesAutomatically {
-            guard automatic.begin(id: id, server: server, label: scan, pendingCode: pendingCode,
+            guard automatic.begin(id: id, server: server, label: scan, pendingCode: next?.code,
                                   imageBlock: block) else {
                 // A reappearing view may have lost its task after transmission.
                 // Keep the photo available, but never start a second request.
                 status = .failure(URLError(.cancelled))
                 photo = nil
-                review = FoodReview(label: label, meals: meals)
+                review = next?.draft(read: label, meals: meals) ?? FoodReview(label: label, meals: meals)
                 return
             }
             if let jpeg = MealPhotoAssistant.jpeg(preview) {
                 let trace = UUID()
                 reference = trace
                 status = .sending
+                let declarationOnly = next != nil || label.evidence != nil
                 let result = await AutomaticMealPhoto.recognize {
-                    try await server.send(.photo(jpeg), automaticPhoto: true, reference: trace)
+                    try await server.send(.photo(jpeg), automaticPhoto: true, reference: trace, declarationOnly: declarationOnly)
                 }
                 guard !Task.isCancelled, id == request, review == nil else { return }
                 status = result.status
                 items = result.items
+                label = label.combining(result.product, declarationOnly: declarationOnly)
             } else { status = .blocked("Billedet kunne ikke klargøres.") }
         } else { status = .manual }
         photo = nil
+        if label.isPackage || next != nil {
+            preview = nil
+            depth = nil
+            review = next?.draft(read: label, meals: meals) ?? FoodReview(label: label, meals: meals)
+            return
+        }
         review = AutomaticMealPhoto.draft(label: label, meals: meals, items: items, depth: depth)
     }
 
@@ -267,7 +274,7 @@ struct FoodReviewView: View {
     var existingIngredients: [FoodLine] = []
     @State private var alreadyIncluded = [String]()
     let cancel: () -> Void
-    let retake: ((String?) -> Void)?
+    let retake: ((FoodLabelFollowUp?) -> Void)?
     let select: (PenFavoriteMeal, PenFavoriteMeal?) -> Void
     @FocusState private var editing: Bool
     @State private var selectingFood: FoodLine?
@@ -493,6 +500,17 @@ struct FoodReviewView: View {
                             review.choosePhotoAlternative(combined, meals: dishes)
                         }
                     } header: { Text("Er det én samlet madvare?") }
+                }
+                if let retake, preview != nil, !review.isPackage, review.lines.count == 1,
+                   let line = review.lines.first, line.part == nil, !line.savedBasis {
+                    Section {
+                        Button {
+                            let name = review.title.isEmpty ? line.photoSearchTerm : review.title
+                            retake(.init(name: name, code: nil))
+                        } label: {
+                            Label("Scan næringsdeklaration", systemImage: "text.viewfinder")
+                        }
+                    }
                 }
                 if !review.unresolved && !review.needsConfirmationOfCode {
                     if retake != nil, preview != nil, !addingFromCamera, !review.isPackage {
@@ -1105,6 +1123,7 @@ struct FoodReviewView: View {
 
     private var productHeader: some View {
         Section {
+            if let assistant { assistant(assistantDraft).buttonStyle(.borderless) }
             if let original = review.original, review.needsConfirmationOfCode || review.unresolved {
                 Label(original.name, systemImage: "barcode").font(.headline)
             }
@@ -1123,19 +1142,46 @@ struct FoodReviewView: View {
                     Button("Brug gemt · " + old.descriptionText) { review.unresolved = false }
                 }
                 if let new = review.label.basis {
-                    Button("Brug etiket · " + new.descriptionText) { review.useLabel() }
+                    let source = review.label.product == nil ? "etiket" : "forslag fra OpenAI"
+                    Button("Brug " + source + " · " + new.descriptionText) { review.useLabel() }
                 }
+            } else if review.label.productConflict {
+                Text("Aflæsningerne er forskellige. Tjek etiketten, eller scan den igen.").foregroundStyle(.orange)
             } else if review.label.ambiguous {
                 Text("Aflæsningen er usikker. Kontrollér kulhydrat og enhed.").foregroundStyle(.orange)
             }
-            if let retake, review.label.barcode != nil && review.label.basis == nil {
-                Button("Fotografér næringsdeklarationen") { retake(review.label.barcode) }
+            if let proposal = review.label.panelToConfirm, !review.needsConfirmationOfCode,
+               review.unresolved || (review.original == nil && review.lines.first?.declaration == nil) {
+                Button("Brug OpenAIs aflæsning · " + proposal.descriptionText) {
+                    review.confirmPanel()
+                }
+            }
+            if let product = review.label.product, !review.label.ambiguous,
+               review.label.basis == product.basis, review.unresolved || review.lines.first?.declaration == product.basis {
+                if let url = product.sourceURL, let host = url.host, product.basis != nil {
+                    Link(destination: url) {
+                        Label("OpenAI · se varedata hos " + host, systemImage: "arrow.up.right.square")
+                    }
+                    Text("Tjek variant og pakkestørrelse før registrering.").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    Label(product.basis == nil ? "OpenAI fandt varen. Tjek kulhydrat på etiketten." :
+                          "OpenAI · tjek tallene på etiketten", systemImage: "sparkles")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            if let retake, review.lines.first?.part == nil,
+               review.label.basis == nil || review.label.product != nil {
+                Button {
+                    retake(.init(name: review.title, code: review.label.barcode))
+                } label: {
+                    Label("Scan næringsdeklaration", systemImage: "text.viewfinder")
+                }
             }
             if !review.needsConfirmationOfCode && !review.unresolved {
                 HStack {
                     if !library {
-                        TextField("Navn på varen", text: $review.title)
-                            .font(.headline).frame(minHeight: 44)
+                        TextField("Navn på varen", text: $review.title, axis: .vertical)
+                            .font(.headline).lineLimit(1...4).frame(minHeight: 44)
                     }
                     if !addingFromCamera, editingFavorite == nil {
                         if library { Text("Favorit"); Spacer() }
@@ -1548,7 +1594,7 @@ extension FoodReview {
         if isPackage {
             if !packageText.isEmpty && package == nil { return "Tjek pakkens størrelse og enhed" }
             if lines.first?.basisText == nil { return "Udfyld næringsindholdet fra etiketten" }
-            if lines.first?.part == nil { return "Skriv den mængde, du spiser" }
+            if lines.first?.part == nil { return package == nil ? "Skriv din mængde" : "Vælg eller skriv din mængde" }
         }
         if !lines.isEmpty, lines.allSatisfy({ $0.part != nil }), portion == nil {
             return "Tjek den samlede mængde kulhydrat"
@@ -1939,16 +1985,47 @@ private struct FoodPartFields: View {
     @Binding var requestedPortion: UUID?
     @FocusState private var portionFocused: Bool
     @State private var expanded = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private func servingButton(_ title: String, amount: Double, carbs: Double) -> some View {
+        let value = PenDoseDisplayFormatter.profileInput(amount)
+        return Button {
+            portionFocused = false
+            line.quantity = value
+        } label: {
+            VStack(spacing: 4) {
+                Text(title + " · " + value + " " + line.unit.rawValue).font(.subheadline.weight(.semibold))
+                Text(PenDoseDisplayFormatter.carbs((carbs * 100).rounded() / 100) + " g kulhydrat")
+                    .font(.footnote)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityAddTraits(FoodLine.number(line.quantity) == amount ? .isSelected : [])
+    }
+
     var body: some View {
         if isPackage {
-            declaration
+            if let size = FoodLine.number(packageText), packageUnit == line.unit,
+               let basis = line.declaration, let full = basis.grams(for: size), let half = basis.grams(for: size / 2) {
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    servingButton("Hel", amount: size, carbs: full)
+                    servingButton("Halv", amount: size / 2, carbs: half)
+                }
+            }
             field("Min portion", $line.quantity, line.unit.rawValue, portion: true)
-            field("Hele pakken", $packageText, line.unit.rawValue, placeholder: "Valgfrit")
-            if let size = FoodLine.number(packageText), size > 0, size <= 100_000, packageUnit == line.unit {
-                HStack(spacing: 12) {
-                    Button("Hel") { line.quantity = PenDoseDisplayFormatter.profileInput(size) }
-                    Button("Halv") { line.quantity = PenDoseDisplayFormatter.profileInput(size / 2) }
-                }.buttonStyle(.bordered).controlSize(.large)
+            if line.savedBasis {
+                DisclosureGroup(isExpanded: $expanded) {
+                    declaration
+                    field("Hele pakken", $packageText, line.unit.rawValue, placeholder: "Valgfrit")
+                } label: {
+                    Text(line.basisText.map { "Kulhydrat · " + $0 } ?? "Ret næringsindhold")
+                        .font(.subheadline)
+                }
+            } else {
+                declaration
+                field("Hele pakken", $packageText, line.unit.rawValue, placeholder: "Valgfrit")
             }
             if let part = line.part, let grams = part.basis.grams(for: part.quantity) {
                 Text(PenDoseDisplayFormatter.carbs(grams) + " g kulhydrat")

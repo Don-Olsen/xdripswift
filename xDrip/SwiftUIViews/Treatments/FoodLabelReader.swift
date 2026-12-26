@@ -2,6 +2,36 @@ import Foundation
 import ImageIO
 import Vision
 
+/// One identified retail product. The package size never represents consumption.
+struct FoodPackageProduct: Decodable, Equatable, Sendable {
+    let name: String
+    let amount: Double?
+    let unit: FoodBasis.Unit?
+    let carbsPer100: Double?
+    let sourceURL: URL?
+
+    var basis: FoodBasis? {
+        guard let carbsPer100, let unit else { return nil }
+        return FoodBasis(carbs: carbsPer100, amount: 100, unit: unit)
+    }
+
+    var valid: Bool {
+        let unnamedPanel = name.isEmpty && carbsPer100 != nil && sourceURL == nil
+        guard unnamedPanel || ((2...80).contains(name.count) && name.contains(where: \.isLetter)),
+              name.allSatisfy({ $0.isLetter || $0.isNumber || " .,'’&+%()-·".contains($0) }),
+              !name.contains("://"), unit != .portion,
+              amount.map({ unit != nil && (1...5000).contains($0) && $0.rounded() == $0 }) ?? true,
+              carbsPer100.map({ unit != nil && (0...100).contains($0) && ($0 * 100).rounded() / 100 == $0 }) ?? true else { return false }
+        guard let url = sourceURL else { return true }
+        guard let host = url.host, url.scheme == "https", host.contains("."),
+              url.user == nil, url.password == nil, url.port == nil,
+              host.last?.isLetter == true, url.absoluteString.utf8.count <= 2048,
+              ![".local", ".localhost", ".internal", ".invalid", ".home", ".test", ".onion"].contains(where: host.hasSuffix),
+              url.path.count > 1 else { return false }
+        return basis != nil
+    }
+}
+
 struct FoodLabelRead: Sendable {
     var barcode: String? = nil
     var basis: FoodBasis? = nil
@@ -13,6 +43,57 @@ struct FoodLabelRead: Sendable {
     var sharingBlock: String? = nil
     // Transient OCR suggestion. Only a user can confirm tare and edible quantity.
     var scaleGrams: Int? = nil
+    // Product suggestions never imply a consumed quantity or a scanned barcode.
+    var product: FoodPackageProduct? = nil
+    var isDeclarationRetake = false
+    var productConflict = false
+    var isPackage: Bool {
+        barcode != nil || basis != nil || evidence != nil || ambiguous || isDeclarationRetake || product != nil
+    }
+
+    // A visible nutrient row can be split across Vision text boxes. Ambiguous
+    // barcodes, unlike a split row, have no retained evidence.
+    var uncertainPanel: Bool {
+        ambiguous && evidence != nil && basis == nil && !productConflict
+    }
+
+    var panelToConfirm: FoodBasis? {
+        guard uncertainPanel, let product, product.sourceURL == nil else { return nil }
+        return product.basis
+    }
+
+    /// Keep a directly read declaration intact. An uncertain label, an inconsistent
+    /// size or a different unit needs a fresh check, never a silent substitution.
+    func combining(_ suggestion: FoodPackageProduct?, declarationOnly: Bool = false) -> Self {
+        guard let suggestion, suggestion.valid, sharingBlock == nil else { return self }
+        var merged = self
+        if ambiguous {
+            if uncertainPanel, suggestion.sourceURL == nil, suggestion.basis != nil {
+                merged.product = suggestion
+            }
+            return merged
+        }
+        if declarationOnly, suggestion.sourceURL != nil { return self }
+        merged.product = suggestion
+        merged.scaleGrams = nil
+        if let basis {
+            if let other = suggestion.basis, other != basis { merged.productConflict = true }
+            if let unit = suggestion.unit, unit != basis.unit { merged.productConflict = true }
+            if let packageAmount, let size = suggestion.amount, size != packageAmount { merged.productConflict = true }
+            if !merged.productConflict, suggestion.unit == basis.unit, suggestion.sourceURL == nil {
+                merged.packageAmount = packageAmount ?? suggestion.amount
+            }
+        } else if evidence == nil {
+            merged.basis = suggestion.basis
+            merged.packageAmount = suggestion.amount
+        }
+        if merged.productConflict {
+            merged.basis = nil
+            merged.packageAmount = nil
+            merged.ambiguous = true
+        }
+        return merged
+    }
 }
 
 enum FoodLabelReader {
@@ -119,8 +200,7 @@ enum FoodLabelReader {
         } else if otherCodes.contains(where: prominent) {
             read.sharingBlock = "En kode på billedet kan indeholde private oplysninger."
         }
-        read.preventAutomaticSharing = read.sharingBlock != nil || read.ambiguous ||
-            read.barcode != nil || read.evidence != nil || read.basis != nil
+        read.preventAutomaticSharing = read.sharingBlock != nil || read.isPackage
         return read
     }
 

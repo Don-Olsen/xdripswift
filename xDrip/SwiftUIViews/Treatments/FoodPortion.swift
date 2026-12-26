@@ -782,6 +782,28 @@ extension PenFavoriteMealStore {
     }
 }
 
+/// A second photo supplies only its own declaration. It may keep the front's
+/// editable name, never its serving, guessed EAN, size or nutrient values.
+struct FoodLabelFollowUp {
+    let name: String
+    let code: String?
+
+    func draft(read: FoodLabelRead, meals: [PenFavoriteMeal]) -> FoodReview {
+        var label = read
+        label.isDeclarationRetake = true
+        let attach = code != nil && label.barcode == nil && label.basis != nil && !label.ambiguous
+        if attach { label.barcode = code }
+        var result = FoodReview(label: label, meals: meals)
+        if let code, let new = label.barcode, new != code { result.replacedCode = code }
+        result.needsConfirmationOfCode = attach || result.replacedCode != nil
+        if result.original == nil, !label.ambiguous || label.uncertainPanel, result.replacedCode == nil, !name.isEmpty {
+            result.title = name
+            if code == nil, label.barcode != nil { result.needsConfirmationOfCode = true }
+        }
+        return result
+    }
+}
+
 struct FoodReview {
     var label: FoodLabelRead
     var original: PenFavoriteMeal?
@@ -1041,6 +1063,7 @@ struct FoodReview {
               food.barcode == nil || food.parts.count == 1,
               original == nil || original?.id == meal.id else { return nil }
         self.init(label: .init(barcode: food.barcode), meals: [])
+        if food.packageAmount != nil, food.parts.count == 1 { isPackage = true }
         restore(meal)
         if let draft = meal.draftIngredients, draft.count == food.parts.count,
            draft.compactMap(\.part) == food.parts {
@@ -1346,7 +1369,7 @@ struct FoodReview {
     init(label: FoodLabelRead, meals: [PenFavoriteMeal], items: [FoodPlateItem] = [],
          volumeML: Double? = nil, wholeFruitML: Double? = nil) {
         self.label = label
-        isPackage = label.barcode != nil || label.basis != nil || label.ambiguous || label.evidence != nil
+        isPackage = label.isPackage
         if let known = FoodPortion.product(label.barcode, in: meals), let food = known.scanFood,
            let first = food.parts.first {
             var recall = known
@@ -1363,6 +1386,7 @@ struct FoodReview {
                 packageText = PenDoseDisplayFormatter.profileInput(amount)
             }
         } else if isPackage {
+            title = label.product?.name ?? ""
             useLabel()
         } else {
             fromPhoto = !items.isEmpty
@@ -1467,7 +1491,7 @@ struct FoodReview {
         if let food = meal.food, food.calculatedGrams != nil {
             lines = food.parts.map(FoodLine.init)
             // A label without an EAN formerly kept its name only on the meal.
-            if !isPackage, lines.count == 1, lines[0].name.isEmpty { lines[0].name = meal.name }
+            if food.barcode == nil, lines.count == 1, lines[0].name.isEmpty { lines[0].name = meal.name }
             packageUnit = food.parts.first?.basis.unit
             packageText = food.packageAmount.map(PenDoseDisplayFormatter.profileInput) ?? ""
         } else {
@@ -1490,12 +1514,20 @@ struct FoodReview {
         lines[0] = FoodLine(previousPackagePortion)
     }
 
+    mutating func confirmPanel() {
+        guard !needsConfirmationOfCode, let proposal = label.panelToConfirm else { return }
+        label.basis = proposal
+        label.packageAmount = label.product?.amount
+        label.ambiguous = false
+        useLabel()
+    }
+
     mutating func useLabel() {
         previousPackagePortion = nil
         // A different declaration must never inherit a prior portion or its units.
         let basis = label.basis
         var line = FoodLine(basis: basis)
-        if basis == nil { line.unit = .g; line.per = "100" }
+        if basis == nil { line.unit = label.ambiguous ? .g : (label.product?.unit ?? .g); line.per = "100" }
         lines = [line]
         packageUnit = line.unit
         packageText = label.packageAmount.map(PenDoseDisplayFormatter.profileInput) ?? ""

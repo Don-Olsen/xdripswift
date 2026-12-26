@@ -75,16 +75,19 @@ import UIKit
                     Spacer()
                     Button { showRecognitionSetup = true } label: {
                         let automatic = photoServer?.recognizesAutomatically == true
+                        let title = photoServer?.includesLabels == true ? "OpenAI · Auto" :
+                            (automatic ? "Aktivér vareopslag" : "Genkendelse")
                         ViewThatFits(in: .horizontal) {
-                            Label(automatic ? "OpenAI · Auto" : "Genkendelse", systemImage: automatic ? "sparkles" : "slider.horizontal.3")
+                            Label(title, systemImage: automatic ? "sparkles" : "slider.horizontal.3")
                                 .fixedSize()
                             Image(systemName: automatic ? "sparkles" : "slider.horizontal.3")
                         }
                         .font(.subheadline.weight(.medium)).padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
                         .background(.black.opacity(0.7), in: Capsule())
                     }
-                    .accessibilityLabel(photoServer?.recognizesAutomatically == true
-                                         ? "Automatisk madgenkendelse med OpenAI. Indstillinger" : "Indstil madgenkendelse")
+                    .accessibilityLabel(photoServer?.includesLabels == true
+                        ? "Automatisk madgenkendelse med OpenAI. Indstillinger"
+                        : (photoServer?.recognizesAutomatically == true ? "Aktivér vareopslag og etiketter" : "Indstil madgenkendelse"))
                     .disabled(takingPhoto || selection != nil)
                     Spacer()
                     photoPicker
