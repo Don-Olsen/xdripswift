@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4417:start -->
+### TestFlight 7.1.1 (4417)
+
+- Kildecommit og tag: `2d9933cf798dfda859bc3f94ec4336abe4474df2` / `testflight-7.1.1-4417`.
+- Tests: 2527/2527 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-26T19:03:21.985018+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/32ef3133-a9ec-4721-85e1-37fe27413911).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4417:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ### Madfoto og Bolus efter 4416 · 26. december 2026
 
 - Med tilvalget i [OpenAI-forbindelse](OPENAI-OG-PROGNOSE.md) genkendes også emballage og næringsdeklarationer. En tidligere godkendelse af automatisk madgenkendelse udvides først efter et nyt valg. Stregkoder og kontroller for private oplysninger behandles fortsat lokalt før afsendelse.
