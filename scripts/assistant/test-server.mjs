@@ -106,6 +106,22 @@ test("authenticated product ping stays local and product photos require both opt
   assert.equal(upstream.mock.callCount(), 2);
 });
 
+test("HTTP adapter preserves the opt-in for provisional estimates independently of product mode", async t => {
+  const { send, upstream } = await fixture(t);
+  const image = Buffer.from([255, 216, 255, 224, 0, 2, 255, 217]).toString("base64");
+  const meal = { foods: [{ name: "tærte", partial: false, uncertain: false,
+    pieces: null, visibleGrams: 135, carbsPer100g: 26.5 }], isolated: false };
+  upstream.mock.mockImplementation(async () => Response.json({ status: "completed", output: [
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify(meal) }] }
+  ] }));
+  const photo = [JSON.stringify({ image })];
+  const serving = { ...headers, "X-Meal-Portions": "1" };
+  assert.deepEqual(await send(200, { headers: { ...serving, "X-Meal-Estimates": "1" } }, photo),
+    { ...meal, portionVersion: 1 });
+  await send(502, { headers: serving }, photo);
+  assert.equal(upstream.mock.callCount(), 2);
+});
+
 test("chunked and declared oversized bodies are rejected, rate limit spans clients", async t => {
   const { send, upstream } = await fixture(t);
   const large = Buffer.alloc(1_000_101, 32);

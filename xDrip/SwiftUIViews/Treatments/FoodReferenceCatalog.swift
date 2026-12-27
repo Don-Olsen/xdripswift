@@ -17,9 +17,19 @@ enum FoodReferenceCatalog {
         let key = normalize(query)
         guard key.count >= 2, key.count <= 90 else { return [] }
         let words = key.split(separator: " ")
-        return index.searchRows.lazy.filter { row in
+        let direct: [FoodReference] = index.searchRows.lazy.filter { row in
             words.allSatisfy { word in row.words.contains { $0.hasPrefix(word) } }
         }.prefix(24).map(\.reference)
+        // Allow Danish compounds such as æblejuice in manual search only.
+        // Exact automatic matching and the ranking of prefix hits stay intact.
+        guard direct.count < 24, words.contains(where: { $0.count >= 4 }) else { return direct }
+        let seen = Set(direct.map(\.foodID))
+        let compounds = index.searchRows.lazy.filter { row in
+            !seen.contains(row.reference.foodID) && words.allSatisfy { word in
+                row.words.contains { $0.hasPrefix(word) || (word.count >= 4 && $0.hasSuffix(word)) }
+            }
+        }.prefix(24 - direct.count).map(\.reference)
+        return Array(direct) + Array(compounds)
     }
 
     static func choices(_ name: String) -> [FoodReference] {

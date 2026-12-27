@@ -26,6 +26,9 @@ virker lokalt.
   billedet også vise en næringsdeklaration eller stregkode. Tekst eller en lille
   produktstregkode i baggrunden stopper ikke i sig selv et madfoto.
   Kontrollen kan overse noget. Undgå altid private oplysninger i billedet.
+  Med vareopslag kan telefonen beskære en tydelig deklaration og sende
+  op til 1.600 pixels på den lange led ved emballage og tydelig tekst,
+  ellers op til 1.024 pixels. Den tidligere tilladelse har en grænse på 720.
 - **Emballage** kan fotograferes fra forsiden. Hvis én mærkevare og
   variant er tydelig, kan serveren lave ét ekstra betalt opslag med
   OpenAIs websøgning. Opslaget får kun det foreslåede varenavn og evt.
@@ -37,7 +40,10 @@ virker lokalt.
 - **Svar fra OpenAI** giver én kladde. OpenAI kan foreslå navne, antal
   og samlet spiselig vægt. Antallet ganges aldrig på den samlede vægt.
   Kulhydrat beregnes på telefonen fra en valgt vare, Frida eller en
-  kontrolleret produktværdi. LiDAR kan supplere vægten ved én afgrænset
+  kontrolleret produktværdi. Hvis en almindelig fødevare mangler et match,
+  kan du få et særskilt AI-skøn. Kontrollér både mængde og skøn, før du
+  vælger **Brug dette skøn**. Det markeres også i Bolus.
+  LiDAR kan supplere vægten ved én afgrænset
   vare med kendt massefylde og god dybde. Ved tydelig uenighed kan
   du vælge mellem skønnene eller skrive vægten. Intet logges automatisk.
 - **Prøv igen** bruger billedet fra den åbne kladde. Ved udfald eller

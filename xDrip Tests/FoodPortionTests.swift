@@ -898,6 +898,131 @@ import SwiftUI
         XCTAssertNil(saved.draftIngredients)
     }
 
+    func testSavedDeclarationAndNewLabelSendTheDisplayedBasisToBolusAfterDifferentLoggedScan() throws {
+        let id = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        defer {
+            defaults.removePersistentDomain(forName: id)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let store = PenFavoriteMealStore(defaults: defaults)
+        let model = PenDoseCalculatorViewModel(
+            coreDataManager: CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName),
+            logJournal: PenDoseLogJournal(directory: folder), metadataStore: MealPlanMetadataStore(directory: folder),
+            profileProvider: { .prefilledUnconfirmed }, mealShortcutDefaults: defaults)
+        defer { model.stop() }
+        func label(_ carbs: Double) -> FoodLabelRead {
+            FoodLabelRead(barcode: bottle.barcode, basis: .init(carbs: carbs, amount: 100, unit: .ml), packageAmount: 250)
+        }
+        var standard = FoodReview(label: label(8), meals: [])
+        standard.title = "Demodrik"
+        standard.lines[0].quantity = "200"
+        let favorite = try XCTUnwrap(standard.reviewedMeal())
+        try store.save(favorite)
+        var scan = FoodReview(label: label(5), meals: try store.meals())
+        XCTAssertTrue(scan.unresolved)
+        scan.useLabel()
+        scan.lines[0].quantity = "200"
+        let logged = try XCTUnwrap(scan.reviewedMeal())
+        try store.rememberFood(logged, original: scan.original, loggedGrams: 11, loggedKind: .normal)
+        let library = try store.meals()
+        XCTAssertEqual(library.first?.lastScan?.correctedGrams, 11)
+        let conflict = FoodReview(label: label(9), meals: library)
+        XCTAssertTrue(conflict.unresolved)
+        XCTAssertEqual(conflict.original?.food?.parts.first?.basis, label(8).basis)
+        XCTAssertNil(conflict.reviewedMeal(forCalculator: true))
+        for useSaved in [true, false] {
+            var draft = conflict
+            if useSaved { draft.useSavedDeclaration() } else { draft.useLabel() }
+            XCTAssertEqual(draft.usedSavedDeclaration, useSaved)
+            XCTAssertEqual(draft.lines[0].declaration, label(useSaved ? 8 : 9).basis)
+            XCTAssertNil(draft.previousPackagePortion)
+            XCTAssertTrue(draft.lines[0].quantity.isEmpty)
+            XCTAssertNil(draft.reviewedMeal())
+            draft.lines[0].quantity = "200"
+            XCTAssertNil(draft.previousGrams)
+            let meal = try XCTUnwrap(draft.reviewedMeal(forCalculator: true))
+            XCTAssertTrue(model.useScannedFood(meal, original: draft.original))
+            XCTAssertEqual(model.carbohydratesText, useSaved ? "16" : "18")
+            XCTAssertEqual(FoodReview(editing: meal, original: draft.original)?.reviewedMeal()?.grams, meal.grams)
+        }
+        XCTAssertEqual(try store.meals(), library)
+
+        var barcode = FoodReview(label: .init(barcode: bottle.barcode), meals: library)
+        XCTAssertTrue(barcode.unresolved)
+        XCTAssertEqual(barcode.previousDeclaration, label(5).basis)
+        barcode.usePreviousDeclaration()
+        XCTAssertTrue(barcode.usedSavedDeclaration)
+        XCTAssertTrue(barcode.lines[0].quantity.isEmpty)
+        barcode.lines[0].quantity = "200"
+        XCTAssertEqual(barcode.reviewedMeal()?.grams, 10)
+        XCTAssertTrue(FoodReview(label: label(5), meals: library).unresolved)
+        var again = FoodReview(label: label(8), meals: library)
+        XCTAssertFalse(again.unresolved)
+        XCTAssertNil(again.previousPackagePortion)
+        again.lines[0].quantity = "200"
+        XCTAssertEqual(again.reviewedMeal()?.grams, 16)
+    }
+
+    func testChoosingDeclarationRestoresItsOwnUnitAndSizeAndDiscardsOldCorrection() throws {
+        let favorite = try XCTUnwrap(skyrDraft().reviewedMeal())
+        var conflict = FoodReview(label: bottle, meals: [favorite])
+        XCTAssertTrue(conflict.unresolved)
+        conflict.useLabel()
+        XCTAssertEqual(conflict.package, 500)
+        XCTAssertEqual(conflict.lines[0].unit, .ml)
+        conflict.lines[0].quantity = "200"
+        XCTAssertTrue(conflict.correctTotal("14"))
+        conflict.useSavedDeclaration()
+        XCTAssertEqual(conflict.package, 1000)
+        XCTAssertEqual(conflict.lines[0].unit, .g)
+        XCTAssertNil(conflict.useCorrection)
+        XCTAssertNil(conflict.lastCorrection)
+        XCTAssertTrue(conflict.lines[0].quantity.isEmpty)
+        conflict.lines[0].quantity = "200"
+        XCTAssertEqual(conflict.reviewedMeal()?.grams, 8)
+        XCTAssertEqual(conflict.original, favorite)
+        var recent = favorite
+        recent.lastScan = favorite.food
+        recent.lastScan?.packageAmount = 330
+        var barcode = FoodReview(label: .init(barcode: bottle.barcode), meals: [recent])
+        XCTAssertTrue(barcode.unresolved)
+        barcode.usePreviousDeclaration()
+        XCTAssertEqual(barcode.package, 330)
+        XCTAssertTrue(barcode.lines[0].quantity.isEmpty)
+    }
+
+    func testUncodedRetailProductOffersOnlyMatchingPreviousPortionAndNoAutomaticQuantity() throws {
+        let product = FoodPackageProduct(name: "Demo Juice", amount: 250, unit: .ml, carbsPer100: 8,
+                                         sourceURL: URL(string: "https://demo.example.com/juice"))
+        let label = FoodLabelRead().combining(product)
+        var first = FoodReview(label: label, meals: [])
+        first.lines[0].quantity = "125"
+        let previous = try XCTUnwrap(first.reviewedMeal())
+        var again = FoodReview(label: label, meals: [previous])
+        XCTAssertEqual(again.original, previous)
+        XCTAssertFalse(again.usedSavedDeclaration)
+        XCTAssertTrue(again.lines[0].quantity.isEmpty)
+        XCTAssertNil(again.reviewedMeal())
+        again.choosePreviousPackagePortion()
+        XCTAssertEqual(again.reviewedMeal()?.grams, 10)
+        XCTAssertNil(again.portion?.barcode)
+        XCTAssertNil(FoodReview(label: label, meals: [previous, previous]).original)
+        var differentSize = previous
+        differentSize.food?.packageAmount = 500
+        XCTAssertNil(FoodReview(label: label, meals: [differentSize]).previousPackagePortion)
+        var differentCode = previous
+        differentCode.food?.barcode = bottle.barcode
+        XCTAssertNil(FoodReview(label: label, meals: [differentCode]).previousPackagePortion)
+        var estimated = previous
+        estimated.food?.parts[0].aiNutrition = true
+        XCTAssertNil(FoodReview(label: label, meals: [estimated]).previousPackagePortion)
+        var differentUnit = previous
+        differentUnit.food?.parts[0].basis.unit = .g
+        XCTAssertNil(FoodReview(label: label, meals: [differentUnit]).previousPackagePortion)
+    }
+
     func testKnownBarcodeRestoresPortionWithoutConfusingSimilarProducts() throws {
         var review = FoodReview(label: bottle, meals: [])
         XCTAssertNil(review.portion)
@@ -1229,6 +1354,14 @@ import SwiftUI
         XCTAssertNil(ambiguous.original)
         XCTAssertEqual(ambiguous.suggestions.count, 2)
         XCTAssertEqual(ambiguous.lines[0].proposal?.source, .standard)
+        // A newly available reference may happen to match an older AI guess.
+        // Matching numbers alone must not make it an approved declaration.
+        var estimate = meal
+        estimate.food?.parts[0].aiNutrition = true
+        let reviewed = FoodReview(label: .init(), meals: [estimate], items: [carrot])
+        XCTAssertNil(reviewed.original)
+        XCTAssertNotEqual(reviewed.lines[0].proposal?.source, .previous)
+        XCTAssertFalse(reviewed.lines[0].comparisonIsPrior)
     }
 
     func testEmbeddedSeedsAreOneEditableFoodOnlyAfterClarifyingAmbiguousLabels() throws {

@@ -3,6 +3,109 @@ import CoreGraphics
 @testable import xdrip
 
 final class FoodPlateRecognitionTests: XCTestCase {
+    func testProposalIsSeparateUntilExplicitReviewAndSurvivesReopening() throws {
+        var item = FoodPlateItem(name: "prøveret")
+        item.imagePortion = .init(grams: 125, count: nil)
+        item.aiCarbsPer100g = 6.3
+        var draft = FoodReview(label: .init(), meals: [], items: [item])
+        XCTAssertNil(draft.reviewedMeal(forCalculator: true))
+        XCTAssertNil(draft.lines[0].declaration)
+        XCTAssertEqual(draft.lines[0].aiProposal?.carbs, 6.3)
+        draft.lines[0].acceptAIProposal()
+        let meal = try XCTUnwrap(draft.reviewedMeal(forCalculator: true))
+        XCTAssertEqual(meal.grams, 7.88, accuracy: 0.00001)
+        XCTAssertEqual(draft.displayTotal(meal), "Ca. " + meal.gramsInput + " g")
+        XCTAssertNil(FoodLibraryDraft.readyPortion(meal, currentGrams: ""))
+        draft.useCorrection = true
+        XCTAssertTrue(draft.sourceSummary?.contains("AI-skøn") == true)
+        XCTAssertNil(draft.lines[0].aiProposal)
+        let portion = try XCTUnwrap(meal.food)
+        let restored = try JSONDecoder().decode(FoodPortion.self, from: JSONEncoder().encode(portion))
+        var line = FoodLine(restored.parts[0])
+        XCTAssertEqual(line.aiNutrition, true)
+        line.quantity = "300"
+        XCTAssertEqual(line.part?.aiNutrition, true)
+        var typed = line
+        typed.editCarbohydrate("4,5")
+        XCTAssertNil(typed.part?.aiNutrition)
+        line.editName("anden ret")
+        XCTAssertNil(line.part)
+        XCTAssertNil(line.aiNutrition)
+    }
+
+    func testNoImplicitNutrientFallbackForUnclearOrKnownItems() throws {
+        var item = FoodPlateItem(name: "prøveret")
+        item.imagePortion = .init(grams: 90, count: 2)
+        for value in [Double.nan, .infinity, -1, 0, 100.01, 1.123] {
+            item.aiCarbsPer100g = value
+            let draft = FoodReview(label: .init(), meals: [], items: [item])
+            XCTAssertNil(draft.lines[0].aiProposal)
+            XCTAssertNil(draft.reviewedMeal())
+        }
+        item.aiCarbsPer100g = 95
+        item.needsIdentityChoice = true
+        XCTAssertNil(FoodReview(label: .init(), meals: [], items: [item]).lines[0].aiProposal)
+        item.needsIdentityChoice = false
+        item.name = "Agurk, rå"
+        let draft = FoodReview(label: .init(), meals: [], items: [item])
+        XCTAssertNil(draft.lines[0].aiProposal)
+        XCTAssertEqual(draft.lines[0].declaration?.carbs, try XCTUnwrap(FoodReference.lookup(item.name)).carbsPer100g)
+    }
+
+    func testPieceCountIsNeverShownAsWeightWhenCheckingAnEstimate() {
+        var item = FoodPlateItem(name: "prøveret", count: 2)
+        item.aiCarbsPer100g = 25
+        var draft = FoodReview(label: .init(), meals: [], items: [item])
+        XCTAssertNotNil(draft.lines[0].aiProposal)
+        XCTAssertNil(draft.lines[0].proposedFoodGrams)
+        draft.lines[0].acceptAIProposal()
+        XCTAssertEqual(draft.lines[0].unit, .g)
+        XCTAssertTrue(draft.lines[0].quantity.isEmpty)
+        XCTAssertNil(draft.reviewedMeal())
+    }
+
+    func testConfirmedZeroAndMissingPackageAreDifferentAndNeitherCreatesBolus() throws {
+        let unknown = FoodReview(label: .init(isDeclarationRetake: true), meals: [])
+        XCTAssertFalse(unknown.confirmedZeroPackage)
+        XCTAssertNil(unknown.reviewedMeal(forCalculator: true))
+        var zero = FoodReview(label: .init(basis: .init(carbs: 0, amount: 100, unit: .ml)), meals: [])
+        XCTAssertTrue(zero.confirmedZeroPackage)
+        zero.lines[0].quantity = "200"
+        XCTAssertNil(zero.reviewedMeal(forCalculator: true))
+        zero.lines[0].editCarbohydrate("8")
+        XCTAssertFalse(zero.confirmedZeroPackage)
+        let meal = try XCTUnwrap(zero.reviewedMeal(forCalculator: true))
+        XCTAssertEqual(meal.grams, 16)
+        XCTAssertEqual(meal.name, "Vare fra etiket")
+        let reopened = try XCTUnwrap(FoodReview(editing: meal, original: nil))
+        XCTAssertTrue(reopened.isPackage)
+        XCTAssertEqual(reopened.packageSource, .manual)
+    }
+
+    func testPackageSourceSurvivesReopeningWithoutASizeOrBarcode() throws {
+        var draft = FoodReview(label: .init(basis: .init(carbs: 8, amount: 100, unit: .ml)), meals: [])
+        draft.title = "Demo"
+        for (amount, expected) in [(250, 20.0), (125, 10.0), (150, 12.0)] {
+            draft.lines[0].quantity = String(amount)
+            let meal = try XCTUnwrap(draft.reviewedMeal(forCalculator: true))
+            XCTAssertEqual(meal.grams, expected)
+            let reopened = try XCTUnwrap(FoodReview(editing: meal, original: nil))
+            XCTAssertEqual(reopened.packageSource, .panel)
+            XCTAssertEqual(reopened.sourceSummary, draft.sourceSummary)
+            XCTAssertEqual(reopened.reviewedMeal()?.grams, expected)
+        }
+    }
+
+    func testLargeDisagreementWithWholeAppleDepthRequiresPortionChoice() {
+        var item = FoodPlateItem(name: "Æble, råt", count: 1, isolatedOnFlatSurface: true)
+        item.imagePortion = .init(grams: 350, count: 1)
+        var draft = FoodReview(label: .init(), meals: [], items: [item], volumeML: 200, wholeFruitML: 160)
+        XCTAssertTrue(draft.lines[0].weightConflict)
+        XCTAssertNil(draft.reviewedMeal(forCalculator: true))
+        draft.lines[0].useAppleEstimate()
+        XCTAssertEqual(draft.portion?.parts.first?.quantity, 120)
+    }
+
     func testPrivacyChecksReportReasonAndNeverNeedLocalFoodPrediction() {
         XCTAssertNil(FoodPlateRecognition.sharingBlock(faceCount: 0, possibleDocument: false))
         XCTAssertNotNil(FoodPlateRecognition.sharingBlock(faceCount: nil, possibleDocument: false))

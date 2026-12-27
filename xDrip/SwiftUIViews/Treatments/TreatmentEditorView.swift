@@ -542,6 +542,9 @@ struct MealRepeatRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: portion.mealDisplayTitle)
                         .font(.headline)
+                    if meal.food?.parts.contains(where: { $0.aiNutrition == true }) == true {
+                        Text("Indeholder AI-skøn").font(.footnote.weight(.medium)).foregroundStyle(.orange)
+                    }
                     if showPortion, let summary = portion.portionSummary {
                         Text(verbatim: summary).font(.subheadline)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
@@ -1292,7 +1295,8 @@ struct PenDoseCalculatorScreen: View {
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let food = meal.food, !food.parts.isEmpty, abs(entered - total) <= 0.000001 {
+            if let food = meal.food, !food.parts.isEmpty,
+               abs(entered - total) <= 0.000001 || food.parts.contains(where: { $0.aiNutrition == true }) {
                 let reused = viewModel.repeatedMeal != nil || meal.draftIngredients == nil
                 MealWeightSourceView(food: food, reused: reused)
             }
@@ -2371,6 +2375,13 @@ private struct MealWeightSourceView: View {
     let reused: Bool
 
     @ViewBuilder var body: some View {
+        if food.parts.contains(where: { $0.aiNutrition == true }) {
+            Label("Kulhydrat er et AI-skøn. Kontrollér mængden.", systemImage: "exclamationmark.triangle")
+                .font(.footnote.weight(.medium)).foregroundStyle(.orange)
+                .accessibilityIdentifier("calculator.nutritionEstimate")
+        } else if let origin = food.packageSource, food.correctedGrams == nil {
+            Text(verbatim: origin.title).font(.footnote).foregroundStyle(.secondary)
+        }
         if food.correctedGrams != nil {
             Text("Kulhydrat rettet manuelt").font(.footnote).foregroundStyle(.secondary)
         } else if food.parts.contains(where: { $0.source != nil }) {

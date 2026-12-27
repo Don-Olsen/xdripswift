@@ -8,6 +8,48 @@ final class FoodLabelReaderTests: XCTestCase {
         .init(text: text, box: CGRect(x: x, y: y, width: 0.12, height: 0.07), confidence: confidence)
     }
 
+    func testAutomaticCropKeepsAllColumnsAndChecksTheFullFrameFirst() throws {
+        let rows = [fragment("Pr. 100 ml", x: 0.4, y: 0.8), fragment("Kulhydrat", x: 0.25, y: 0.65),
+                    fragment("8 g", x: 0.6, y: 0.65)]
+        let label = FoodLabelReader.analyze(fragments: rows, barcodes: [])
+        let crop = try XCTUnwrap(label.panelCrop)
+        // Vision uses lower-left coordinates, rendered images use top-left.
+        for row in rows {
+            XCTAssertTrue(crop.contains(CGRect(x: row.box.minX, y: 1 - row.box.maxY,
+                                               width: row.box.width, height: row.box.height)))
+        }
+        XCTAssertLessThan(crop.maxY, 0.55)
+        let blocked = FoodLabelReader.analyze(fragments: rows + [fragment("Patient", x: 0.01, y: 0.01)], barcodes: [])
+        XCTAssertNotNil(blocked.sharingBlock)
+        XCTAssertNil(blocked.panelCrop)
+        let front = FoodLabelReader.analyze(fragments: [fragment("Multifrugt")], barcodes: [])
+        XCTAssertTrue(front.hasProminentText)
+        XCTAssertNil(front.panelCrop)
+    }
+
+    @MainActor func testOutgoingResolutionDependsOnConsentAndLabelDetail() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 2000, height: 1200)
+        let data = UIGraphicsImageRenderer(size: size, format: format).pngData { context in
+            UIColor.orange.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        func width(_ read: FoodLabelRead, consent: Bool) throws -> Int {
+            let jpeg = try XCTUnwrap(FoodLabelReader.photoJPEG(data, label: read, allowLabels: consent))
+            XCTAssertLessThanOrEqual(jpeg.count, 750_000)
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(jpeg as CFData, nil))
+            return try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)).width
+        }
+        XCTAssertEqual(try width(.init(), consent: true), 1024)
+        XCTAssertEqual(try width(.init(hasProminentText: true), consent: false), 720)
+        XCTAssertEqual(try width(.init(hasProminentText: true), consent: true), 1600)
+        let label = FoodLabelRead(evidence: "Pr. 100 ml", panelCrop: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5))
+        XCTAssertEqual(try width(label, consent: true), 1000)
+        XCTAssertNil(FoodLabelReader.photoJPEG(data, label: label, allowLabels: false))
+        XCTAssertNil(FoodLabelReader.photoJPEG(data, label: .init(sharingBlock: "Privat"), allowLabels: true))
+    }
+
     func testBackgroundCartonTextAndCodeAreNotAnAutomaticSharingVeto() {
         let carton = ["Mælk", "Næringsindhold pr. 100 ml", "Kulhydrat 4 g", "Protein 3,5 g", "1 liter"]
             .enumerated().map { index, text in

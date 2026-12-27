@@ -1,3 +1,9 @@
+### Madfoto efter 4417
+
+- Ved modstridende oplysninger kan man vælge den gemte deklaration med tilhørende enhed og pakningsstørrelse. Kilden følger med til genåbning. Retter man et nul på en navnløs etiket, kan man fortsat åbne boluskladden.
+- Madfoto kan beskære en deklaration, sende et tydeligere billede og genkende flere danske varebetegnelser. Ved manglende match for almindelig mad kan brugeren tage aktivt stilling til et AI-skøn. Ingen ændring i dosisberegning, sensor, ur, alarmer eller prognose.
+- 48 lokale Node-tests bestod med simulerede svar. Den indledende XCTest-kørsel fandt én fejl på en navnløs etiket, rettet før udgivelsestesten. Svartid, faktisk genkendelsesgrad og portionsfejl på vejede måltider skal måles på fysisk iPhone. Separat LiDAR-beregning af flere ingredienser afventer validering.
+
 <!-- testflight-7.1.1-4417:start -->
 ### TestFlight 7.1.1 (4417)
 

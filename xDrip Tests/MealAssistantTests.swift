@@ -6,6 +6,55 @@ import XCTest
 @MainActor final class MealAssistantTests: XCTestCase {
     private let pass = String(repeating: "a", count: 64)
 
+    func testProductSetupProbeAndPhotoHaveSeparateCapabilities() throws {
+        let server = try XCTUnwrap(MealAssistantRelay(host: "demo.example.com", pass: pass))
+        let enabled = server.usingAutomaticPhotos(true)
+        let probe = try enabled.request(.question("ping"))
+        XCTAssertEqual(probe.value(forHTTPHeaderField: "X-Meal-Products"), "1")
+        XCTAssertNil(probe.value(forHTTPHeaderField: "X-Meal-Estimates"))
+        XCTAssertNil(probe.value(forHTTPHeaderField: "X-Meal-Request-ID"))
+        XCTAssertNil(try server.request(.question("ping")).value(forHTTPHeaderField: "X-Meal-Products"))
+        XCTAssertNil(try enabled.request(.question("Om en time?")).value(forHTTPHeaderField: "X-Meal-Products"))
+        let photo = try enabled.request(.photo(Data([255, 216, 255])))
+        XCTAssertEqual(photo.value(forHTTPHeaderField: "X-Meal-Estimates"), "1")
+    }
+
+    func testNutrientEstimateIsOnlyAProposalForUncertainPortionsAndUnknownRecipes() throws {
+        func photo(_ value: String, uncertain: Bool = false, version: Int = 1) throws -> FoodPlateItem {
+            let reply = Data(#"{"foods":[{"name":"demoret","partial":false,"uncertain":\#(uncertain),"visibleGrams":200,"carbsPer100g":\#(value)}],"isolated":false,"portionVersion":\#(version)}"#.utf8)
+            return try XCTUnwrap(MealAssistantRelay.items(reply).first)
+        }
+        for value in ["-1", "101", "null", "8.123"] { XCTAssertNil(try photo(value).aiCarbsPer100g) }
+        XCTAssertNil(try photo("8", uncertain: true).aiCarbsPer100g)
+        XCTAssertNil(try photo("8", version: 2).aiCarbsPer100g)
+        let item = try photo("8.5")
+        XCTAssertEqual(item.aiCarbsPer100g, 8.5)
+        let draft = FoodReview(label: .init(), meals: [], items: [item])
+        XCTAssertNil(draft.reviewedMeal(forCalculator: true))
+        XCTAssertNil(draft.lines.first?.declaration)
+    }
+
+    func testRetryCanOnlyOfferAProductForASingleUntouchedUnresolvedFood() throws {
+        let item = try XCTUnwrap(MealAssistantRelay.items(portionReply("Frugtdrik", grams: 250, pieces: 1)).first)
+        let photo = FoodReview(label: .init(), meals: [], items: [item])
+        let product = FoodPackageProduct(name: "Demo Frugtdrik", amount: 250, unit: .ml, carbsPer100: 8, sourceURL: nil)
+        let better = FoodReview(label: FoodLabelRead().combining(product), meals: [])
+        let snapshot = MealPhotoSnapshot(photo)
+        XCTAssertTrue(snapshot.canReplace(with: better))
+        XCTAssertFalse(snapshot.canReplace(with: photo))
+        XCTAssertEqual(better.lines.first?.quantity, "")
+        XCTAssertNil(better.reviewedMeal(forCalculator: true))
+        var changed = photo
+        changed.lines[0].quantity = "120"
+        XCTAssertFalse(MealPhotoSnapshot(changed).canReplace(with: better))
+        XCTAssertNotEqual(MealPhotoSnapshot(changed), snapshot)
+        changed = photo
+        changed.title = "Min drik"
+        XCTAssertFalse(MealPhotoSnapshot(changed).canReplace(with: better))
+        let mixed = FoodReview(label: .init(), meals: [], items: [item, FoodPlateItem(name: "gulerod")])
+        XCTAssertFalse(MealPhotoSnapshot(mixed).canReplace(with: better))
+    }
+
     func testProductProposalKeepsSizeSeparateFromConsumedAmountAndSurvivesSaving() async throws {
         let response = Data(#"{"portionVersion":1,"isolated":false,"foods":[],"product":{"name":"Demo Protein Karamel","amount":500,"unit":"ml","carbsPer100":7.3,"sourceURL":"https://demo.example.com/karamel"}}"#.utf8)
         let result = await AutomaticMealPhoto.recognize { response }
@@ -443,6 +492,11 @@ import XCTest
         let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(decoded, 0, nil) as? [String: Any])
         XCTAssertNil(properties[kCGImagePropertyGPSDictionary as String])
         XCTAssertNil(sent.range(of: Data(marker.utf8)))
+        let adaptive = try XCTUnwrap(FoodLabelReader.photoJPEG(raw as Data, label: .init(), allowLabels: true))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(adaptive as CFData, nil))
+        let stripped = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any])
+        XCTAssertNil(stripped[kCGImagePropertyGPSDictionary as String])
+        XCTAssertNil(adaptive.range(of: Data(marker.utf8)))
     }
 
     func testCancelledAttemptDoesNotUseALateReplyOrMakeAnotherRequest() async {

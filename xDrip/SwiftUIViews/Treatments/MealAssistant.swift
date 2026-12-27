@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Security
 import CryptoKit
 import SwiftUI
@@ -126,10 +127,13 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if case .photo = input {
             req.setValue("1", forHTTPHeaderField: "X-Meal-Portions")
+            req.setValue("1", forHTTPHeaderField: "X-Meal-Estimates")
             if includesLabels || explicitLookup {
                 req.setValue(declarationOnly ? "label" : "1", forHTTPHeaderField: "X-Meal-Products")
             }
             req.setValue((reference ?? UUID()).uuidString, forHTTPHeaderField: "X-Meal-Request-ID")
+        } else if includesLabels, case .question("ping") = input {
+            req.setValue("1", forHTTPHeaderField: "X-Meal-Products")
         }
         req.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization")
         return req
@@ -155,6 +159,8 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
 
     // Verify the exact destination and credential before the first automatic photo.
     // The relay handles this fixed probe locally, without forwarding it to a model.
+    enum ConnectionError: Error { case productsUnavailable }
+
     func checkConnection() async throws {
         let data = try await perform(.question("ping"), timeout: 8)
         struct Probe: Decodable { let minutes: Int }
@@ -181,6 +187,10 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         }
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               response.mimeType == "application/json" else { throw URLError(.badServerResponse) }
+        if case .question("ping") = input, includesLabels,
+           (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Meal-Products") != "1" {
+            throw ConnectionError.productsUnavailable
+        }
         var data = Data()
         for try await byte in bytes {
             guard data.count < 8192 else { throw URLError(.dataLengthExceedsMaximum) }
@@ -196,6 +206,7 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         let uncertain: Bool
         let visibleGrams: Int?
         let pieces: Int?
+        let carbsPer100g: Double?
     }
 
     struct PhotoResult: Decodable {
@@ -230,6 +241,11 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
                 let grams = suggestion.visibleGrams.flatMap { (1...1000).contains($0) ? $0 : nil }
                 items[index].imagePortion = .init(grams: grams, count: count)
                 items[index].count = count
+                // This is a separate, unconfirmed estimate, never a printed declaration.
+                if let carbs = suggestion.carbsPer100g, (0...100).contains(carbs),
+                   (carbs * 100).rounded() / 100 == carbs {
+                    items[index].aiCarbsPer100g = carbs
+                }
             }
             items[index].applyPhotoPortion(grams: nil, partialFruit: suggestion.partial)
             items[index].isolatedOnFlatSurface = result.foods.count == 1 && result.isolated &&
@@ -254,7 +270,7 @@ struct RelaySetup: View {
     @State private var pass = ""
     @State private var error = false
     @State private var checking: MealAssistantRelay?
-    @State private var connectionFailed = false
+    @State private var connectionProblem: String?
     @Environment(\.dismiss) private var dismiss
 
     init(server: Binding<MealAssistantRelay?>) {
@@ -304,9 +320,8 @@ struct RelaySetup: View {
                     }
                 }
                 if error { Text("Kunne ikke opdatere forbindelsen i nøgleringen.").foregroundStyle(.orange) }
-                if connectionFailed {
-                    Text("Ingen forbindelse. Kontrollér servernavn, kode og internet. Intet foto blev sendt.")
-                        .foregroundStyle(.orange)
+                if let connectionProblem {
+                    Text(connectionProblem).foregroundStyle(.orange)
                 }
             }
             .disabled(checking != nil)
@@ -323,8 +338,8 @@ struct RelaySetup: View {
                         Button("Gem") {
                             guard let configured else { return }
                             error = false
-                            connectionFailed = false
-                            if configured.recognizesAutomatically && configured != server {
+                            connectionProblem = nil
+                            if configured.recognizesAutomatically {
                                 checking = configured
                             } else {
                                 save(configured)
@@ -341,8 +356,10 @@ struct RelaySetup: View {
                 try await checking.checkConnection()
                 guard !Task.isCancelled, self.checking == checking else { return }
                 save(checking)
+            } catch MealAssistantRelay.ConnectionError.productsUnavailable {
+                if !Task.isCancelled { connectionProblem = "Serveren understøtter endnu ikke vareopslag. Intet foto blev sendt." }
             } catch {
-                if !Task.isCancelled { connectionFailed = true }
+                if !Task.isCancelled { connectionProblem = "Ingen forbindelse. Kontrollér servernavn, kode og internet. Intet foto blev sendt." }
             }
         }
     }
@@ -470,8 +487,8 @@ private struct MealPhotoReference: View {
     }
 }
 
-/// A retry may replace only an untouched blank. Even while a request runs, editing
-/// is available and a stale result must never commit to a different draft.
+/// A retry fills a blank automatically. Replacing a single unresolved photo
+/// requires a tap and the same untouched draft both before and after the request.
 struct MealPhotoSnapshot: Equatable {
     let lines: [FoodLine]
     let name: String
@@ -479,6 +496,7 @@ struct MealPhotoSnapshot: Equatable {
     let correction: Double?
     let useCorrection: Bool?
     let package: Bool
+    let unresolvedPhoto: Bool
 
     init(_ draft: FoodReview) {
         lines = draft.lines
@@ -487,6 +505,13 @@ struct MealPhotoSnapshot: Equatable {
         correction = draft.lastCorrection
         useCorrection = draft.useCorrection
         package = draft.isPackage
+        unresolvedPhoto = draft.untouchedPhoto && draft.original == nil && draft.lastCorrection == nil &&
+            draft.lines.count == 1 && draft.lines.first?.needsFoodChoice == true
+    }
+
+    func canReplace(with proposal: FoodReview) -> Bool {
+        unresolvedPhoto && proposal.isPackage && !proposal.label.ambiguous && !proposal.label.productConflict &&
+            (proposal.label.basis != nil || proposal.label.product != nil)
     }
 
     var blank: Bool {
@@ -554,6 +579,24 @@ struct MealPhotoAssistant: View {
         }
     }
 
+    // The full frame has already passed OCR and image checks. Check the exact
+    // outgoing pixels as well, including any magnified nutrition panel.
+    nonisolated static func autoJPEG(_ data: Data, label: FoodLabelRead, allowLabels: Bool) async -> Data? {
+        guard !Task.isCancelled,
+              AutomaticMealPhoto.sharingBlock(label: label, imageBlock: nil, allowLabels: allowLabels) == nil,
+              let jpeg = FoodLabelReader.photoJPEG(data, label: label, allowLabels: allowLabels),
+              await outgoingImageBlock(jpeg) == nil, !Task.isCancelled else { return nil }
+        return jpeg
+    }
+
+    nonisolated private static func outgoingImageBlock(_ jpeg: Data) async -> String? {
+        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let pixels = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return "Billedet kunne ikke kontrolleres."
+        }
+        return await FoodPlateRecognition.sharingBlock(pixels)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
@@ -570,12 +613,18 @@ struct MealPhotoAssistant: View {
             }
             if let message { Text(message).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             if let merge, merge.expected == MealPhotoSnapshot(draft) {
-                Text(merge.proposed.lines.filter { row in
-                    !merge.expected.lines.contains { $0.id == row.id }
-                }.map(\.servingName).joined(separator: ", "))
-                .fixedSize(horizontal: false, vertical: true)
-                Button("Tilføj kun nye varer") {
+                if merge.proposed.isPackage {
+                    if !merge.proposed.title.isEmpty { Text(merge.proposed.title).bold() }
+                    if let basis = merge.proposed.lines.first?.basisText { Text(basis) }
+                } else {
+                    Text(merge.proposed.lines.filter { row in
+                        !merge.expected.lines.contains { $0.id == row.id }
+                    }.map(\.servingName).joined(separator: ", "))
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                Button(merge.proposed.isPackage ? "Brug fundet vare" : "Tilføj kun nye varer") {
                     guard merge.expected == MealPhotoSnapshot(draft) else { return }
+                    if merge.proposed.isPackage { depth = nil; preview = nil }
                     draft = merge.proposed
                     self.merge = nil
                     message = nil
@@ -586,7 +635,7 @@ struct MealPhotoAssistant: View {
                     work = nil
                     status = .failed("Afbrudt · fotoet kan være sendt")
                 }
-            } else if status != .received || details {
+            } else if status != .received || details || MealPhotoSnapshot(draft).unresolvedPhoto {
                 if case .blocked = status {
                     Button("Beskær foto") { cropping = true }
                 } else if server != nil {
@@ -638,7 +687,7 @@ struct MealPhotoAssistant: View {
                 work = nil
             }
         }
-        guard let server, let preview, let image = preview.cgImage, let jpeg = Self.jpeg(preview) else {
+        guard let server, let preview, let jpeg = Self.jpeg(preview) else {
             status = .blocked("Billedet kunne ikke klargøres."); return
         }
         let previous = MealPhotoSnapshot(draft)
@@ -648,7 +697,7 @@ struct MealPhotoAssistant: View {
         merge = nil
         reference = nil
         status = .checking
-        async let privacy = FoodPlateRecognition.sharingBlock(image)
+        async let privacy = Self.outgoingImageBlock(jpeg)
         let label = try? await FoodLabelReader.read(jpeg)
         let reason = await AutomaticMealPhoto.sharingBlock(label: label, imageBlock: privacy, allowLabels: true)
         guard !Task.isCancelled, id == work else { return }
@@ -665,14 +714,17 @@ struct MealPhotoAssistant: View {
         duration = Date().timeIntervalSince(start)
         status = result.status
         guard result.status == .received else { return }
-        let new = AutomaticMealPhoto.draft(label: label.combining(result.product), meals: meals,
+        let new = AutomaticMealPhoto.draft(label: label.combining(result.product, declarationOnly: label.evidence != nil), meals: meals,
                                           items: result.items, depth: depth)
         guard previous == MealPhotoSnapshot(draft) else {
-            message = "Dine rettelser er bevaret. Tryk på status for at prøve igen."
+            message = "Dine rettelser er bevaret."
             return
         }
         if previous.blank {
+            if new.isPackage { depth = nil; self.preview = nil }
             draft = new
+        } else if previous.canReplace(with: new) {
+            merge = Merge(expected: previous, proposed: new)
         } else if new.isPackage {
             message = "Dine rettelser er bevaret. Brug kameraet ved Tilføj ingrediens for at tilføje en vare."
         } else if let combined = draft.appendingNewItems(from: new) {

@@ -30,6 +30,8 @@ struct FoodPlateItem: Hashable, Sendable {
     var imagePortion: ImagePortion?
     var portionDisagreement = false
     var possibleExtra = false
+    // For ordinary food with no matched declaration. Never a package reading.
+    var aiCarbsPer100g: Double? = nil
 
     /// Keep a cut portion distinct even when the model uses the whole fruit's name.
     mutating func applyPhotoPortion(grams: Int?, partialFruit: Bool) {

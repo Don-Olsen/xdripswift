@@ -290,6 +290,8 @@ test("distinguish provider timeouts from malformed responses without retrying", 
 });
 
 const products = { headers: { ...portions.headers, "X-Meal-Products": "1" } };
+const withEstimates = { headers: { ...portions.headers, "X-Meal-Estimates": "1" } };
+const allPhotoModes = { headers: { ...products.headers, "X-Meal-Estimates": "1" } };
 const declaration = { headers: { ...portions.headers, "X-Meal-Products": "label" } };
 const front = { name: "Fjord Milk Chocolate Caramel", amount: null, unit: null, carbsPer100: null, panel: "absent" };
 const empty = { foods: [], isolated: false };
@@ -304,6 +306,100 @@ function lookup({ fields = {}, tools = [search], annotations = [] } = {}) {
     { type: "message", role: "assistant", content: [{ type: "output_text", annotations,
       text: JSON.stringify({ ...fromPage, exactMatch: true, ...fields }) }] }] });
 }
+
+test("estimated carbohydrate per 100 g requires explicit portion and estimate headers on a photo", async () => {
+  const meal = { foods: [{ ...biscuit, carbsPer100g: 61.25 }], isolated: false };
+  for (const options of [withEstimates, allPhotoModes]) {
+    response = completed(options === withEstimates ? meal : { ...meal, product: null });
+    assert.deepEqual(await send({ image }, 200, {}, options), { ...meal, portionVersion: 1 });
+    const request = calls.at(-1).options;
+    const { instructions, text, tools } = JSON.parse(request.body);
+    assert.match(instructions, /provisional estimate.*excluding fibre.*per 100 g/);
+    assert.match(instructions, /Never use zero for an unknown/);
+    assert.ok(text.format.schema.properties.foods.items.required.includes("carbsPer100g"));
+    assert.equal(text.format.schema.required.includes("product"), options === allPhotoModes);
+    assert.equal(request.headers["X-Meal-Estimates"], undefined);
+    assert.equal(tools, undefined);
+  }
+  for (const options of [portions, { headers: { ...headers, "X-Meal-Estimates": "1" } },
+    ...["0", "1, 1", "2"].map(value => ({ headers: { ...portions.headers, "X-Meal-Estimates": value } }))]) {
+    response = completed(meal);
+    await send({ image }, 502, {}, options);
+  }
+  response = completed({ ...meal, product: null });
+  await send({ image }, 502, {}, products);
+  response = completed({ ...empty, product: front });
+  await send({ image }, 502, {}, withEstimates);
+  response = completed({ minutes: 30 });
+  assert.deepEqual(await send({ question }, 200, {}, allPhotoModes), { minutes: 30 });
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body).text.format.schema.required, ["minutes"]);
+  assert.equal(calls.length, 10);
+});
+
+test("estimates stay separate from weight, are null for uncertain identity and reject malformed values", async () => {
+  const item = { ...biscuit, visibleGrams: null, pieces: null };
+  for (const carbsPer100g of [0, 7.25, 100, null]) {
+    const foods = [{ ...item, carbsPer100g }, { ...biscuit, name: "fyld", uncertain: true, carbsPer100g }];
+    response = completed({ foods, isolated: false });
+    assert.deepEqual((await send({ image }, 200, {}, withEstimates)).foods, [
+      foods[0], { ...foods[1], visibleGrams: null, pieces: null, carbsPer100g: null }
+    ]);
+  }
+  for (const carbsPer100g of [-1, 101, 2.001, "10", true, {}, [], undefined]) {
+    response = completed({ foods: [{ ...item, carbsPer100g }], isolated: false });
+    await send({ image }, 502, {}, withEstimates);
+  }
+  response = completed({ foods: [{ ...item, carbsPer100g: 51, carbsPer100: 51 }], isolated: false });
+  await send({ image }, 502, {}, withEstimates);
+  response = completed({ ...empty, product: { ...front, carbsPer100g: 51 } });
+  await send({ image }, 502, {}, allPhotoModes);
+  assert.equal(calls.length, 14);
+});
+
+test("a package with unclear variant remains a package and cannot trigger lookup or claim nutrition", async () => {
+  for (const name of ["Frugtdrik", "Fjord Multi Frugtdrik", "Emballeret vare"]) {
+    const product = { ...front, name, panel: "unknownVariant", amount: 250, unit: "ml" };
+    response = completed({ ...empty, product });
+    assert.deepEqual(await send({ image }, 200, {}, allPhotoModes),
+      resultOf({ ...nameOnly, name, amount: 250, unit: "ml" }));
+    response = completed({ ...empty, product: { ...product, carbsPer100: 8 } });
+    await send({ image }, 502, {}, allPhotoModes);
+  }
+  assert.equal(calls.length, 6);
+  assert.match(JSON.parse(calls[0].options.body).instructions, /Ignore background packages/);
+});
+
+test("Danish food compounds reach lookup while arbitrary suffixes and personal text stay local", async () => {
+  const suffixes = ["Drik", "Juice", "Protein Shake", "Mælk", "Yoghurt", "Kiks",
+    "Multi Frugtdrik", "Æblejuice", "Appelsinjuice", "Multijuice", "Havredrik",
+    "Chokolademælk", "Proteinbar", "Saftevand"];
+  for (const suffix of suffixes) {
+    const name = "Fjord " + suffix;
+    response = [completed({ ...empty, product: { ...front, name } }), lookup({ fields: { name, exactMatch: false } })];
+    assert.deepEqual(await send({ image }, 200, {}, allPhotoModes), resultOf({ ...nameOnly, name }));
+    assert.deepEqual(JSON.parse(JSON.parse(calls.at(-1).options.body).input), { name });
+  }
+  assert.equal(calls.length, 2 * suffixes.length);
+  const reject = ["Fjord Privatjuice", "Fjord Min Havredrik", "Fjord 12 Æblejuice", "Fjord ID Proteinbar", "Frugtdrik"];
+  for (const name of reject) {
+    response = completed({ ...empty, product: { ...front, name } });
+    assert.deepEqual(await send({ image }, 200, {}, products), resultOf({ ...nameOnly, name }));
+  }
+  assert.equal(calls.length, 2 * suffixes.length + reject.length);
+});
+
+test("an exact product lacking size keeps the printed amount only in the same unit", async () => {
+  const visible = { ...front, name: "Fjord Multi Frugtdrik", amount: 250, unit: "ml" };
+  for (const unit of ["ml", "g"]) {
+    response = [completed({ ...empty, product: visible }), lookup({ fields: {
+      name: visible.name, amount: null, unit, carbsPer100: 8
+    } })];
+    const actual = await send({ image }, 200, {}, allPhotoModes);
+    assert.deepEqual(actual, resultOf({ ...nameOnly, name: visible.name, amount: 250, unit: "ml",
+      carbsPer100: unit === "ml" ? 8 : null, sourceURL: unit === "ml" ? fromPage.sourceURL : null }));
+  }
+  assert.equal(calls.length, 4);
+});
 
 test("only both current photo headers grant product mode; a plate still returns the v1 portion shape", async () => {
   const normal = { foods: [biscuit], isolated: false };

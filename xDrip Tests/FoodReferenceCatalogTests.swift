@@ -2,6 +2,14 @@ import XCTest
 @testable import xdrip
 
 final class FoodReferenceCatalogTests: XCTestCase {
+    func testManualJuiceSearchFindsCompoundsWithoutAutomaticallyChoosingOne() {
+        let choices = FoodReferenceCatalog.search("juice")
+        XCTAssertGreaterThanOrEqual(choices.count, 10)
+        XCTAssertTrue(choices.contains { $0.name.lowercased().contains("æblejuice") })
+        XCTAssertNil(FoodReferenceCatalog.lookup("juice"))
+        XCTAssertNil(FoodReferenceCatalog.lookup("frugtdrik"))
+    }
+
     func testPhotoWordingOnlyResolvesCompleteEquivalentNames() throws {
         let cases: [(String, Int)] = [
             ("Skiver af agurk", 388), ("agurk i skiver", 388), ("tomat i skiver", 52),

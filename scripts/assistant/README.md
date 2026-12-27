@@ -136,6 +136,10 @@ af et mellemrum og relayets adgangskode samt `Content-Type: application/json`.
   med `null`. Der sendes stadig kun ét billede. Klienter uden dette
   versionsvalg får det oprindelige svar uden mængder. Serveren beregner
   hverken kulhydrat eller insulin.
+- Sammen med portionsvalg tilføjer `X-Meal-Estimates: 1` et valgfrit
+  skøn `carbsPer100g` for almindelig mad i samme kald. Ukendt eller
+  usikker identitet giver `null`. Et skøn er ikke en deklaration.
+  Appen kræver et aktivt valg, før skønnet kan bruges i kladden.
 - Med portionsvalg og `X-Meal-Products: 1` kan én emballeret vare
   give `foods: []`, `isolated: false` og `product` med `name`, `amount`,
   `unit`, `carbsPer100` og `sourceURL`. Ukendte værdier er `null`.

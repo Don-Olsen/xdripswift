@@ -250,6 +250,7 @@ struct FoodLibraryDraft: Identifiable {
     /// A corrected total still needs the existing explicit choice in review.
     static func readyPortion(_ meal: PenFavoriteMeal, currentGrams: String) -> PenFavoriteMeal? {
         guard currentGrams.isEmpty, let food = meal.food, food.correctedGrams == nil,
+              !food.parts.contains(where: { $0.aiNutrition == true }),
               food.calculatedGrams == meal.grams,
               let review = FoodReview(libraryMeal: meal),
               let draft = review.reviewedMeal(forCalculator: true),

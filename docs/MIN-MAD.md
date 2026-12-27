@@ -14,6 +14,13 @@ for at registrere måltidet nu uden insulin. **Åbn Bolus med …** åbner
 måltidet i beregneren uden at registrere noget. Kontrollér tidspunkt og indhold før du logger.
 Appen giver aldrig insulin. At gemme en favorit registrerer ingen behandling.
 
+Når du scanner en pakke, viser kladden grundlaget for kulhydrattallet.
+Hvis oplysningerne er forskellige, vælger du mellem den nye deklaration,
+den gemte vare og en eventuel tidligere aflæsning. **Brug gemt** beholder
+den gemte vares næringstal og enhed. Tjek den mængde du vil spise eller drikke.
+Er et AI-skøn den eneste mulighed, skal du først vælge **Brug dette skøn**.
+Du kan også rette varen og mængden selv.
+
 Kameraet fokuserer og justerer lyset løbende, hvis det understøttes.
 Kameraikonet ved **Tilføj vare** føjer flere varer til den åbne portion.
 Hvis det næste foto også viser noget, du allerede har med, viser kladden

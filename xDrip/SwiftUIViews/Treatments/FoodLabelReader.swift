@@ -47,6 +47,9 @@ struct FoodLabelRead: Sendable {
     var product: FoodPackageProduct? = nil
     var isDeclarationRetake = false
     var productConflict = false
+    // Transient geometry only. The crop uses top-left coordinates after rotation.
+    var hasProminentText = false
+    var panelCrop: CGRect?
     var isPackage: Bool {
         barcode != nil || basis != nil || evidence != nil || ambiguous || isDeclarationRetake || product != nil
     }
@@ -201,7 +204,60 @@ enum FoodLabelReader {
             read.sharingBlock = "En kode på billedet kan indeholde private oplysninger."
         }
         read.preventAutomaticSharing = read.sharingBlock != nil || read.isPackage
+        read.hasProminentText = fragments.contains { prominent($0.box) }
+        // Keep every column, the headings and package markings together. Never
+        // crop ordinary plates (the full frame must match the depth measurement).
+        if focusOnPanel, read.evidence != nil, read.sharingBlock == nil, otherCodes.isEmpty {
+            let labels = (fragments + barcodes).map(\.box)
+            let bounds = labels.reduce(CGRect.null) { $0.union($1) }
+            let frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+            let padded = bounds.insetBy(dx: -0.10, dy: -0.10).intersection(frame)
+            if frame.contains(bounds), padded.width * padded.height < 0.80 {
+                read.panelCrop = CGRect(x: padded.minX, y: 1 - padded.maxY,
+                                        width: padded.width, height: padded.height)
+            }
+        }
         return read
+    }
+
+    /// Begin from the camera data, never upscale the review thumbnail. Rendering
+    /// to a fresh RGB buffer drops metadata, location, depth and extra frames.
+    static func photoJPEG(_ data: Data, label: FoodLabelRead, allowLabels: Bool) -> Data? {
+        guard label.sharingBlock == nil, allowLabels || !label.isPackage,
+              let input = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let detailed = allowLabels && (label.isPackage || label.hasProminentText)
+        let crop = allowLabels && label.evidence != nil ? label.panelCrop : nil
+        let target = detailed ? 1600 : (allowLabels ? 1024 : 720)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: crop == nil ? target : 2400
+        ]
+        guard let full = CGImageSourceCreateThumbnailAtIndex(input, 0, options as CFDictionary) else { return nil }
+        let image: CGImage
+        if let crop {
+            let box = crop.applying(.init(scaleX: CGFloat(full.width), y: CGFloat(full.height))).integral
+            guard let clipped = full.cropping(to: box) else { return nil }
+            image = clipped
+        } else { image = full }
+        for limit in [target, 960, 720] where limit <= target {
+            guard !Task.isCancelled else { return nil }
+            let ratio = min(1.0, Double(limit) / Double(max(image.width, image.height)))
+            let w = max(1, Int((Double(image.width) * ratio).rounded()))
+            let h = max(1, Int((Double(image.height) * ratio).rounded()))
+            guard let canvas = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                         bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+            canvas.interpolationQuality = .high
+            canvas.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            let bytes = NSMutableData()
+            guard let pixels = canvas.makeImage(),
+                  let writer = CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil) else { return nil }
+            CGImageDestinationAddImage(writer, pixels, [kCGImageDestinationLossyCompressionQuality: 0.86] as CFDictionary)
+            guard CGImageDestinationFinalize(writer) else { return nil }
+            if bytes.length <= 750_000 { return bytes as Data }
+        }
+        return nil
     }
 
     // Read the full frame for privacy, even when the text is off to one side.

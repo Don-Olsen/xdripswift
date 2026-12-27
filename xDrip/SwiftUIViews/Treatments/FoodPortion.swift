@@ -26,6 +26,8 @@ struct FoodPortion: Codable, Hashable, Sendable {
         }
         // Optional for meals, favorites and diary records saved before provenance was recorded.
         var source: FoodLine.Source? = nil
+        // Nutrition and serving weight have independent provenance.
+        var aiNutrition: Bool? = nil
     }
     var barcode: String?
     var packageAmount: Double?
@@ -34,6 +36,21 @@ struct FoodPortion: Codable, Hashable, Sendable {
     // Explicit re-identifications made in the photographed draft, saved only
     // by the existing successful meal log. Older favorites decode without it.
     var photoCorrections: [String: Int]? = nil
+    // Recorded per package. A cached URL or raw OCR text is not needed to
+    // distinguish the origin of a declaration after reopening a draft.
+    enum PackageSource: String, Codable, Sendable {
+        case panel, product, manual, saved
+
+        var title: String {
+            switch self {
+            case .panel: return "Aflæst på etiketten"
+            case .product: return "Fundet ved vareopslag"
+            case .manual: return "Egen deklaration"
+            case .saved: return "Fra Min mad"
+            }
+        }
+    }
+    var packageSource: PackageSource? = nil
 
     var calculatedGrams: Double? {
         guard (1...24).contains(parts.count) else { return nil }
@@ -161,6 +178,8 @@ struct FoodLine: Identifiable, Hashable {
     var per = "1"
     var unit = FoodBasis.Unit.portion
     var savedBasis = false
+    private(set) var aiNutrition: Bool?
+    private(set) var proposedCarbsPer100g: Double?
     // Historical weights retain their origin but never count as a new weighing.
     private(set) var savedSource: Source?
     enum Source: String, Codable, Sendable {
@@ -417,6 +436,50 @@ struct FoodLine: Identifiable, Hashable {
         } else {
             self.init(name: item.name, quantity: item.count.map(Double.init))
         }
+        // An approximate nutrient density is a proposal only. Keep the actual
+        // declaration empty until this particular line is explicitly reviewed.
+        if !item.needsIdentityChoice, !item.isPartialFruit, !item.possibleExtra,
+           !item.portionDisagreement, item.alternativeNames.isEmpty,
+           let value = item.aiCarbsPer100g, value.isFinite, value > 0, value <= 100,
+           (value * 100).rounded() / 100 == value,
+           FoodReference.lookup(item.name) == nil {
+            proposedCarbsPer100g = value
+        }
+    }
+
+    var aiProposal: FoodBasis? {
+        guard let value = proposedCarbsPer100g, !savedBasis, carbs.isEmpty,
+              !isPartialFruit, !possibleExtra, !weightConflict, visualChoices.isEmpty,
+              !name.isEmpty, photoLabel == name else { return nil }
+        return FoodBasis(carbs: value, amount: 100, unit: .g)
+    }
+
+    var proposedFoodGrams: Double? {
+        unit == .g && aiProposal != nil ? Self.number(quantity) : nil
+    }
+
+    var matchesReference: Bool {
+        guard usesReference, let ref = FoodReference.lookup(name) else { return false }
+        return declaration == FoodBasis(carbs: ref.carbsPer100g, amount: 100, unit: .g)
+    }
+
+    mutating func editCarbohydrate(_ value: String) {
+        if Self.number(value) != Self.number(carbs) {
+            aiNutrition = nil
+            proposedCarbsPer100g = nil
+        }
+        carbs = value
+    }
+
+    mutating func acceptAIProposal() {
+        guard let basis = aiProposal else { return }
+        if unit != .g { quantity = "" }
+        unit = .g
+        per = "100"
+        carbs = PenDoseDisplayFormatter.profileInput(basis.carbs)
+        savedBasis = true
+        aiNutrition = true
+        proposedCarbsPer100g = nil
     }
 
     var basisText: String? {
@@ -441,6 +504,8 @@ struct FoodLine: Identifiable, Hashable {
     }
 
     mutating func clearEstimate() {
+        proposedCarbsPer100g = nil
+        aiNutrition = nil
         savedSource = nil
         measuredReferenceID = nil
         initialEstimate = nil
@@ -551,6 +616,16 @@ struct FoodLine: Identifiable, Hashable {
         chooseFraction(1)
     }
 
+    mutating func compareAppleDepth(_ estimate: WholeAppleEstimate?, image: FoodPlateItem.ImagePortion?) {
+        wholeAppleEstimate = estimate
+        guard let estimate, let image, image.disagrees(with: estimate.edibleGrams),
+              scaleGrams == nil, !confirmedWeight, portionSource == .vision else { return }
+        // Two independent estimates differ substantially. Keep both choices
+        // but require the person reviewing the photo to choose the quantity.
+        weightConflict = true
+        quantity = ""
+    }
+
     mutating func editName(_ newName: String) {
         if name != newName { visualChoices = []; photoLabel = nil; chosenFoodID = nil }
         if (source != nil || usesReference || savedBasis && !name.isEmpty) && name != newName {
@@ -577,6 +652,7 @@ struct FoodLine: Identifiable, Hashable {
     init(_ part: FoodPortion.Part) {
         self.init(name: part.name, basis: part.basis, quantity: part.quantity)
         savedSource = part.source
+        aiNutrition = part.aiNutrition
     }
 
     /// An ingredient added by hand has no measured or photographed serving.
@@ -592,6 +668,7 @@ struct FoodLine: Identifiable, Hashable {
         guard let food = product.food, food.parts.count == 1, let part = food.parts.first,
               food.calculatedGrams != nil, product.isValid else { return nil }
         self.init(name: product.name, basis: part.basis)
+        aiNutrition = part.aiNutrition
         addedByHand = true
     }
 
@@ -716,7 +793,8 @@ struct FoodLine: Identifiable, Hashable {
         guard let quantity = Self.number(quantity), let basis = declaration else { return nil }
         guard basis.grams(for: quantity) != nil else { return nil }
         let origin = confirmedWeight ? Source.weighed : (portionSource ?? savedSource)
-        return .init(name: String(name.prefix(90)), basis: basis, quantity: quantity, source: origin)
+        return .init(name: String(name.prefix(90)), basis: basis, quantity: quantity, source: origin,
+                     aiNutrition: aiNutrition)
     }
 
     static func portion(_ lines: [Self], code: String? = nil, package: Double? = nil) -> FoodPortion? {
@@ -820,6 +898,31 @@ struct FoodReview {
     var replacedCode: String?
     var useCorrection: Bool?
     private(set) var previousPackagePortion: FoodPortion.Part?
+    private var recalledDeclaration: FoodBasis?
+    private var reopenedDeclaration: FoodBasis?
+    private var reopenedSource: FoodPortion.PackageSource?
+    var packageSource: FoodPortion.PackageSource? {
+        guard isPackage, !unresolved, !needsConfirmationOfCode,
+              let basis = lines.first?.declaration else { return nil }
+        if usedSavedDeclaration { return .saved }
+        if basis == reopenedDeclaration { return reopenedSource }
+        if basis == label.basis { return label.product?.sourceURL == nil ? .panel : .product }
+        if original?.food?.parts.first?.basis == basis { return .saved }
+        return .manual
+    }
+    var usedSavedDeclaration: Bool {
+        isPackage && !unresolved && recalledDeclaration != nil && lines.first?.declaration == recalledDeclaration
+    }
+
+    /// With a barcode alone there may be two different approved declarations.
+    /// Offer the last one separately, without treating it as the favorite.
+    var previousDeclaration: FoodBasis? {
+        guard unresolved, label.basis == nil, !label.ambiguous,
+              let saved = original?.food, let recent = original?.scanFood, let part = recent.parts.first,
+              part.aiNutrition != true,
+              part.basis != saved.parts.first?.basis || recent.packageAmount != saved.packageAmount else { return nil }
+        return part.basis
+    }
     // Keep a label only while composing this dish. The dish itself must
     // never acquire a component's barcode or package size.
     private var ingredientLabels = [UUID: (name: String, basis: FoodBasis, code: String?, size: Double?)]()
@@ -842,7 +945,7 @@ struct FoodReview {
         }
         var frequency = [FoodReference: Int]()
         for meal in meals {
-            guard let food = meal.food, food.parts.count > current.count,
+            guard let food = meal.food, food.parts.count > current.count, !food.parts.contains(where: { $0.aiNutrition == true }),
                   food.correctedGrams == nil, food.calculatedGrams == meal.grams,
                   current.allSatisfy({ name, basis in
                       food.parts.contains { key($0.name) == name && $0.basis == basis }
@@ -1063,8 +1166,12 @@ struct FoodReview {
               food.barcode == nil || food.parts.count == 1,
               original == nil || original?.id == meal.id else { return nil }
         self.init(label: .init(barcode: food.barcode), meals: [])
-        if food.packageAmount != nil, food.parts.count == 1 { isPackage = true }
+        if (food.packageAmount != nil || food.packageSource != nil), food.parts.count == 1 { isPackage = true }
         restore(meal)
+        if isPackage {
+            reopenedDeclaration = food.parts.first?.basis
+            reopenedSource = food.packageSource ?? (original == nil ? nil : .saved)
+        }
         if let draft = meal.draftIngredients, draft.count == food.parts.count,
            draft.compactMap(\.part) == food.parts {
             lines = draft
@@ -1366,25 +1473,54 @@ struct FoodReview {
         return unique
     }
 
+    /// A named front without a code may suggest a serving only when the new
+    /// declaration, unit and pack size already agree with one local product.
+    /// A name alone never supplies nutrition or links a different barcode.
+    private static func matchingPackage(_ label: FoodLabelRead, in meals: [PenFavoriteMeal]) -> PenFavoriteMeal? {
+        if let code = label.barcode { return FoodPortion.product(code, in: meals) }
+        guard !label.ambiguous, !label.isDeclarationRetake, let product = label.product, product.valid,
+              product.name.split(whereSeparator: \.isWhitespace).count >= 2,
+              let basis = label.basis, product.basis == basis, let amount = label.packageAmount else { return nil }
+        let matches = meals.filter { meal in
+            guard meal.isValid, meal.name.lowercased() == product.name.lowercased(),
+                  let food = meal.food, food.barcode == nil, food.packageAmount == amount,
+                  food.parts.count == 1, food.parts.first?.basis == basis, food.correctedGrams == nil,
+                  food.calculatedGrams == meal.grams,
+                  let latest = meal.scanFood, latest.parts.first?.basis == basis,
+                  latest.packageAmount == amount, latest.correctedGrams == nil else { return false }
+            return true
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     init(label: FoodLabelRead, meals: [PenFavoriteMeal], items: [FoodPlateItem] = [],
          volumeML: Double? = nil, wholeFruitML: Double? = nil) {
         self.label = label
         isPackage = label.isPackage
-        if let known = FoodPortion.product(label.barcode, in: meals), let food = known.scanFood,
-           let first = food.parts.first {
-            var recall = known
-            recall.food = food
-            restore(recall)
-            // A barcode identifies the product, never the portion eaten today.
-            previousPackagePortion = first
+        if let known = Self.matchingPackage(label, in: meals), let saved = known.food,
+           let first = saved.parts.first, first.aiNutrition != true,
+           let latest = known.scanFood, let recent = latest.parts.first, recent.aiNutrition != true {
+            // The displayed favorite is always the baseline. A prior scan may
+            // contribute a serving shortcut only for a compatible declaration.
+            restore(known)
             lines[0].quantity = ""
-            original = known
-            editedParts = food.parts
+            lastCorrection = nil
+            let sameBasis = recent.basis == first.basis
+            let sameSize = latest.packageAmount == saved.packageAmount
+            let currentUnit = label.basis?.unit ?? label.product?.unit
             unresolved = label.ambiguous || (label.basis.map { $0 != first.basis } ?? false) ||
-                (label.packageAmount.map { amount in food.packageAmount.map { $0 != amount } ?? false } ?? false)
-            if food.packageAmount == nil, let amount = label.packageAmount, label.basis?.unit == first.basis.unit {
+                (currentUnit.map { $0 != first.basis.unit } ?? false) ||
+                (label.packageAmount.map { amount in saved.packageAmount.map { $0 != amount } ?? false } ?? false) ||
+                (!sameBasis && label.basis == nil) || (!sameSize && label.packageAmount == nil)
+            if !unresolved, saved.packageAmount == nil, let amount = label.packageAmount, currentUnit == first.basis.unit {
                 packageText = PenDoseDisplayFormatter.profileInput(amount)
             }
+            if !unresolved, sameBasis, sameSize {
+                previousPackagePortion = recent
+                lastCorrection = latest.correctedGrams
+                editedParts = latest.parts
+            }
+            if label.basis == nil { recalledDeclaration = first.basis }
         } else if isPackage {
             title = label.product?.name ?? ""
             useLabel()
@@ -1419,7 +1555,7 @@ struct FoodReview {
                 suggestions.formUnion(matches.map(\.id))
                 if matches.count == 1, let meal = matches.first, let food = meal.scanFood,
                    food.parts.allSatisfy({ part in
-                       guard let ref = FoodReference.lookup(part.name) else { return false }
+                       guard part.aiNutrition != true, let ref = FoodReference.lookup(part.name) else { return false }
                        return part.basis == FoodBasis(carbs: ref.carbsPer100g, amount: 100, unit: .g)
                    }) {
                     original = meal
@@ -1438,7 +1574,7 @@ struct FoodReview {
                 for meal in meals {
                     guard let food = meal.scanFood, food.barcode == nil, food.correctedGrams == nil,
                           food.calculatedGrams != nil else { continue }
-                    for part in food.parts {
+                    for part in food.parts where part.aiNutrition != true {
                         guard let ref = FoodReference.lookup(part.name), distinct.contains(ref.foodID),
                               part.basis == FoodBasis(carbs: ref.carbsPer100g, amount: 100, unit: .g),
                               (1...1000).contains(part.quantity) else { continue }
@@ -1461,8 +1597,8 @@ struct FoodReview {
                 if item.isPartialFruit { lines[index].reviewFruitPieces() }
                 lines[index].preparePhoto(item, scale: items.count == 1 ? label.scaleGrams : nil, samples: samples)
                 if items.count == 1, references[index]?.foodID == 2 {
-                    lines[index].wholeAppleEstimate = WholeAppleEstimate(item: item, moundML: volumeML,
-                                                                        wholeFruitML: wholeFruitML)
+                    let apple = WholeAppleEstimate(item: item, moundML: volumeML, wholeFruitML: wholeFruitML)
+                    lines[index].compareAppleDepth(apple, image: item.imagePortion)
                 }
                 lines[index].thumbnail = item.thumbnail
                 if item.name != "Vælg madvare" { lines[index].photoLabel = item.name }
@@ -1478,6 +1614,7 @@ struct FoodReview {
 
     mutating func restore(_ meal: PenFavoriteMeal) {
         previousPackagePortion = nil
+        recalledDeclaration = nil
         ingredientLabels.removeAll()
         editedParts = nil
         originalPhotoLines = nil
@@ -1522,16 +1659,35 @@ struct FoodReview {
         useLabel()
     }
 
+    mutating func useSavedDeclaration() {
+        guard isPackage, !needsConfirmationOfCode, let saved = original?.food,
+              saved.parts.count == 1, let part = saved.parts.first, part.aiNutrition != true else { return }
+        selectDeclaration(part.basis, size: saved.packageAmount, saved: true)
+    }
+
+    mutating func usePreviousDeclaration() {
+        guard isPackage, !needsConfirmationOfCode, let basis = previousDeclaration else { return }
+        selectDeclaration(basis, size: original?.scanFood?.packageAmount, saved: true)
+    }
+
     mutating func useLabel() {
+        selectDeclaration(label.basis, size: label.packageAmount, saved: false)
+    }
+
+    private mutating func selectDeclaration(_ basis: FoodBasis?, size: Double?, saved: Bool) {
         previousPackagePortion = nil
-        // A different declaration must never inherit a prior portion or its units.
-        let basis = label.basis
+        reopenedDeclaration = nil
+        reopenedSource = nil
+        recalledDeclaration = saved ? basis : nil
+        // A different declaration must never inherit a prior portion, unit or total.
         var line = FoodLine(basis: basis)
         if basis == nil { line.unit = label.ambiguous ? .g : (label.product?.unit ?? .g); line.per = "100" }
         lines = [line]
         packageUnit = line.unit
-        packageText = label.packageAmount.map(PenDoseDisplayFormatter.profileInput) ?? ""
+        packageText = size.map(PenDoseDisplayFormatter.profileInput) ?? ""
         lastCorrection = nil
+        editedParts = nil
+        useCorrection = nil
         unresolved = false
     }
 
@@ -1544,7 +1700,9 @@ struct FoodReview {
     var portion: FoodPortion? {
         guard !unresolved, !needsConfirmationOfCode,
               !isPackage || packageText.isEmpty || package != nil else { return nil }
-        return FoodLine.portion(lines, code: label.barcode, package: package)
+        var result = FoodLine.portion(lines, code: label.barcode, package: package)
+        result?.packageSource = packageSource
+        return result
     }
 
     var missingInputTitle: String {
@@ -1569,7 +1727,8 @@ struct FoodReview {
             if useCorrection { grams = previous }
         }
         let custom = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallback = label.barcode.map { "Vare · " + $0 } ?? ingredientNames
+        let fallback = label.barcode.map { "Vare · " + $0 } ??
+            (isPackage && ingredientNames.isEmpty ? "Vare fra etiket" : ingredientNames)
         let name = String((custom.isEmpty ? fallback : custom).prefix(90))
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         var meal = PenFavoriteMeal(id: original?.id ?? UUID(), name: name, grams: grams, kind: original?.kind ?? .normal,
