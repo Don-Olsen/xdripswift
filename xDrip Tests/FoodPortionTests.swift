@@ -993,6 +993,158 @@ import SwiftUI
         XCTAssertTrue(barcode.lines[0].quantity.isEmpty)
     }
 
+    func testFrontLookupKeepsLegacyURLUnclassifiedAndRejectsMismatchedMetadata() throws {
+        let legacy = Data(#"{"name":"Demo Juice","amount":250,"unit":"ml","carbsPer100":8,"sourceURL":"https://demo.example.com/juice"}"#.utf8)
+        let old = try JSONDecoder().decode(FoodPackageProduct.self, from: legacy)
+        XCTAssertTrue(old.valid)
+        XCTAssertNil(old.sourceKind)
+        XCTAssertNil(old.lookupReason)
+        var typed = old
+        typed.sourceKind = .manufacturer
+        XCTAssertFalse(typed.valid)
+        typed.sourceKind = .retailer
+        XCTAssertFalse(typed.valid)
+        var failed = FoodPackageProduct(name: "Demo Juice", amount: 250, unit: .ml, carbsPer100: nil,
+                                        sourceURL: nil, lookupReason: .technical, lookupToken: String(repeating: "a1", count: 32))
+        XCTAssertTrue(failed.valid)
+        failed.lookupReason = .noSource
+        XCTAssertFalse(failed.valid)
+        failed.lookupReason = .technical
+        failed.lookupToken = String(repeating: "Z", count: 64)
+        XCTAssertFalse(failed.valid)
+        failed.lookupToken = nil
+        failed.sourceName = "Demo Juice"
+        XCTAssertFalse(failed.valid)
+    }
+
+    func testFrontNameMatchesCaseSpacingAndDanishCompoundsOnly() {
+        for wording in ["KINGSWAY Multi  Frugtdrik", "Kingsway Multi-Frugtdrik", "Kingsway Multi Frugt Drik"] {
+            XCTAssertTrue(FoodPackageProduct.sameName(wording, "  Kingsway  MultifrugtDrik "), wording)
+        }
+        for other in ["King Sway Multifrugtdrik", "Kingsway Multifrugtdrik Zero", "Kingsway Multifrugtjuice",
+                      "Kingsway Multi Frugtdrik Light", "Kingsway Frugtdrik", "Kingsway Multifrugt-dr ik"] {
+            XCTAssertFalse(FoodPackageProduct.sameName(other, "KINGSWAY Multi Frugtdrik"), other)
+        }
+        XCTAssertTrue(FoodPackageProduct.sameName("DEMO Æble Juice", "Demo Æblejuice"))
+        XCTAssertTrue(FoodPackageProduct.sameName("Arla Protein FOOD TOGO Chocolate Caramel",
+                                                   "Arla Protein Food To Go Chocolate Caramel"))
+        XCTAssertFalse(FoodPackageProduct.sameName("Arla Protein FOOD TOGO Peach Mango",
+                                                    "Arla Protein Food To Go Chocolate Caramel"))
+        XCTAssertFalse(FoodPackageProduct.sameName("Demo Æblejuice", "Demo Aeblejuice"))
+    }
+
+    func testFrontRecognitionSuggestsSavedItemWithoutCopyingItsBarcodeOrServing() throws {
+        let basis = FoodBasis(carbs: 8, amount: 100, unit: .ml)
+        let food = FoodPortion(barcode: bottle.barcode, packageAmount: 250,
+                               parts: [.init(name: "Juice", basis: basis, quantity: 125)], packageSource: .panel)
+        var favorite = PenFavoriteMeal(name: "Demo Æblejuice", grams: 10, kind: .normal, food: food)
+        let read = FoodLabelRead().combining(.init(name: "DEMO   Æble Juice", amount: nil, unit: nil,
+                                                   carbsPer100: nil, sourceURL: nil, lookupReason: .noSource))
+        XCTAssertEqual(read.savedFrontMatch(in: [favorite]), favorite)
+        XCTAssertNil(read.barcode)
+        XCTAssertNil(read.basis)
+        XCTAssertNil(read.packageAmount)
+        XCTAssertNil(read.savedFrontMatch(in: [favorite, favorite]))
+        let candidate = try XCTUnwrap(FoodFrontChoice(front: read, meals: [favorite]))
+        XCTAssertNil(candidate.draft.reviewedMeal(forCalculator: true))
+        let half = try XCTUnwrap(candidate.meal(quantity: 125, panelConfirmed: false, checking: [favorite]))
+        XCTAssertNil(half.food?.barcode)
+        XCTAssertEqual(half.grams, 10)
+        XCTAssertNil(candidate.meal(quantity: 125, panelConfirmed: false, checking: []))
+        favorite.food?.barcode = nil
+        XCTAssertEqual(read.savedFrontMatch(in: [favorite]), favorite)
+        var stale = favorite
+        stale.lastScan = favorite.food
+        stale.lastScan?.parts[0].basis.carbs = 12
+        XCTAssertNil(read.savedFrontMatch(in: [stale]))
+        stale = favorite
+        stale.food?.correctedGrams = 10
+        XCTAssertNil(read.savedFrontMatch(in: [stale]))
+        stale = favorite
+        stale.food?.parts[0].aiNutrition = true
+        XCTAssertNil(read.savedFrontMatch(in: [stale]))
+    }
+
+    func testFrontConflictingCodesUnitsSizesVariantsAndDeclarationsVetoReuse() {
+        let basis = FoodBasis(carbs: 8, amount: 100, unit: .ml)
+        let food = FoodPortion(barcode: bottle.barcode, packageAmount: 250,
+                               parts: [.init(name: "Drik", basis: basis, quantity: 250)], packageSource: .panel)
+        let saved = PenFavoriteMeal(name: "Demo Drik", grams: 20, kind: .normal, food: food)
+        let read = FoodLabelRead().combining(.init(name: saved.name, amount: 250, unit: .ml, carbsPer100: nil, sourceURL: nil))
+        for change: (inout FoodLabelRead) -> Void in [
+            { $0.barcode = "96385074" }, { $0.packageAmount = 500 }, { $0.variantMarks.insert("zero") },
+            { $0.packMarks.insert(.init(amount: 250, unit: .g)) },
+            { $0.basis = .init(carbs: 4, amount: 100, unit: .ml) },
+            { $0.product?.lookupReason = .unknownVariant }, { $0.product?.lookupReason = .variantConflict },
+            { $0.product?.lookupReason = .unitConflict }, { $0.product?.lookupReason = .sizeConflict }
+        ] {
+            var other = read
+            change(&other)
+            XCTAssertNotNil(other.conflict(with: saved))
+            XCTAssertNil(other.savedFrontMatch(in: [saved]))
+            XCTAssertNil(FoodFrontChoice(front: other, meals: [saved]))
+        }
+    }
+
+    func testFrontOCRKeepsOnlyMatchingLocalNameAndCompleteVolumeRows() throws {
+        func fragment(_ text: String, _ y: CGFloat, _ confidence: Float = 1) -> FoodLabelReader.Fragment {
+            .init(text: text, box: .init(x: 0.3, y: y, width: 0.4, height: 0.05), confidence: confidence)
+        }
+        let shelf = ["Demo Æblejuice", "Demo Æblejuice Zero"]
+        let name = [fragment("DEMO", 0.7), fragment("Æble Juice", 0.6)]
+        func scan(_ rows: [FoodLabelReader.Fragment]) -> FoodLabelRead {
+            FoodLabelReader.analyze(fragments: rows, barcodes: [], savedNames: shelf)
+        }
+        let local = scan(name + [fragment("0,25 L", 0.08)])
+        XCTAssertEqual(local.savedFrontName, shelf[0])
+        XCTAssertEqual(local.suggestedPack, .init(amount: 250, unit: .ml))
+        XCTAssertNil(local.product)
+        XCTAssertNil(local.barcode)
+        XCTAssertNil(local.evidence)
+        XCTAssertNil(local.basis)
+        XCTAssertEqual(scan(name + [fragment("ZERO", 0.5)]).savedFrontName, shelf[1])
+        let badge = FoodLabelReader.Fragment(text: "ZERO", box: .init(x: 0.35, y: 0.49, width: 0.08, height: 0.03))
+        let zero = FoodLabelReader.analyze(fragments: name + [badge], barcodes: [], savedNames: [shelf[0]])
+        XCTAssertNil(zero.savedFrontName)
+        XCTAssertTrue(zero.variantMarks.contains("zero"))
+        let standard = FoodPackageProduct(name: shelf[0], amount: 250, unit: .ml, carbsPer100: 8, sourceURL: nil)
+        XCTAssertEqual(zero.combining(standard).frontConflict, .variantConflict)
+        XCTAssertNil(zero.combining(standard).basis)
+        XCTAssertNil(scan(name + [fragment("Light", 0.5)]).savedFrontName)
+        XCTAssertNil(scan([fragment("Demo", 0.7), fragment("Æble Juice", 0.6, 0.3)]).savedFrontName)
+        XCTAssertNil(scan(name + [fragment("1", 0.08, 0.3), fragment("250 ml", 0.08)]).suggestedPack)
+        XCTAssertNil(scan(name + [fragment("30 g protein", 0.08)]).suggestedPack)
+        XCTAssertNil(scan([fragment("Demo Protein", 0.7), fragment("30 g", 0.08)]).suggestedPack)
+        let blocked = scan(name + [fragment("Patient", 0.02)])
+        XCTAssertNotNil(blocked.sharingBlock)
+        XCTAssertNil(blocked.savedFrontName)
+        XCTAssertNil(blocked.suggestedPack)
+        let back = FoodLabelFollowUp(name: shelf[0], code: nil, pack: local.suggestedPack)
+        let ok = back.draft(read: .init(basis: .init(carbs: 7, amount: 100, unit: .ml)), meals: [])
+        XCTAssertEqual(ok.package, 250)
+        XCTAssertNil(ok.reviewedMeal())
+        let mismatch = back.draft(read: .init(basis: .init(carbs: 7, amount: 100, unit: .g)), meals: [])
+        XCTAssertNil(mismatch.package)
+        XCTAssertEqual(mismatch.label.frontConflict, .unitConflict)
+    }
+
+    func testRetailerAliasNeverCountsAsAnObservedSizeOrAnExactSavedName() {
+        var proposal = FoodPackageProduct(name: "Demo Multi Frugtdrik", amount: 250, unit: .ml, carbsPer100: 8,
+            sourceURL: URL(string: "https://prej.dk/produkt/demo"), lookupReason: .sizeMissing,
+            sourceKind: .retailer, sourceName: "Demo Multifrugtjuice")
+        XCTAssertTrue(proposal.valid)
+        let label = FoodLabelRead().combining(proposal)
+        XCTAssertNil(label.suggestedPack)
+        XCTAssertNil(label.frontConflict)
+        XCTAssertEqual(label.basis?.carbs, 8)
+        XCTAssertNil(FoodReview(label: label, meals: []).reviewedMeal())
+        proposal.sourceName = "Demo Multifrugtjuice Zero"
+        let conflict = FoodLabelRead().combining(proposal)
+        XCTAssertEqual(conflict.frontConflict, .variantConflict)
+        XCTAssertNil(conflict.basis)
+        XCTAssertNil(conflict.packageAmount)
+    }
+
     func testUncodedRetailProductOffersOnlyMatchingPreviousPortionAndNoAutomaticQuantity() throws {
         let product = FoodPackageProduct(name: "Demo Juice", amount: 250, unit: .ml, carbsPer100: 8,
                                          sourceURL: URL(string: "https://demo.example.com/juice"))

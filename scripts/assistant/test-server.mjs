@@ -18,7 +18,7 @@ async function fixture(t) {
   await once(server, "listening");
   const { address: host, port } = server.address();
   assert.equal(host, "127.0.0.1");
-  async function send(status, options = {}, chunks = [ping], productVersion = undefined, estimateVersion = undefined) {
+  async function send(status, options = {}, chunks = [ping], productVersion, estimateVersion, lookupVersion) {
     const req = request({ host, port, path: "/v1/assist", method: "POST", headers, ...options });
     const response = once(req, "response");
     for (const chunk of chunks) req.write(chunk);
@@ -31,6 +31,7 @@ async function fixture(t) {
     assert.equal(result.headers["content-type"], "application/json");
     assert.equal(result.headers["x-meal-products"], productVersion);
     assert.equal(result.headers["x-meal-estimates"], estimateVersion);
+    assert.equal(result.headers["x-meal-lookup"], lookupVersion);
     if (status !== 200) assert.equal(data, "{}");
     return JSON.parse(data);
   }
@@ -133,6 +134,34 @@ test("HTTP adapter preserves the opt-in for provisional estimates independently 
     { ...meal, portionVersion: 1 });
   await send(502, { headers: serving }, photo);
   assert.equal(upstream.mock.callCount(), 2);
+});
+
+test("HTTP adapter negotiates product lookup on ping, product photos and a manual one-shot retry", async t => {
+  const { send, upstream } = await fixture(t);
+  const probe = { ...headers, "X-Meal-Products": "1", "X-Meal-Lookup": "1" };
+  await send(200, { headers: probe }, [ping], "1", undefined, "1");
+  await send(200, { headers: { ...probe, "X-Meal-Lookup": "1, 1" } }, [ping], "1");
+  await send(200, { headers: { ...headers, "X-Meal-Lookup": "1" } });
+  assert.equal(upstream.mock.callCount(), 0);
+  const product = { name: "Fjord Drink", amount: 200, unit: "ml", carbsPer100: null, panel: "absent" };
+  upstream.mock.mockImplementation(async (_, options) => {
+    const request = JSON.parse(options.body);
+    if (request.tools) return new Response(null, { status: 504 });
+    const text = JSON.stringify({ foods: [], isolated: false, product });
+    return Response.json({ status: "completed", output: [{ type: "message", role: "assistant",
+      content: [{ type: "output_text", text }] }] });
+  });
+  const image = Buffer.from([255, 216, 255, 224, 0, 2, 255, 217]).toString("base64");
+  const options = { headers: { ...probe, "X-Meal-Portions": "1" } };
+  const photo = await send(200, options, [JSON.stringify({ image })], undefined, undefined, "1");
+  const { lookupToken } = photo.product;
+  assert.match(lookupToken, /^[a-f0-9]{64}$/);
+  const retry = [JSON.stringify({ lookupToken })];
+  const result = await send(200, options, retry, undefined, undefined, "1");
+  assert.equal(result.product.lookupReason, "technical");
+  assert.equal(result.product.lookupToken, undefined);
+  await send(410, options, retry);
+  assert.equal(upstream.mock.callCount(), 3);
 });
 
 test("chunked and declared oversized bodies are rejected, rate limit spans clients", async t => {

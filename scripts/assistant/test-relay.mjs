@@ -293,18 +293,20 @@ const products = { headers: { ...portions.headers, "X-Meal-Products": "1" } };
 const withEstimates = { headers: { ...portions.headers, "X-Meal-Estimates": "1" } };
 const allPhotoModes = { headers: { ...products.headers, "X-Meal-Estimates": "1" } };
 const declaration = { headers: { ...portions.headers, "X-Meal-Products": "label" } };
-const front = { name: "Fjord Milk Chocolate Caramel", amount: null, unit: null, carbsPer100: null, panel: "absent" };
+// Synthetic records exercise the approved host/brand pairs. No network, real page or product values.
+const front = { name: "Arla Fjord Milk Chocolate Caramel", amount: null, unit: null, carbsPer100: null, panel: "absent" };
 const empty = { foods: [], isolated: false };
 const resultOf = product => ({ ...empty, portionVersion: 1, product });
 const nameOnly = { name: front.name, amount: null, unit: null, carbsPer100: null, sourceURL: null };
-const fromPage = { name: front.name, amount: 330, unit: "ml", carbsPer100: 6.25, sourceURL: "https://fjord.example/products/milk" };
+const fromPage = { name: front.name, amount: 330, unit: "ml", carbsPer100: 6.25, sourceURL: "https://www.arla.dk/synthetic/fjord" };
 const search = { type: "web_search_call", status: "completed", action: {
   type: "search", sources: [{ type: "url", url: fromPage.sourceURL }]
 } };
 function lookup({ fields = {}, tools = [search], annotations = [] } = {}) {
+  const record = { ...fromPage, match: "exact", sourceKind: "manufacturer", carbohydrateRow: "Kulhydrat 6,25 g", ...fields };
   return Response.json({ status: "completed", output: [{ type: "reasoning" }, ...tools,
     { type: "message", role: "assistant", content: [{ type: "output_text", annotations,
-      text: JSON.stringify({ ...fromPage, exactMatch: true, ...fields }) }] }] });
+      text: JSON.stringify(record) }] }] });
 }
 
 test("estimated carbohydrate per 100 g requires explicit portion and estimate headers on a photo", async () => {
@@ -375,7 +377,7 @@ test("Danish food compounds reach lookup while arbitrary suffixes and personal t
     "Chokolademælk", "Proteinbar", "Saftevand"];
   for (const suffix of suffixes) {
     const name = "Fjord " + suffix;
-    response = [completed({ ...empty, product: { ...front, name } }), lookup({ fields: { name, exactMatch: false } })];
+    response = [completed({ ...empty, product: { ...front, name } }), lookup({ fields: { name, match: "noSource" } })];
     assert.deepEqual(await send({ image }, 200, {}, allPhotoModes), resultOf({ ...nameOnly, name }));
     assert.deepEqual(JSON.parse(JSON.parse(calls.at(-1).options.body).input), { name });
   }
@@ -389,10 +391,10 @@ test("Danish food compounds reach lookup while arbitrary suffixes and personal t
 });
 
 test("an exact product lacking size keeps the printed amount only in the same unit", async () => {
-  const visible = { ...front, name: "Fjord Multi Frugtdrik", amount: 250, unit: "ml" };
+  const visible = { ...front, name: "Arla Fjord Multi Frugtdrik", amount: 250, unit: "ml" };
   for (const unit of ["ml", "g"]) {
     response = [completed({ ...empty, product: visible }), lookup({ fields: {
-      name: visible.name, amount: null, unit, carbsPer100: 8
+      name: visible.name, amount: null, unit, carbsPer100: 8, carbohydrateRow: "Kulhydrat 8 g"
     } })];
     const actual = await send({ image }, 200, {}, allPhotoModes);
     assert.deepEqual(actual, resultOf({ ...nameOnly, name: visible.name, amount: 250, unit: "ml",
@@ -509,10 +511,10 @@ test("only HTTPS source or citation from a completed hosted search can back the 
   const bad = [
     lookup({ tools: [], annotations: [citation] }), lookup({ tools: [withoutSources] }),
     lookup({ tools: [{ ...search, status: "failed" }] }), lookup({ tools: Array(4).fill(search) }),
-    ...[{ name: "Fjord Milk Lemon" }, { exactMatch: false }, { unit: null, amount: null }, { carbsPer100: null },
-      { carbsPer100: 155 }, { sourceURL: "https://fjord.example/other" }, { extra: true }].map(fields => lookup({ fields })),
-    ...["http://fjord.example/milk", "https://127.0.0.1/milk", "https://wifi.local/milk",
-      "https://user@fjord.example/milk", "https://fjord.example:443/milk"].map(url =>
+    ...[{ name: "Arla Fjord Milk Lemon" }, { match: "noSource" }, { unit: null, amount: null }, { carbsPer100: null },
+      { carbsPer100: 155 }, { sourceURL: "https://www.arla.dk/synthetic/other" }, { extra: true }].map(fields => lookup({ fields })),
+    ...["http://www.arla.dk/milk", "https://127.0.0.1/milk", "https://wifi.local/milk",
+      "https://user@www.arla.dk/milk", "https://www.arla.dk:443/milk"].map(url =>
       lookup({ fields: { sourceURL: url }, annotations: [{ ...citation, url }] })),
     new Response(null, { status: 504 }), new Response(" ".repeat(128 * 1024 + 1)), Response.json({ status: "incomplete" }),
     Promise.resolve(undefined)
@@ -551,9 +553,158 @@ test("manufacturer nutrition can stand alone without a verified matching package
   const { instructions } = JSON.parse(calls[1].options.body);
   assert.match(instructions, /Pakningsstørrelse or Vægt\/volumen/);
   assert.match(instructions, /Never use.*conversions between weight and volume/);
-  for (const fields of [{ exactMatch: false }, { carbsPer100: null }, { sourceURL: null }]) {
+  for (const fields of [{ match: "noSource" }, { carbsPer100: null }, { sourceURL: null }]) {
     response = [completed({ ...empty, product: front }), lookup({ fields: { ...nutrition, ...fields } })];
     assert.deepEqual(await send({ image }, 200, {}, products), resultOf(nameOnly));
+  }
+  assert.equal(calls.length, 8);
+});
+
+const extended = { headers: { ...products.headers, "X-Meal-Lookup": "1" } };
+const packed = { ...front, name: "KINGSWAY Multi Frugtdrik", amount: 250, unit: "ml" };
+const unconfirmed = { name: packed.name, amount: 250, unit: "ml", carbsPer100: null, sourceURL: null };
+// Synthetic catalogue entry, not a declaration or a real URL.
+const catalogue = { ...unconfirmed, sourceKind: "retailer", sourceURL: "https://prej.dk/produkt/synthetic",
+  carbsPer100: 6.25 };
+function listed(fields = {}) {
+  const record = { ...catalogue, ...fields };
+  return lookup({ fields: record, tools: [{ ...search, action: { type: "search",
+    sources: [{ type: "url", url: record.sourceURL }] } }] });
+}
+async function scanned(product, source, options = extended) {
+  response = [completed({ ...empty, product }), source];
+  return (await send({ image }, 200, {}, options)).product;
+}
+
+test("compound Danish names, spacing and case normalize on both sides without weakening search filters", async () => {
+  for (const [frontName, sourceName] of [
+    ["KINGSWAY Multi  Frugtdrik", "Kingsway Multifrugtdrik"],
+    ["Kingsway Multifrugtdrik", "  KINGSWAY Multi  Frugt Drik "],
+    ["  Kingsway Multi-Frugtdrik ", "Kingsway Multi Frugtdrik"]
+  ]) {
+    const name = frontName.trim().replace(/ +/g, " ");
+    const actual = await scanned({ ...packed, name: frontName }, listed({ name: sourceName }));
+    assert.deepEqual(actual, { ...catalogue, name, sourceName: sourceName.trim().replace(/ +/g, " ") });
+    const request = JSON.parse(calls.at(-1).options.body);
+    assert.deepEqual(JSON.parse(request.input), { name, amount: 250, unit: "ml" });
+    assert.match(request.instructions, /page metadata.*unitConflict/);
+    assert.match(request.instructions, /manufacturer.*prej\.dk/);
+  }
+  assert.equal(calls.length, 6);
+  for (const name of ["KINGSWAY Min  Multifrugtdrik", "KINGSWAY Data-frugt drik", "KINGSWAY find Multi Frugtdrik",
+                      "KINGSWAY Multifrugt-dr ik"]) {
+    assert.deepEqual(await scanned({ ...packed, name }), { ...unconfirmed, name: name.replace(/ +/g, " "), lookupReason: "noSource" });
+  }
+  assert.equal(calls.length, 10);
+  assert.deepEqual(await scanned(packed, listed({ carbohydrateRow: "Kulhydrater 6,25 gram" })), catalogue);
+});
+
+test("a Danish listing may suggest a corresponding title, never a conflicting variant, size or unit", async () => {
+  const name = "Kingsway Multifrugtjuice";
+  assert.deepEqual(await scanned(packed, listed({ name, match: "possible" })), { ...catalogue, sourceName: name });
+  for (const [fields, lookupReason] of [
+    [{ name: "Kingsway Multi Frugtdrik Zero" }, "variantConflict"],
+    [{ name: "Kingsway Sukkerfri Multifrugtjuice", match: "possible" }, "variantConflict"],
+    [{ name: "Fjord Multifrugtjuice" }, "variantConflict"],
+    [{ name: "Kingsway Æblejuice" }, "variantConflict"],
+    [{ unit: "g" }, "unitConflict"], [{ amount: 200 }, "sizeConflict"],
+    [{ match: "sizeConflict" }, "sizeConflict"], [{ match: "unitConflict" }, "unitConflict"],
+    [{ match: "variantConflict" }, "variantConflict"], [{ match: "unknownVariant" }, "unknownVariant"],
+    [{ match: "noSource" }, "noSource"], [{ match: "possible" }, "unknownVariant"],
+    [{ amount: null }, "sizeMissing"]
+  ]) {
+    assert.deepEqual(await scanned(packed, listed(fields)), { ...unconfirmed, lookupReason });
+  }
+  const noSize = { ...packed, amount: null, unit: null };
+  assert.deepEqual(await scanned(noSize, listed()), { ...catalogue, lookupReason: "sizeMissing" });
+  assert.deepEqual(await scanned(noSize, listed({ amount: null })),
+    { ...unconfirmed, amount: null, unit: null, lookupReason: "sizeMissing" });
+});
+
+test("legacy callers receive only old fields and never a retailer, alias, reason or retry token", async () => {
+  for (const options of [products, ...["0", "2", "1, 1"].map(value =>
+    ({ headers: { ...products.headers, "X-Meal-Lookup": value } }))]) {
+    assert.deepEqual(await scanned(packed, listed(), options), unconfirmed);
+    assert.deepEqual(await scanned(packed, new Response(null, { status: 504 }), options), unconfirmed);
+    assert.deepEqual(await scanned(front, lookup({ fields: { name: front.name.toUpperCase() } }), options), fromPage);
+  }
+  assert.equal(calls.length, 24);
+});
+
+test("source category must agree with the exact host and owner, and the total row must corroborate carbs", async () => {
+  const manufacturer = { ...front, amount: 330, unit: "ml" };
+  assert.deepEqual(await scanned(manufacturer, lookup()), { ...fromPage, sourceKind: "manufacturer" });
+  for (const fields of [
+    { sourceKind: "manufacturer" }, { sourceKind: "manufacturer", sourceURL: fromPage.sourceURL },
+    { sourceKind: "manufacturer", sourceURL: "https://shop.example/groceries/fruitdrink" },
+    { sourceURL: "https://prej.dk.example/produkt/synthetic" }, { sourceURL: "https://prej.dk/soeg/q" },
+    { sourceURL: "https://other.prej.dk/produkt/synthetic" }, { sourceKind: null },
+    { carbsPer100: 0 }, { carbsPer100: null }, { carbohydrateRow: null },
+    ...["Heraf sukkerarter 6,25 g", "Kulhydrat <6,25 g", "Kulhydrat 6,25 %", "Kulhydrat 6,2 g",
+      "Kulhydrat 6,25 g heraf 5", "Protein 6,25 g"].map(carbohydrateRow => ({ carbohydrateRow }))
+  ]) assert.deepEqual(await scanned(packed, listed(fields)), { ...unconfirmed, lookupReason: "noSource" });
+  assert.deepEqual(await scanned(packed, listed({ carbsPer100: 0, carbohydrateRow: "KULHYDRAT: 0 g" })),
+    { ...catalogue, carbsPer100: 0 });
+});
+
+test("panel issues have distinct reasons and neither unknown variants nor label retakes search", async () => {
+  for (const panel of ["unknownVariant", "unclear"]) {
+    assert.deepEqual(await scanned({ ...packed, panel }), { ...unconfirmed, lookupReason: panel });
+  }
+  assert.deepEqual(await scanned({ ...packed, panel: "readable", carbsPer100: 7 }), { ...unconfirmed, carbsPer100: 7 });
+  assert.deepEqual(await scanned(packed, undefined, { headers: { ...declaration.headers, "X-Meal-Lookup": "1" } }),
+    { ...unconfirmed, lookupReason: "noSource" });
+  assert.equal(calls.length, 4);
+});
+
+test("lookup timeout permits one explicit retry of the same filtered input, never a photo or client text", async () => {
+  const { lookupToken, ...actual } = await scanned(packed, new Response(null, { status: 504 }));
+  assert.match(lookupToken, /^[a-f0-9]{64}$/);
+  assert.deepEqual(actual, { ...unconfirmed, lookupReason: "technical" });
+  assert.equal(calls.length, 2);
+  for (const options of [products, { headers: { ...extended.headers, "X-Meal-Products": "label" } },
+    { headers: { ...extended.headers, "X-Meal-Portions": "0" } }]) {
+    await send({ lookupToken }, 400, {}, options);
+  }
+  for (const bad of [{ lookupToken, image }, { lookupToken, name: "Fjord Drink" },
+    { lookupToken: "text" }, '{"lookupToken":"' + lookupToken + '","lookupToken":"' + lookupToken + '"}']) {
+    await send(bad, 400, {}, extended);
+  }
+  await send({ lookupToken }, 410, { ASSIST_LIMITER: { limit: env.ASSIST_LIMITER.limit } }, extended);
+  response = listed();
+  const options = { headers: { ...extended.headers, "X-Meal-Request-ID": "27BDAEE9-9030-4E91-9B72-13B6327C9452" } };
+  const results = await Promise.all([send({ lookupToken }, 200, {}, options), send({ lookupToken }, 410, {}, extended)]);
+  assert.deepEqual(results[0], resultOf(catalogue));
+  assert.equal(calls.length, 3);
+  const retry = calls[2].options;
+  assert.equal(retry.body, calls[1].options.body);
+  assert.equal(retry.headers["X-Client-Request-Id"], undefined);
+  assert.equal(retry.body.includes(lookupToken), false);
+  assert.equal(retry.body.includes(image), false);
+});
+
+test("expired retry or another temporary failure cannot cause repeated calls", async t => {
+  const failed = () => new Response(null, { status: 503 });
+  const { lookupToken } = await scanned(packed, failed());
+  response = failed();
+  assert.deepEqual(await send({ lookupToken }, 200, {}, extended),
+    resultOf({ ...unconfirmed, lookupReason: "technical" }));
+  await send({ lookupToken }, 410, {}, extended);
+  const expired = await scanned(packed, failed());
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 180_001);
+  await send({ lookupToken: expired.lookupToken }, 410, {}, extended);
+  assert.equal(calls.length, 5);
+});
+
+test("an interrupted lookup never repeats on its own and malformed output offers no paid retry", async () => {
+  for (const failure of [new DOMException("timeout", "TimeoutError"), new TypeError("network")]) {
+    const result = await scanned(packed, Promise.reject(failure));
+    assert.equal(result.lookupReason, "technical");
+    assert.match(result.lookupToken, /^[a-f0-9]{64}$/);
+  }
+  for (const failure of [new Response(null, { status: 400 }), new Response("{")]) {
+    assert.deepEqual(await scanned(packed, failure), { ...unconfirmed, lookupReason: "technical" });
   }
   assert.equal(calls.length, 8);
 });

@@ -36,6 +36,65 @@ final class RootHomeInteractionTests: XCTestCase {
         }
     }
 
+    @MainActor func testFrontWithoutCodeToEditableDraft() async throws {
+        let harness = try HostedHomeCalculatorHarness(attachRootImmediately: false)
+        defer { harness.finish() }
+        let measured = ProcessInfo.processInfo
+        let image = syntheticFront()
+        let names = FoodFrontListing.references.flatMap(\.names)
+        var library = [PenFavoriteMeal]()
+        for run in 0...1 {
+            let model = PenDoseCalculatorViewModel(coreDataManager: harness.core, profileProvider: { .prefilledUnconfirmed },
+                                                   offerMealDose: true, foodOnly: true)
+            let start = measured.systemUptime
+            let read = try await FoodLabelReader.read(image, savedNames: names + library.map(\.name))
+            let scanned = measured.systemUptime
+            XCTAssertNil(read.barcode)
+            XCTAssertNil(read.basis)
+            XCTAssertNil(read.sharingBlock)
+            let match = try XCTUnwrap(FoodFrontChoice(front: read, meals: library))
+            XCTAssertEqual(match.draft.original, library.first)
+            XCTAssertNil(match.draft.reviewedMeal())
+            XCTAssertNil(match.draft.label.barcode)
+            let chosen = try XCTUnwrap(match.meal(quantity: 250, panelConfirmed: false, checking: library))
+            XCTAssertNil(chosen.food?.barcode)
+            XCTAssertTrue(model.useScannedFood(chosen, original: match.draft.original))
+            model.includeInsulin()
+            let end = measured.systemUptime
+            print("Front no barcode run", run, "OCR ms", (scanned - start) * 1000, "total ms", (end - start) * 1000)
+            XCTAssertEqual(chosen.grams, 18.25)
+            XCTAssertEqual(chosen.food?.packageAmount, 500)
+            XCTAssertEqual(chosen.food?.packageSource, run == 0 ? .product : .saved)
+            XCTAssertEqual(model.insulinToLogText, "")
+            XCTAssertEqual(FoodLine.number(model.carbohydratesText), 18.25)
+            model.carbohydratesText = "14"
+            let whole = try XCTUnwrap(match.meal(quantity: 500, panelConfirmed: false, checking: library))
+            let transfer = try XCTUnwrap(model.prepareMealTransfer(whole, original: match.draft.original, photo: true))
+            XCTAssertEqual(model.carbohydratesText, "14")
+            XCTAssertNil(transfer.combined, "Do not duplicate a product in an open draft")
+            let manual = PenDoseCalculatorViewModel(coreDataManager: harness.core, profileProvider: { .prefilledUnconfirmed },
+                                                    offerMealDose: true, foodOnly: true)
+            manual.carbohydratesText = "14"
+            let addition = try XCTUnwrap(manual.prepareMealTransfer(whole, original: match.draft.original, photo: true))
+            XCTAssertEqual(addition.combined?.grams, 50.5)
+            XCTAssertEqual(manual.carbohydratesText, "14")
+            library = [chosen]
+        }
+    }
+
+    @MainActor private func syntheticFront() -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: .init(width: 940, height: 900), format: format).pngData { context in
+            UIColor.white.setFill()
+            context.fill(.init(x: 0, y: 0, width: 940, height: 900))
+            for (i, row) in ["Arla", "Protein", "Food To Go", "Chocolate Caramel"].enumerated() {
+                (row as NSString).draw(at: CGPoint(x: 175, y: 195 + i * 120), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 56, weight: .medium), .foregroundColor: UIColor.black])
+            }
+        }
+    }
+
     @MainActor func testSyntheticKnownPackageImageToEditableDraft() async throws {
         let harness = try HostedHomeCalculatorHarness(attachRootImmediately: false)
         defer { harness.finish() }
@@ -167,6 +226,22 @@ final class RootHomeInteractionTests: XCTestCase {
             attachment.name = "Synthetic known package \(size)"
             attachment.lifetime = .keepAlways
             add(attachment)
+            let label = FoodLabelRead(savedFrontName: "Arla Protein Food To Go Chocolate Caramel")
+            let choice = try XCTUnwrap(FoodFrontChoice(front: label, meals: []))
+            let front = FoodFrontChoices(choice: choice, cancel: {}, reject: {}, scanPanel: {}, edit: {}, choose: { _, _ in })
+                .environment(\.dynamicTypeSize, size)
+            let screen = UIHostingController(rootView: front)
+            screen.overrideUserInterfaceStyle = .dark
+            window.rootViewController = screen
+            try await Task.sleep(nanoseconds: 200_000_000)
+            screen.view.layoutIfNeeded()
+            let shot = UIGraphicsImageRenderer(bounds: screen.view.bounds).image { _ in
+                XCTAssertTrue(screen.view.drawHierarchy(in: screen.view.bounds, afterScreenUpdates: true))
+            }
+            let sample = XCTAttachment(image: shot)
+            sample.name = "Synthetic front \(size)"
+            sample.lifetime = .keepAlways
+            add(sample)
         }
     }
 

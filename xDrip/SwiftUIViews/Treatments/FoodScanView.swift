@@ -115,7 +115,7 @@ struct ConfirmedPackageDraft {
               part.basis.carbs <= part.basis.amount, !label.contradicts(known) else { return nil }
         if let product = label.product {
             guard product.valid, product.name.isEmpty ||
-                product.name.localizedCaseInsensitiveCompare(known.name) == .orderedSame else { return nil }
+                FoodPackageProduct.sameName(product.name, known.name) else { return nil }
         }
         if let latest = known.lastScan {
             guard latest.barcode == code, latest.correctedGrams == nil, latest.calculatedGrams != nil,
@@ -198,6 +198,105 @@ struct KnownPackageChoices: View {
     }
 }
 
+struct FoodFrontChoices: View {
+    let choice: FoodFrontChoice
+    let cancel: () -> Void
+    let reject: () -> Void
+    let scanPanel: () -> Void
+    var edit: (() -> Void)? = nil
+    let choose: (Double, Bool) -> Void
+    @State private var checked = false
+    @State private var custom = false
+    @State private var amount = ""
+    @FocusState private var entering: Bool
+
+    private var unit: String { choice.basis.unit.rawValue }
+
+    @ViewBuilder private func button(_ title: String, _ quantity: Double) -> some View {
+        if let carbs = choice.basis.grams(for: quantity), carbs >= 0.005 {
+            let value = PenDoseDisplayFormatter.carbs((carbs * 100).rounded() / 100) + " g KH"
+            let portion = title + " · " + PenDoseDisplayFormatter.profileInput(quantity) + " " + unit
+            Button { choose(quantity, checked) } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack { Text(portion).fixedSize(); Spacer(); Text(value).bold().fixedSize() }
+                    VStack { Text(portion); Text(value).bold() }
+                }
+                .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .accessibilityLabel(portion + ", " + value)
+            .accessibilityHint("Bekræfter varen og åbner en redigerbar kladde")
+            .buttonStyle(.bordered)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Label("Muligt match", systemImage: "questionmark.circle")
+                        .foregroundStyle(.secondary).font(.subheadline)
+                    Text(choice.sourceName ?? choice.draft.title)
+                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    if let other = choice.sourceName, !FoodPackageProduct.sameName(other, choice.draft.title) {
+                        Text("På forsiden står der “" + choice.draft.title + "”.")
+                    }
+                    if let size = choice.size {
+                        Text("Er det denne vare på " + PenDoseDisplayFormatter.profileInput(size) + " " + unit + "?")
+                    }
+                    if let url = choice.source, let host = url.host {
+                        Link(destination: url) {
+                            Label(host + " · " + choice.basis.descriptionText, systemImage: "arrow.up.right.square")
+                        }
+                    } else {
+                        let saved = choice.draft.original != nil
+                        Label((saved ? "Min mad · " : "Etiketten · ") + choice.basis.descriptionText,
+                              systemImage: saved ? "books.vertical" : "text.viewfinder")
+                            .foregroundStyle(.secondary)
+                    }
+                    if choice.checkPanel {
+                        Text("Kilden viser både g og ml. Tjek kulhydrat på din pakke.")
+                            .foregroundStyle(.orange)
+                        Toggle("På pakken står der " + choice.basis.descriptionText, isOn: $checked)
+                    }
+                    if !choice.checkPanel || checked {
+                        Text("Dit valg bekræfter varen og åbner Bolus. Intet registreres.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        if let size = choice.size, !custom {
+                            button("Hel", size)
+                            button("Halv", size / 2)
+                            Button("Anden mængde") { custom = true; entering = true }.frame(minHeight: 44)
+                        } else {
+                            HStack {
+                                TextField("Din portion", text: $amount)
+                                    .textFieldStyle(.roundedBorder).keyboardType(.decimalPad).focused($entering)
+                                Text(unit)
+                            }
+                            if let quantity = FoodLine.number(amount), quantity > 0 {
+                                button("Brug", quantity)
+                            }
+                            if choice.size != nil {
+                                Button("Vis hel og halv") { custom = false; entering = false }.frame(minHeight: 44)
+                            }
+                        }
+                    }
+                    Button("Anden vare", action: reject).frame(minHeight: 44)
+                    Divider()
+                    if let edit, !choice.checkPanel || checked {
+                        Button("Ret vare eller log kun mad", action: edit).frame(minHeight: 44)
+                    }
+                    Button(action: scanPanel) {
+                        Label("Scan bagsiden", systemImage: "text.viewfinder").frame(minHeight: 44)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true).padding()
+            }
+            .navigationTitle("Vælg portion")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk", action: cancel) } }
+        }
+    }
+}
+
 struct FoodScanView: View {
     // “Min mad” already has the library. Direct camera entry needs it only after capture.
     @State var meals: [PenFavoriteMeal]? = nil
@@ -214,6 +313,9 @@ struct FoodScanView: View {
     @State private var request = UUID()
     @State private var review: FoodReview?
     @State private var quick: ConfirmedPackageDraft?
+    @State private var suggestion: FoodFrontChoice?
+    @State private var retryFront: FoodLabelRead?
+    @State private var retrying = false
     @State private var localLabel: FoodLabelRead?
     @State private var manualRequested = false
     @State private var preview: UIImage?
@@ -221,6 +323,7 @@ struct FoodScanView: View {
     // Keep an editable front until a second capture succeeds or is cancelled.
     private final class Front {
         let draft: FoodReview
+        var suggestion: FoodFrontChoice?
         let image: UIImage?
         let meals: [PenFavoriteMeal]
         let status: AutomaticMealPhoto.Status
@@ -250,6 +353,66 @@ struct FoodScanView: View {
                 VStack(spacing: 16) {
                     Text("Favoritmåltider kunne ikke læses.")
                     Button("Luk", action: cancel)
+                }
+            } else if let suggestion {
+                FoodFrontChoices(choice: suggestion, cancel: cancel, reject: {
+                    review = FoodReview(label: .init(isDeclarationRetake: true), meals: [])
+                    self.suggestion = nil
+                    front = nil
+                    localLabel = nil
+                    status = .manual
+                }, scanPanel: {
+                    let label = suggestion.front
+                    let saved = Front(FoodReview(label: label, meals: meals ?? []), meals: meals ?? [],
+                                      image: nil, status: status, reference: reference, depth: nil)
+                    saved.suggestion = suggestion
+                    front = saved
+                    self.suggestion = nil
+                    retake(.init(name: suggestion.draft.title, code: label.barcode, pack: label.suggestedPack))
+                }, edit: {
+                    do {
+                        let current = try PenFavoriteMealStore(defaults: .standard).meals()
+                        meals = current
+                        if let updated = FoodFrontChoice(front: suggestion.front, meals: current),
+                           updated.draft.original == suggestion.draft.original, updated.basis == suggestion.basis {
+                            review = updated.draft
+                        } else {
+                            review = FoodReview(label: .init(isDeclarationRetake: true), meals: [])
+                            status = .failed("Varen er ændret. Tjek etiketten igen.")
+                        }
+                        self.suggestion = nil
+                    } catch { readFailed = true }
+                }, choose: { amount, checked in
+                    do {
+                        let current = try PenFavoriteMealStore(defaults: .standard).meals()
+                        guard let meal = suggestion.meal(quantity: amount, panelConfirmed: checked, checking: current) else {
+                            self.suggestion = nil
+                            meals = current
+                            review = FoodReview(label: .init(isDeclarationRetake: true), meals: [])
+                            status = .failed("Varen er ændret. Tjek etiketten igen.")
+                            return
+                        }
+                        select(meal, suggestion.draft.original)
+                    } catch { readFailed = true }
+                })
+            } else if let retryFront {
+                VStack(spacing: 16) {
+                    Text(retryFront.product?.name ?? "").font(.title2.bold())
+                    if retrying {
+                        ProgressView("Slår varen op…")
+                    } else {
+                        Text("Vareopslaget svarede ikke. Du kan prøve én gang uden at sende fotoet igen.")
+                        Button("Prøv opslag igen") { retrying = true }.buttonStyle(.borderedProminent)
+                    }
+                    Button("Fortsæt uden opslag") {
+                        request = UUID()
+                        self.retryFront = nil
+                        retrying = false
+                        review = FoodReview(label: retryFront, meals: meals ?? [])
+                    }
+                    Button("Luk", action: cancel)
+                }.padding().task(id: retrying) {
+                    if retrying { await retry(retryFront, id: request) }
                 }
             } else if let quick {
                 KnownPackageChoices(match: quick, cancel: cancel, edit: { self.quick = nil }) { serving in
@@ -287,19 +450,7 @@ struct FoodScanView: View {
                     front = Front(draft, meals: meals ?? [], image: preview, status: status,
                                   reference: reference, depth: depth)
                 }, logFoodOnly: logFoodOnly, addingFromCamera: addingFromCamera,
-                existingIngredients: existingIngredients, cancel: cancel, retake: { next in
-                    followUp = next
-                    if next == nil { front = nil }
-                    // Pick up any dish saved in the previous review.
-                    meals = nil
-                    status = .checking
-                    reference = nil
-                    preview = nil
-                    photo = nil
-                    depth = nil
-                    self.review = nil
-                    request = UUID()
-                }, select: select)
+                existingIngredients: existingIngredients, cancel: cancel, retake: retake, select: select)
                 .task(id: request) {
                     // Manual entry can interrupt recognition before it creates the preview.
                     guard let photo, preview == nil, !review.isPackage else { return }
@@ -348,11 +499,26 @@ struct FoodScanView: View {
         }
     }
 
+    private func retake(_ next: FoodLabelFollowUp?) {
+        followUp = next
+        if next == nil { front = nil }
+        // Pick up any dish saved in the previous review.
+        meals = nil
+        status = .checking
+        reference = nil
+        preview = nil
+        photo = nil
+        depth = nil
+        review = nil
+        request = UUID()
+    }
+
     private func cancelCapture() {
         guard let front, followUp != nil else { cancel(); return }
         request = UUID()
         followUp = nil
         review = front.draft
+        suggestion = front.suggestion
         if meals == nil { meals = front.meals }
         preview = front.image
         depth = front.depth
@@ -372,7 +538,9 @@ struct FoodScanView: View {
     @MainActor private func scan(_ data: Data, meals: [PenFavoriteMeal], id: UUID) async {
         let server = photoServer
         let next = followUp
-        async let reading = try? FoodLabelReader.read(data)
+        let names = next == nil ? meals.filter { $0.food?.packageAmount != nil }.map(\.name)
+            + FoodFrontListing.references.flatMap(\.names) : []
+        async let reading = try? FoodLabelReader.read(data, savedNames: names)
         let pixels = await Self.reviewPreview(data)
         guard !Task.isCancelled, id == request else { return }
         preview = pixels.map { UIImage(cgImage: $0) }
@@ -392,6 +560,15 @@ struct FoodScanView: View {
             depth = nil
             review = match.review
             if allowsQuickDraft { quick = match }
+            return
+        }
+        if next == nil, block == nil, allowsQuickDraft, !addingFromCamera, existingIngredients.isEmpty,
+           label.savedFrontMatch(in: meals) != nil, let candidate = FoodFrontChoice(front: label, meals: meals) {
+            photo = nil
+            preview = nil
+            depth = nil
+            status = .manual
+            suggestion = candidate
             return
         }
         var items = [FoodPlateItem]()
@@ -428,10 +605,43 @@ struct FoodScanView: View {
         if label.isPackage || next != nil {
             preview = nil
             depth = nil
+            if next == nil, block == nil, allowsQuickDraft, !addingFromCamera, existingIngredients.isEmpty {
+                if label.retryToken != nil, server?.includesLabels == true {
+                    retryFront = label
+                    return
+                }
+                if let choice = FoodFrontChoice(front: label, meals: meals) {
+                    suggestion = choice
+                    return
+                }
+            }
             review = next?.draft(read: label, meals: meals) ?? FoodReview(label: label, meals: meals)
             return
         }
         review = AutomaticMealPhoto.draft(label: label, meals: meals, items: items, depth: depth)
+    }
+
+    @MainActor private func retry(_ front: FoodLabelRead, id: UUID) async {
+        guard let token = front.retryToken, let server = photoServer, server.includesLabels else {
+            retrying = false
+            retryFront = nil
+            review = FoodReview(label: front, meals: meals ?? [])
+            return
+        }
+        let result = await AutomaticMealPhoto.recognize {
+            try await server.send(.retryLookup(token), reference: UUID())
+        }
+        guard !Task.isCancelled, id == request, retrying else { return }
+        let current = meals ?? []
+        let updated = front.afterRetry(result.product)
+        retrying = false
+        retryFront = nil
+        status = result.status
+        if let choice = FoodFrontChoice(front: updated, meals: current) {
+            suggestion = choice
+        } else {
+            review = FoodReview(label: updated, meals: current)
+        }
     }
 
     nonisolated private static func imageBlock(_ image: CGImage?) async -> String? {
@@ -963,7 +1173,7 @@ struct FoodReviewView: View {
         if awaitingLabel, let retake {
             Button {
                 preserveFront?(review)
-                retake(.init(name: review.title, code: review.label.barcode))
+                retake(.init(name: review.title, code: review.label.barcode, pack: review.label.suggestedPack))
             } label: {
                 Label("Scan bagsiden", systemImage: "text.viewfinder").font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 34)
@@ -1444,6 +1654,12 @@ struct FoodReviewView: View {
             if review.needsConfirmationOfCode || review.unresolved {
                 productDetails
             }
+            if let reason = review.label.frontConflict ?? review.label.product?.lookupReason,
+               !review.usedSavedDeclaration, !manualDeclaration {
+                Text(reason == .unclear && review.label.barcode != nil
+                     ? "Stregkoden eller oplysningerne passer ikke til forslaget. Tjek etiketten."
+                     : reason.explanation).foregroundStyle(.orange)
+            }
             declarationChoices
             if !review.usedSavedDeclaration, let product = review.label.product,
                !review.label.ambiguous, review.label.basis == product.basis,
@@ -1461,7 +1677,7 @@ struct FoodReviewView: View {
                       review.unresolved || manualDeclaration || showExtras {
                 Button {
                     preserveFront?(review)
-                    retake(.init(name: review.title, code: review.label.barcode))
+                    retake(.init(name: review.title, code: review.label.barcode, pack: review.label.suggestedPack))
                 } label: { Label("Scan bagsiden", systemImage: "text.viewfinder") }
             }
             if !review.needsConfirmationOfCode && !review.unresolved {

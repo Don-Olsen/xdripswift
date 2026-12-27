@@ -4,11 +4,86 @@ import Vision
 
 /// One identified retail product. The package size never represents consumption.
 struct FoodPackageProduct: Decodable, Equatable, Sendable {
+    enum LookupReason: String, Codable, Sendable {
+        case noSource, technical, unknownVariant, unclear, sizeConflict, unitConflict, variantConflict, sizeMissing
+    }
+
+    enum SourceKind: String, Codable, Sendable {
+        case manufacturer, retailer
+    }
+
     let name: String
     let amount: Double?
     let unit: FoodBasis.Unit?
     let carbsPer100: Double?
     let sourceURL: URL?
+    // Absent on the original relay. A URL alone conveys no source classification.
+    var lookupReason: LookupReason? = nil
+    var sourceKind: SourceKind? = nil
+    var sourceName: String? = nil
+    var lookupToken: String? = nil
+
+    /// Keep the brand boundary and every variant marker. Danish compounds can
+    /// be split across lines, e.g. “Multi Frugtdrik” vs “Multifrugtdrik”.
+    private static let compounds: Set<String> = {
+        let groups: [String: String] = [
+            "drik": "frugt multifrugt havre soja ris mandel mælk protein yoghurt energi sports kakao chokolade",
+            "juice": "æble appelsin ananas multi multifrugt frugt tomat gulerods tranebær grape mango",
+            "mælk": "chokolade sød kakao skummet let mini kærne",
+            "bar": "protein müsli chokolade energi", "vand": "safte mineral soda", "shake": "protein milk"
+        ]
+        return Set(groups.flatMap { suffix, stems in stems.split(separator: " ").map { String($0) + suffix } })
+    }()
+
+    private static func key(_ name: String) -> String {
+        let words = name.lowercased().split { $0.isWhitespace || $0 == "-" }
+        guard let brand = words.first else { return "" }
+        var result = [String(brand)]
+        var rest = words.dropFirst()
+        while let first = rest.first {
+            let count = [3, 2].first { length in
+                guard rest.count >= length, compounds.contains(rest.prefix(length).joined()) else { return false }
+                let pieces = rest.prefix(length)
+                if length == 3 { return pieces.prefix(2).elementsEqual(["multi", "frugt"]) }
+                return ["drik", "juice", "mælk", "bar", "vand", "shake", "frugtdrik", "frugtjuice"].contains(String(pieces.last ?? ""))
+            } ?? 1
+            result.append(count == 1 ? String(first) : rest.prefix(count).joined())
+            rest = rest.dropFirst(count)
+        }
+        return result.joined(separator: " ").replacingOccurrences(of: #"\bfood to go\b"#,
+                                                                 with: "food togo", options: .regularExpression)
+    }
+
+    static func sameName(_ first: String, _ second: String) -> Bool {
+        let key = Self.key(first)
+        return !key.isEmpty && key == Self.key(second)
+    }
+
+    // “Flavour” after a named flavour is packaging copy. Permit its omission
+    // between OCR and the recognized front, not when matching saved records.
+    fileprivate func agreesWithVisibleName(_ visible: String) -> Bool {
+        let front = Self.key(name), read = Self.key(visible)
+        if front == read { return true }
+        guard !FoodLabelReader.variants(name).isEmpty else { return false }
+        return [" flavour", " flavor"].contains { front + $0 == read || read + $0 == front }
+    }
+
+    fileprivate static func validName(_ name: String) -> Bool {
+        (2...80).contains(name.count) && name.contains(where: \.isLetter) &&
+            name.allSatisfy { $0.isLetter || $0.isNumber || " .,'’&+%()-·".contains($0) }
+    }
+
+    /// A strictly limited lookup alias may be presented for comparison. It
+    /// never equates two local products or verifies the user's selection.
+    fileprivate var compatibleSourceName: Bool {
+        guard let sourceName, !Self.sameName(name, sourceName) else { return true }
+        let front = Self.key(name), source = Self.key(sourceName)
+        let drink = " multifrugtdrik", juice = " multifrugtjuice"
+        return (front.hasSuffix(drink) && source.hasSuffix(juice) &&
+            front.dropLast(drink.count) == source.dropLast(juice.count)) ||
+            (front.hasSuffix(juice) && source.hasSuffix(drink) &&
+            front.dropLast(juice.count) == source.dropLast(drink.count))
+    }
 
     var basis: FoodBasis? {
         guard let carbsPer100, let unit else { return nil }
@@ -17,18 +92,39 @@ struct FoodPackageProduct: Decodable, Equatable, Sendable {
 
     var valid: Bool {
         let unnamedPanel = name.isEmpty && carbsPer100 != nil && sourceURL == nil
-        guard unnamedPanel || ((2...80).contains(name.count) && name.contains(where: \.isLetter)),
-              name.allSatisfy({ $0.isLetter || $0.isNumber || " .,'’&+%()-·".contains($0) }),
-              !name.contains("://"), unit != .portion,
+        guard unnamedPanel || Self.validName(name), unit != .portion,
               amount.map({ unit != nil && (1...5000).contains($0) && $0.rounded() == $0 }) ?? true,
               carbsPer100.map({ unit != nil && (0...100).contains($0) && ($0 * 100).rounded() / 100 == $0 }) ?? true else { return false }
-        guard let url = sourceURL else { return true }
+        if let lookupToken {
+            guard lookupReason == .technical, lookupToken.utf8.count == 64,
+                  lookupToken.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return false }
+        }
+        guard let url = sourceURL else {
+            return sourceKind == nil && sourceName == nil && (lookupReason == nil || carbsPer100 == nil)
+        }
+        guard lookupReason == nil || lookupReason == .sizeMissing,
+              sourceName.map(Self.validName) ?? true, basis != nil else { return false }
         guard let host = url.host, url.scheme == "https", host.contains("."),
               url.user == nil, url.password == nil, url.port == nil,
               host.last?.isLetter == true, url.absoluteString.utf8.count <= 2048,
               ![".local", ".localhost", ".internal", ".invalid", ".home", ".test", ".onion"].contains(where: host.hasSuffix),
               url.path.count > 1 else { return false }
-        return basis != nil
+        guard let sourceKind else { return sourceName == nil && lookupReason == nil }
+        let hostName = host.lowercased()
+        let domain = hostName.hasPrefix("www.") ? String(hostName.dropFirst(4)) : hostName
+        switch sourceKind {
+        case .retailer:
+            return domain == "prej.dk" && url.path.range(of: #"^/produkt/[^/]+/?$"#, options: .regularExpression) != nil
+        case .manufacturer:
+            let brand = Self.key(name).split(separator: " ").first.map(String.init) ?? ""
+            switch domain {
+            case "arla.dk": return ["arla", "cheasy", "matilde", "cocio"].contains(brand)
+            case "cocio.dk": return brand == "cocio"
+            case "bodylab.dk": return brand == "bodylab"
+            case "naturli-foods.dk": return brand == "naturli"
+            default: return false
+            }
+        }
     }
 }
 
@@ -50,7 +146,7 @@ struct FoodLabelRead: Sendable {
     // Transient geometry only. The crop uses top-left coordinates after rotation.
     var hasProminentText = false
     var panelCrop: CGRect?
-    // Local vetoes only. Never infer a declaration/serving from the front,
+    // Local evidence only. Never infer a declaration/serving from the front,
     // retain the raw OCR rows, or put these hints in the relay request.
     struct PackMark: Hashable, Sendable {
         let amount: Double
@@ -58,21 +154,98 @@ struct FoodLabelRead: Sendable {
     }
     var packMarks = Set<PackMark>()
     var variantMarks = Set<String>()
+    var savedFrontName: String?
+    var detectedConflict: FoodPackageProduct.LookupReason?
+
+    /// Only a size visibly read on this front can carry over to another photo.
+    /// Never reuse a size supplied solely by a web result.
+    var suggestedPack: PackMark? {
+        guard !ambiguous, sharingBlock == nil, frontConflict == nil else { return nil }
+        if packMarks.count == 1 { return packMarks.first }
+        guard let product, product.valid, product.sourceURL == nil,
+              let amount = product.amount, let unit = product.unit else { return nil }
+        return PackMark(amount: amount, unit: unit)
+    }
+
+    var frontConflict: FoodPackageProduct.LookupReason? {
+        if let detectedConflict { return detectedConflict }
+        if let reason = product?.lookupReason,
+           [.unknownVariant, .variantConflict, .sizeConflict, .unitConflict].contains(reason) { return reason }
+        let units = Set(packMarks.map(\.unit) + [basis?.unit, product?.unit].compactMap { $0 })
+        if units.count > 1 { return .unitConflict }
+        let sizes = Set(packMarks.map(\.amount) + [packageAmount, product?.amount].compactMap { $0 })
+        if sizes.count > 1 { return .sizeConflict }
+        if let product {
+            if !product.compatibleSourceName { return .variantConflict }
+            if !product.name.isEmpty {
+                if let savedFrontName, !product.agreesWithVisibleName(savedFrontName) { return .variantConflict }
+                if !variantMarks.isSubset(of: FoodLabelReader.variants(product.name)) { return .variantConflict }
+            }
+            if let basis, let other = product.basis, other != basis { return .unclear }
+        }
+        return productConflict ? .unclear : nil
+    }
+
+    func conflict(with meal: PenFavoriteMeal) -> FoodPackageProduct.LookupReason? {
+        if let frontConflict { return frontConflict }
+        guard let food = meal.food, let part = food.parts.first else { return .unclear }
+        if let barcode, let code = food.barcode, code != barcode { return .unclear }
+        if let unit = basis?.unit ?? product?.unit ?? packMarks.first?.unit, unit != part.basis.unit { return .unitConflict }
+        if let size = packageAmount ?? product?.amount ?? packMarks.first?.amount,
+           let amount = food.packageAmount, size != amount { return .sizeConflict }
+        if let declaration = basis ?? product?.basis, declaration != part.basis { return .unclear }
+        let saved = FoodLabelReader.variants(meal.name + " " + part.name)
+        if !variantMarks.isSubset(of: saved) { return .variantConflict }
+        if let name = product?.name, !name.isEmpty, !FoodLabelReader.variants(name).isSubset(of: saved) {
+            return .variantConflict
+        }
+        return nil
+    }
 
     func contradicts(_ meal: PenFavoriteMeal) -> Bool {
-        guard let food = meal.food, let part = food.parts.first else { return true }
-        if let amount = food.packageAmount,
-           packMarks.contains(where: { $0.amount != amount || $0.unit != part.basis.unit }) { return true }
-        if let product {
-            if let size = product.amount, let amount = food.packageAmount, size != amount { return true }
-            if let unit = product.unit, unit != part.basis.unit { return true }
-            if let basis = product.basis, basis != part.basis { return true }
-        }
-        let saved = FoodLabelReader.variants(meal.name + " " + part.name)
-        return !variantMarks.isSubset(of: saved)
+        conflict(with: meal) != nil
     }
+
+    /// A unique suggestion, never a scan result. Preserve the observed barcode
+    /// (including nil), and require an explicit choice of product and portion.
+    func savedFrontMatch(in meals: [PenFavoriteMeal]) -> PenFavoriteMeal? {
+        guard !isDeclarationRetake, sharingBlock == nil, !ambiguous, !productConflict,
+              scaleGrams == nil, evidence == nil || basis != nil, frontConflict == nil,
+              product?.valid != false, product?.lookupReason != .unclear,
+              let name = product?.name ?? savedFrontName, FoodPackageProduct.validName(name),
+              let brand = name.lowercased().split(whereSeparator: \.isWhitespace).first,
+              name.split(whereSeparator: \.isWhitespace).count >= 2,
+              brand.count >= 2, brand.contains(where: \.isLetter), brand != "vare" else { return nil }
+        if let barcode, FoodLabelReader.normalizedBarcode(barcode) != barcode { return nil }
+        let matches = meals.filter { meal in
+            guard FoodPackageProduct.sameName(name, meal.name), let food = meal.food,
+                  barcode == nil || food.barcode == barcode else { return false }
+            // Only a size actually seen on the package can disambiguate two
+            // favorites with the same name. Don't pick one by its web result.
+            if let pack = suggestedPack, let size = food.packageAmount, size != pack.amount { return false }
+            return true
+        }
+        guard matches.count == 1, let meal = matches.first, meal.isValid,
+              let food = meal.food, food.parts.count == 1, let part = food.parts.first,
+              food.correctedGrams == nil, food.calculatedGrams == meal.grams,
+              part.aiNutrition != true, part.basis.unit != .portion, part.basis.carbs <= part.basis.amount,
+              let size = food.packageAmount, (1...100_000).contains(size), !contradicts(meal) else { return nil }
+        if let code = food.barcode {
+            guard FoodLabelReader.normalizedBarcode(code) == code,
+                  meals.filter({ FoodLabelReader.normalizedBarcode($0.food?.barcode ?? "") == code }).count == 1
+            else { return nil }
+        }
+        if let last = meal.lastScan {
+            guard last.barcode == food.barcode, last.packageAmount == size, last.correctedGrams == nil,
+                  last.calculatedGrams != nil, last.parts.count == 1, let recent = last.parts.first,
+                  recent.name == part.name, recent.basis == part.basis, recent.aiNutrition != true else { return nil }
+        }
+        return meal
+    }
+
     var isPackage: Bool {
-        barcode != nil || basis != nil || evidence != nil || ambiguous || isDeclarationRetake || product != nil
+        barcode != nil || basis != nil || evidence != nil || ambiguous || isDeclarationRetake ||
+            product != nil || savedFrontName != nil
     }
 
     // A visible nutrient row can be split across Vision text boxes. Ambiguous
@@ -82,7 +255,7 @@ struct FoodLabelRead: Sendable {
     }
 
     var panelToConfirm: FoodBasis? {
-        guard uncertainPanel, let product, product.sourceURL == nil else { return nil }
+        guard uncertainPanel, frontConflict == nil, let product, product.sourceURL == nil else { return nil }
         return product.basis
     }
 
@@ -111,7 +284,9 @@ struct FoodLabelRead: Sendable {
             merged.basis = suggestion.basis
             merged.packageAmount = suggestion.amount
         }
-        if merged.productConflict {
+        if let conflict = merged.frontConflict, conflict != .unknownVariant {
+            merged.detectedConflict = conflict
+            merged.productConflict = true
             merged.basis = nil
             merged.packageAmount = nil
             merged.ambiguous = true
@@ -122,7 +297,7 @@ struct FoodLabelRead: Sendable {
 
 enum FoodLabelReader {
     /// Decode the original orientation, limit the in-memory raster and keep Vision off the UI thread.
-    static func read(_ data: Data) async throws -> FoodLabelRead {
+    static func read(_ data: Data, savedNames: [String] = []) async throws -> FoodLabelRead {
         let scan = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
             let options: [CFString: Any] = [
@@ -183,7 +358,7 @@ enum FoodLabelReader {
                     others.append(observation.boundingBox)
                 }
             }
-            return analyze(fragments: fragments, barcodes: barcodes, otherCodes: others)
+            return analyze(fragments: fragments, barcodes: barcodes, otherCodes: others, savedNames: savedNames)
         }
         return try await withTaskCancellationHandler(operation: { try await scan.value }, onCancel: { scan.cancel() })
     }
@@ -196,7 +371,8 @@ enum FoodLabelReader {
 
     /// Only use a product code or a nutrition panel when it is a subject of
     /// the photo. Never discard an individual column from a selected label.
-    static func analyze(fragments: [Fragment], barcodes: [Fragment], otherCodes: [CGRect] = []) -> FoodLabelRead {
+    static func analyze(fragments: [Fragment], barcodes: [Fragment], otherCodes: [CGRect] = [],
+                        savedNames: [String] = []) -> FoodLabelRead {
         let rows = lines(from: fragments)
         let center = CGRect(x: 0.18, y: 0.18, width: 0.64, height: 0.64)
         func prominent(_ box: CGRect) -> Bool {
@@ -224,12 +400,50 @@ enum FoodLabelReader {
         } else if otherCodes.contains(where: prominent) {
             read.sharingBlock = "En kode på billedet kan indeholde private oplysninger."
         }
-        read.preventAutomaticSharing = read.sharingBlock != nil || read.isPackage
-        if read.barcode != nil, read.sharingBlock == nil {
-            read.packMarks = Set(rows.compactMap(packMark))
-            read.variantMarks = variants(fragments.filter { prominent($0.box) && $0.confidence >= 0.8 }
-                .map(\.text).joined(separator: " "))
+        if read.sharingBlock == nil, !read.ambiguous, read.scaleGrams == nil {
+            // A central brand, variant or “ZERO” badge can be smaller than the
+            // main product line. Do not lose it by filtering each word by size.
+            let subject = fragments.filter { center.contains(CGPoint(x: $0.box.midX, y: $0.box.midY)) }
+            if read.barcode != nil {
+                read.packMarks = Set(rows.compactMap(packMark))
+            } else if !focusOnPanel, subject.contains(where: { prominent($0.box) }) {
+                // Sizes are often printed near the bottom edge. Keep only a
+                // complete row, never digits reconstructed after filtering it.
+                read.packMarks = Set(groupedRows(fragments).compactMap { row -> FoodLabelRead.PackMark? in
+                    guard row.allSatisfy({ $0.confidence >= 0.5 && (center.minX...center.maxX).contains($0.box.midX) })
+                    else { return nil }
+                    let value = row.map(\.text).joined(separator: " ")
+                    guard let pack = packMark(value) else { return nil }
+                    // A plain gram claim on a protein drink is not net weight.
+                    if pack.unit == .g, value.first?.isNumber == true, !value.contains("℮"),
+                       rows.contains(where: { $0.localizedCaseInsensitiveContains("protein") }) { return nil }
+                    return pack
+                })
+                let centerRows = lines(from: subject)
+                // Vision can split or join this packaging phrase. It must still be
+                // present in the exact full name, with the brand and variant intact.
+                let hasFood = subject.contains { $0.confidence >= 0.8 && $0.text.lowercased() == "food" }
+                if subject.allSatisfy({ row in
+                    row.confidence >= 0.5 || (hasFood && row.confidence >= 0.3 &&
+                        ["to go", "togo"].contains(row.text.lowercased()))
+                }) {
+                    if barcodes.isEmpty, otherCodes.isEmpty, !savedNames.isEmpty,
+                       subject.contains(where: { $0.confidence >= 0.8 }) {
+                        let name = centerRows.filter { packMark($0) == nil }.joined(separator: " ")
+                        // Retain only the matching local name. A partial brand,
+                        // a missing variant or additional text is not a match.
+                        if FoodPackageProduct.validName(name), name.split(whereSeparator: \.isWhitespace).count >= 2 {
+                            read.savedFrontName = savedNames.first { FoodPackageProduct.sameName(name, $0) }
+                        }
+                    }
+                }
+            }
+            if read.barcode != nil || !focusOnPanel {
+                read.variantMarks = variants(fragments.filter { $0.confidence >= 0.5 }
+                    .map(\.text).joined(separator: " "))
+            }
         }
+        read.preventAutomaticSharing = read.sharingBlock != nil || read.isPackage
         read.hasProminentText = fragments.contains { prominent($0.box) }
         // Keep every column, the headings and package markings together. Never
         // crop ordinary plates (the full frame must match the depth measurement).
@@ -340,6 +554,10 @@ enum FoodLabelReader {
     /// Vision often returns the label, per-100 and serving values in three different boxes.
     /// Never borrow a value from the next row, which is often "heraf sukkerarter".
     static func lines(from fragments: [Fragment]) -> [String] {
+        groupedRows(fragments).map { $0.map(\.text).joined(separator: " ") }
+    }
+
+    private static func groupedRows(_ fragments: [Fragment]) -> [[Fragment]] {
         var rows = [[Fragment]]()
         for fragment in fragments.sorted(by: { $0.box.midY > $1.box.midY }) {
             if let first = rows.last?.first,
@@ -349,7 +567,7 @@ enum FoodLabelReader {
                 rows.append([fragment])
             }
         }
-        return rows.map { $0.sorted { $0.box.minX < $1.box.minX }.map(\.text).joined(separator: " ") }
+        return rows.map { $0.sorted { $0.box.minX < $1.box.minX } }
     }
 
     /// UPC-A appears as EAN-13 with a leading zero in Vision. Retain all other leading zeroes.
@@ -373,8 +591,14 @@ enum FoodLabelReader {
         let words = text.lowercased().split { !$0.isLetter }.map(String.init)
         let variants: Set<String> = ["light", "zero", "sukkerfri", "original", "classic", "vanilje", "jordbær",
                                      "chokolade", "karamel", "chocolate", "caramel", "orange", "æble", "appelsin",
-                                     "æblejuice", "appelsinjuice", "multifrugt", "mango", "citron", "blåbær"]
-        return variants.intersection(words)
+                                     "multifrugt", "mango", "citron", "blåbær", "peach", "fersken", "max"]
+        var result = variants.intersection(words)
+        let joined = words.joined()
+        for marker in ["multifrugt", "sukkerfri", "sugarfree", "udensukker", "udentilsatsukker", "nosugar", "zerosugar", "noaddedsugar",
+                       "æble", "appelsin", "chokolade", "jordbær", "vanilje"] where joined.contains(marker) {
+            result.insert(marker)
+        }
+        return result
     }
 
     private static func packMark(_ row: String) -> FoodLabelRead.PackMark? {
@@ -383,7 +607,9 @@ enum FoodLabelReader {
         guard let match = matches(pattern, row).first, let amount = decimal(match[1]) else { return nil }
         let unit = match[2].lowercased()
         let factor = ["l", "kg"].contains(unit) ? 1000.0 : (unit == "cl" ? 10.0 : 1.0)
-        return .init(amount: amount * factor, unit: unit.hasSuffix("g") ? .g : .ml)
+        let size = amount * factor
+        guard (1...5000).contains(size), abs(size - size.rounded()) < 0.00001 else { return nil }
+        return .init(amount: size.rounded(), unit: unit.hasSuffix("g") ? .g : .ml)
     }
 
     /// Only accept a complete, ordered row with explicit bases and gram units. For a

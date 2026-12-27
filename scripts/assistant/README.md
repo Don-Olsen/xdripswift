@@ -25,7 +25,8 @@ node --test test-relay.mjs test-server.mjs
 2. Brug en HTTPS-proxy på samme maskine. Videresend kun den præcise
    sti `/v1/assist` til `http://127.0.0.1:8787/v1/assist`. Overskriv
    `X-Forwarded-Proto` med `https` efter TLS. Bevar `Authorization` og
-   de valgfrie felter `X-Meal-Portions`, `X-Meal-Products` og `X-Meal-Request-ID`.
+   de valgfrie felter `X-Meal-Portions`, `X-Meal-Products`, `X-Meal-Estimates`,
+   `X-Meal-Lookup` og `X-Meal-Request-ID`.
    Slå cache, adgangslog og lagring af indhold fra. Begræns størrelsen
    til 1.000.100 byte og afvis øvrig trafik. Den lokale proces tillader
    ti godkendte kald pr. rullende minut. Tælleren nulstilles ved genstart.
@@ -160,6 +161,50 @@ af et mellemrum og relayets adgangskode samt `Content-Type: application/json`.
   sikkert opslag. Kun et snævert udvalg af prognosespørgsmål genkendes.
   Skriv ingen målinger, navne eller medicinoplysninger i feltet. Telefonen
   beregner prognosen. Serveren modtager ingen sensorserie fra appen.
+
+### Udvidet vareopslag
+
+En opdatering af appen installerer ikke serverkoden. Kontrollér serverens
+understøttelse med et godkendt `ping` med `X-Meal-Products: 1` og
+`X-Meal-Lookup: 1`. Begge skal komme retur som svarheadere. Et foto
+kræver også `X-Meal-Portions: 1`. Uden det nye tilvalg bevares den
+hidtidige svarform, og der bruges kun producentopslag.
+
+Ved et opslag foretrækker serveren producenten og kontrollerer mærket
+mod en kort liste over tilladte domæner. Den udvidede version må
+derudover foreslå en dansk vareside hos Prej. `sourceKind` er da
+`retailer` og ellers `manufacturer`. `sourceURL` skal kunne genfindes
+i søgeresultatet eller et citat. Serveren kræver en aflæst række for
+samlet kulhydrat, som passer med tallet. Den henter aldrig en adresse,
+modellen selv angiver. Både rækken og enheden er aflæst af modellen.
+Kontrollen er derfor ingen uafhængig bekræftelse af indholdet på siden.
+Ved modstrid mellem gram og milliliter skal forslaget afvises.
+
+Ved forskellig stavning følger kildens varenavn med som `sourceName`.
+Bogstavstørrelse, mellemrum og kendte danske sammensætninger kan variere.
+Multifrugtjuice og multifrugtdrik er kun et muligt match. Navnet alene
+godkender ingen vare. Portionsvalget sker altid i appen.
+
+Det valgfrie felt `product.lookupReason` forklarer, hvad der mangler.
+
+| Kode | Betydning |
+|---|---|
+| `noSource` | Der mangler en brugbar kilde. |
+| `unknownVariant`, `unclear` | Varianten eller deklarationen kunne ikke fastslås. |
+| `variantConflict`, `sizeConflict`, `unitConflict` | Der er modstridende oplysninger. Kilden bidrager ingen næringstal. |
+| `sizeMissing` | Hvis forsiden mangler størrelse, kan kildens størrelse foreslås til bekræftelse. Hvis kilden mangler størrelse, udelades dens næringstal. |
+| `technical` | Det separate opslag fejlede. Kun ved en midlertidig fejl kan der følge et engangsfelt med. |
+
+Ved en midlertidig fejl kan brugeren gentage selve opslaget én gang med
+`{"lookupToken":"…"}` som hele beskeden og ovenstående tre headere.
+Det er et nyt betalt opslag. Der sendes intet nyt billede. En tilfældig
+kode på 64 små hextegn giver kun adgang til det oprindelige filtrerede
+varenavn og eventuelt størrelse og enhed. Koden bruges før kaldet og kan
+aldrig genanvendes. Der udstedes ingen ny kode ved endnu en fejl.
+Serveren gemmer højst 32 sådanne opslag i proceshukommelsen i op til
+tre minutter. En brugt eller udløbet kode giver HTTP 410 uden netopslag.
+Det samme gælder ved tab af tilstand efter en genstart, eller hvis en
+Worker sender næste anmodning til en anden instans. Ingen automatisk gentagelse.
 
 Tjenesten sender det valgte indhold via den valgte server til OpenAI med
 `store: false`. Den skriver ingen egne logs. [OpenAIs datakontrol](https://developers.openai.com/api/docs/guides/your-data)

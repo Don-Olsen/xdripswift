@@ -36,7 +36,7 @@ export function listen({ RELAY_TOKEN, OPENAI_API_KEY, RELAY_CONTAINER }, port = 
     try {
       const headers = new Headers();
       for (const key of ["authorization", "content-type", "content-length", "content-encoding",
-                         "x-meal-portions", "x-meal-products", "x-meal-estimates", "x-meal-request-id"]) {
+                         "x-meal-portions", "x-meal-products", "x-meal-estimates", "x-meal-lookup", "x-meal-request-id"]) {
         if (req.headers[key] !== undefined) headers.set(key, req.headers[key]);
       }
       // The TLS proxy overwrites X-Forwarded-Proto. Never construct a URL from Host.
@@ -48,6 +48,7 @@ export function listen({ RELAY_TOKEN, OPENAI_API_KEY, RELAY_CONTAINER }, port = 
       res.statusCode = response.status;
       if (response.headers.get("x-meal-products") === "1") res.setHeader("X-Meal-Products", "1");
       if (response.headers.get("x-meal-estimates") === "1") res.setHeader("X-Meal-Estimates", "1");
+      if (response.headers.get("x-meal-lookup") === "1") res.setHeader("X-Meal-Lookup", "1");
       res.end(await response.text());
     } catch { reject(502); }
   });

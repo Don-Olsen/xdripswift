@@ -845,6 +845,13 @@ extension PenFavoriteMealStore {
         }
         if saved.kind == .slow, let splitPreference { saved.splitPreference = splitPreference }
         if let standard = original?.food {
+            // Retain the identity of an explicitly selected library product in
+            // its history. Do not invent a scanned barcode on the incoming photo.
+            if food.barcode == nil, food.packageSource == .saved, let code = standard.barcode,
+               standard.packageAmount == food.packageAmount, standard.parts.count == 1, food.parts.count == 1,
+               standard.parts[0].name == food.parts[0].name, standard.parts[0].basis == food.parts[0].basis {
+                food.barcode = code
+            }
             saved.lastScan = standard == food ? nil : food
         } else {
             saved.food = food
@@ -862,14 +869,203 @@ extension PenFavoriteMealStore {
 
 /// A second photo supplies only its own declaration. It may keep the front's
 /// editable name, never its serving, guessed EAN, size or nutrient values.
+extension FoodPackageProduct.LookupReason {
+    var explanation: String {
+        switch self {
+        case .noSource: return "Der mangler en kilde til kulhydrat."
+        case .technical: return "Vareopslaget svarede ikke."
+        case .unknownVariant: return "Hvilken variant er det? Tjek fx sukkerfri eller almindelig på pakken."
+        case .variantConflict: return "Varianterne er forskellige. Tjek den aktuelle pakke."
+        case .sizeConflict: return "Størrelserne er forskellige. Tjek mængden på pakken."
+        case .unitConflict: return "Gram og milliliter stemmer ikke overens. Tjek enheden på etiketten."
+        case .unclear: return "Oplysningerne peger på forskellige varer. Tjek etiketten."
+        case .sizeMissing: return "Pakkens størrelse kunne ikke bekræftes."
+        }
+    }
+}
+
+/// Small, dated offline references for an older relay that can return a name only.
+/// A record is a candidate, never proof of a variant or a barcode observation.
+struct FoodFrontListing {
+    let names: [String]
+    let barcode: String
+    let size: Double
+    let totalPer100ML: Double
+    let url: String
+    let kind: FoodPackageProduct.SourceKind
+    let checkPanel: Bool
+
+    // Reviewed 2026-12-27. Prej's visible table uses ml, its structured data uses g.
+    // Never use that reference without a separate check of the actual label.
+    static let references = [
+        Self(names: ["Kingsway Multi Frugtdrik", "Kingsway Multifrugtjuice"],
+             barcode: "5712876486080", size: 250, totalPer100ML: 9.2,
+             url: "https://prej.dk/produkt/kingsway-multifrugtjuice-14565", kind: .retailer, checkPanel: true),
+        Self(names: ["Arla Protein Food To Go Chocolate Caramel", "Arla Protein Food To Go Chocolate Caramel Flavour"],
+             barcode: "5711953183980", size: 500, totalPer100ML: 7.3,
+             url: "https://www.arla.dk/produkter/arla-protein/food-to-go-chocolate-caramel-flavour-598008/",
+             kind: .manufacturer, checkPanel: false)
+    ]
+
+    static func find(_ name: String) -> Self? {
+        let matches = references.filter { entry in entry.names.contains { FoodPackageProduct.sameName(name, $0) } }
+        return matches.count == 1 ? matches.first : nil
+    }
+}
+
+/// Only a deliberate selection may leave this review. A failed or rejected
+/// suggestion never populates the manual form.
+struct FoodFrontChoice {
+    let front: FoodLabelRead
+    let draft: FoodReview
+    let basis: FoodBasis
+    let size: Double?
+    let source: URL?
+    let sourceName: String?
+    let checkPanel: Bool
+
+    static func conflict(_ label: FoodLabelRead, meals: [PenFavoriteMeal]) -> FoodPackageProduct.LookupReason? {
+        if let conflict = label.frontConflict { return conflict }
+        guard let name = label.product?.name ?? label.savedFrontName else { return nil }
+        if let record = FoodFrontListing.find(name) {
+            if let code = label.barcode, code != record.barcode { return .unclear }
+            if let unit = label.suggestedPack?.unit ?? label.product?.unit, unit != .ml { return .unitConflict }
+            if let size = label.suggestedPack?.amount ?? label.product?.amount, size != record.size { return .sizeConflict }
+        }
+        let same = meals.filter { $0.food?.packageAmount != nil && FoodPackageProduct.sameName($0.name, name) }
+        if same.count == 1 { return label.conflict(with: same[0]) }
+        return nil
+    }
+
+    init?(front: FoodLabelRead, meals: [PenFavoriteMeal]) {
+        guard !front.isDeclarationRetake, front.sharingBlock == nil, !front.ambiguous, !front.productConflict,
+              front.evidence == nil, front.scaleGrams == nil, front.product?.valid != false,
+              front.product?.lookupReason != .unclear, Self.conflict(front, meals: meals) == nil,
+              let name = front.product?.name ?? front.savedFrontName, !name.isEmpty else { return nil }
+        self.front = front
+        var draft = FoodReview(label: front, meals: [])
+        if let saved = front.savedFrontMatch(in: meals), let food = saved.food, let part = food.parts.first {
+            draft.restore(saved)
+            draft.useSavedDeclaration()
+            draft.lines[0].name = part.name
+            size = food.packageAmount
+            basis = part.basis
+            source = nil
+            sourceName = nil
+            checkPanel = false
+        } else {
+            // A conflicting, ambiguous or stale local record needs normal review.
+            guard !meals.contains(where: {
+                ($0.food?.packageAmount != nil && FoodPackageProduct.sameName($0.name, name)) ||
+                (front.barcode != nil && $0.food?.barcode == front.barcode)
+            }) else { return nil }
+            let listing = FoodFrontListing.find(name)
+            var candidate = front
+            let knownPage = listing.map { page in
+                front.product?.sourceKind == nil && front.product?.sourceURL?.absoluteString == page.url &&
+                front.basis == FoodBasis(carbs: page.totalPer100ML, amount: 100, unit: .ml)
+            } ?? false
+            if front.basis == nil || knownPage {
+                guard let listing, front.product?.lookupReason != .technical,
+                      let url = URL(string: listing.url) else { return nil }
+                let product = FoodPackageProduct(name: name, amount: listing.size, unit: .ml,
+                    carbsPer100: listing.totalPer100ML, sourceURL: url, sourceKind: listing.kind,
+                    sourceName: listing.kind == .retailer ? listing.names.last : nil)
+                candidate = front.combining(product)
+            }
+            guard let product = candidate.product, product.valid,
+                  product.sourceKind != nil || product.sourceURL == nil,
+                  let basis = product.basis, candidate.basis == basis,
+                  basis.carbs > 0, candidate.frontConflict == nil, !candidate.ambiguous else { return nil }
+            self.basis = basis
+            size = candidate.packageAmount ?? candidate.suggestedPack?.amount
+            source = product.sourceURL
+            sourceName = product.sourceName
+            checkPanel = listing?.checkPanel == true && product.sourceKind == .retailer
+            draft = FoodReview(label: .init(isDeclarationRetake: true), meals: [])
+            draft.label = candidate
+            draft.title = name
+            draft.useLabel()
+        }
+        guard draft.isPackage, !draft.unresolved, !draft.needsConfirmationOfCode,
+              draft.lines.count == 1, draft.lines[0].declaration == basis else { return nil }
+        self.draft = draft
+    }
+
+    func meal(quantity: Double, panelConfirmed: Bool, checking meals: [PenFavoriteMeal]) -> PenFavoriteMeal? {
+        guard !checkPanel || panelConfirmed, let current = Self(front: front, meals: meals),
+              current.draft.original == draft.original, current.basis == basis, current.size == size,
+              current.source == source, current.checkPanel == checkPanel else { return nil }
+        var copy = current.draft
+        copy.lines[0].quantity = PenDoseDisplayFormatter.profileInput(quantity)
+        guard let meal = copy.reviewedMeal(forCalculator: true),
+              meal.food?.parts.first?.quantity == quantity, meal.food?.calculatedGrams == meal.grams else { return nil }
+        return meal
+    }
+}
+
+extension FoodLabelRead {
+    var retryToken: String? {
+        guard !isDeclarationRetake, sharingBlock == nil, !ambiguous, !productConflict, frontConflict == nil,
+              basis == nil, evidence == nil, let product, product.valid, product.lookupReason == .technical
+        else { return nil }
+        return product.lookupToken
+    }
+
+    func afterRetry(_ answer: FoodPackageProduct?) -> Self {
+        var fallback = self
+        fallback.product?.lookupToken = nil
+        guard retryToken != nil, let previous = product, var answer, answer.valid,
+              FoodPackageProduct.sameName(previous.name, answer.name),
+              answer.basis == nil || (answer.sourceURL != nil && answer.sourceKind != nil)
+        else { return fallback }
+        answer.lookupToken = nil
+        if let pack = suggestedPack { fallback.packMarks.insert(pack) }
+        if let unit = previous.unit, let next = answer.unit, next != unit {
+            fallback.detectedConflict = .unitConflict
+            return fallback
+        }
+        return fallback.combining(answer)
+    }
+
+    func checkingFront(in meals: [PenFavoriteMeal]) -> Self {
+        guard !isDeclarationRetake, evidence == nil, product != nil || savedFrontName != nil else { return self }
+        var reason = FoodFrontChoice.conflict(self, meals: meals)
+        if let product, let host = product.sourceURL?.host?.lowercased(),
+           (host == "prej.dk" || host == "www.prej.dk"),
+           FoodFrontListing.find(product.name)?.checkPanel == true {
+            reason = reason ?? .unitConflict
+        }
+        guard let conflict = reason else { return self }
+        var blocked = self
+        blocked.detectedConflict = conflict
+        blocked.productConflict = true
+        blocked.ambiguous = true
+        blocked.basis = nil
+        blocked.packageAmount = nil
+        return blocked
+    }
+}
+
 struct FoodLabelFollowUp {
     let name: String
     let code: String?
+    var pack: FoodLabelRead.PackMark? = nil
 
     func draft(read: FoodLabelRead, meals: [PenFavoriteMeal]) -> FoodReview {
         var label = read
         label.isDeclarationRetake = true
-        let attach = code != nil && label.barcode == nil && label.basis != nil && !label.ambiguous
+        let codeChanged = code != nil && label.barcode != nil && label.barcode != code
+        if let pack, !codeChanged, !label.ambiguous {
+            label.packMarks.insert(pack)
+            if let conflict = label.frontConflict {
+                label.detectedConflict = conflict
+                label.packageAmount = nil
+            } else if label.basis?.unit == pack.unit {
+                label.packageAmount = pack.amount
+            }
+        }
+        let attach = code != nil && label.barcode == nil && label.basis != nil && !label.ambiguous && label.frontConflict == nil
         if attach { label.barcode = code }
         var result = FoodReview(label: label, meals: meals)
         if let code, let new = label.barcode, new != code { result.replacedCode = code }
@@ -1045,6 +1241,11 @@ struct FoodReview {
         guard onlyNew || meal.grams == total,
               previousGrams == nil || useCorrection == false || (onlyNew && adjusted != nil)
         else { return .correction }
+        if food.parts.count == 1, food.packageAmount != nil,
+           (isPackage && FoodPackageProduct.sameName(title, meal.name)) ||
+            lines.contains(where: { FoodPackageProduct.sameName($0.name, meal.name) }) {
+            return .duplicate
+        }
         if let code = food.barcode, code == label.barcode || ingredientLabels.values.contains(where: { $0.code == code }) {
             return .duplicate
         }
@@ -1482,7 +1683,7 @@ struct FoodReview {
               product.name.split(whereSeparator: \.isWhitespace).count >= 2,
               let basis = label.basis, product.basis == basis, let amount = label.packageAmount else { return nil }
         let matches = meals.filter { meal in
-            guard meal.isValid, meal.name.lowercased() == product.name.lowercased(),
+            guard meal.isValid, FoodPackageProduct.sameName(meal.name, product.name),
                   let food = meal.food, food.barcode == nil, food.packageAmount == amount,
                   food.parts.count == 1, food.parts.first?.basis == basis, food.correctedGrams == nil,
                   food.calculatedGrams == meal.grams,
@@ -1493,8 +1694,9 @@ struct FoodReview {
         return matches.count == 1 ? matches.first : nil
     }
 
-    init(label: FoodLabelRead, meals: [PenFavoriteMeal], items: [FoodPlateItem] = [],
+    init(label input: FoodLabelRead, meals: [PenFavoriteMeal], items: [FoodPlateItem] = [],
          volumeML: Double? = nil, wholeFruitML: Double? = nil) {
+        let label = input.checkingFront(in: meals)
         self.label = label
         isPackage = label.isPackage
         if let known = Self.matchingPackage(label, in: meals), let saved = known.food,
@@ -1523,7 +1725,7 @@ struct FoodReview {
             }
             if label.basis == nil { recalledDeclaration = first.basis }
         } else if isPackage {
-            title = label.product?.name ?? ""
+            title = label.product?.name ?? label.savedFrontName ?? ""
             useLabel()
         } else {
             fromPhoto = !items.isEmpty

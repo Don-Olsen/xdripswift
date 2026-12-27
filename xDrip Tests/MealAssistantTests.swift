@@ -6,6 +6,124 @@ import XCTest
 @MainActor final class MealAssistantTests: XCTestCase {
     private let pass = String(repeating: "a", count: 64)
 
+    func testCurrentAndLegacySourceConflictDoesNotPopulateAnIngredientOrReturnThroughManualEditor() throws {
+        for kind in [FoodPackageProduct.SourceKind.retailer, nil] {
+            let item = FoodPackageProduct(name: "Kingsway Multifrugtdrik", amount: 250, unit: .ml, carbsPer100: 9.2,
+                                          sourceURL: URL(string: "https://prej.dk/produkt/kingsway-multifrugtjuice-14565"),
+                                          sourceKind: kind)
+            let label = FoodLabelRead().combining(item)
+            let editor = AutomaticMealPhoto.draft(label: label, meals: [], items: [], depth: nil)
+            XCTAssertEqual(editor.label.frontConflict, .unitConflict)
+            XCTAssertNil(editor.lines.first?.declaration)
+            XCTAssertNil(editor.reviewedMeal())
+        }
+        let supplied = FoodLabelRead().combining(.init(name: "Arla Demo Drik", amount: nil, unit: .ml,
+                                                       carbsPer100: 6, sourceURL: URL(string: "https://www.arla.dk/fixture/"),
+                                                       lookupReason: .sizeMissing, sourceKind: .manufacturer))
+        let missing = try XCTUnwrap(FoodFrontChoice(front: supplied, meals: []))
+        XCTAssertNil(missing.size)
+        XCTAssertEqual(missing.meal(quantity: 150, panelConfirmed: false, checking: [])?.grams, 9)
+        var newPhoto = FoodLabelRead()
+        newPhoto.packMarks.insert(.init(amount: 250, unit: .ml))
+        let followUp = FoodLabelFollowUp(name: "Vare", code: nil, pack: newPhoto.suggestedPack)
+        let other = followUp.draft(read: .init(basis: .init(carbs: 6, amount: 100, unit: .g)), meals: [])
+        XCTAssertNil(other.package)
+        XCTAssertEqual(other.label.frontConflict, .unitConflict)
+        XCTAssertNil(other.reviewedMeal())
+    }
+
+    func testOneUserRequestedRetryContainsNoImageNameOCRQuestionOrOriginalRequest() throws {
+        let server = try XCTUnwrap(MealAssistantRelay(host: "demo.example.com", pass: pass))
+        let enabled = server.usingAutomaticPhotos(true)
+        let token = String(repeating: "09af", count: 16)
+        XCTAssertThrowsError(try server.request(.retryLookup(token), explicitLookup: true))
+        XCTAssertThrowsError(try enabled.request(.retryLookup("not a token")))
+        XCTAssertThrowsError(try enabled.request(.retryLookup(token), declarationOnly: true))
+        let request = try enabled.request(.retryLookup(token))
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String], ["lookupToken": token])
+        for header in ["X-Meal-Lookup", "X-Meal-Products", "X-Meal-Portions"] {
+            XCTAssertEqual(request.value(forHTTPHeaderField: header), "1")
+        }
+        let photo = MealAssistantRelay.Input.photo(Data([255, 216, 255]))
+        XCTAssertEqual(try enabled.request(photo).value(forHTTPHeaderField: "X-Meal-Lookup"), "1")
+        XCTAssertNil(try enabled.request(photo, declarationOnly: true).value(forHTTPHeaderField: "X-Meal-Lookup"))
+        XCTAssertNil(try server.request(photo).value(forHTTPHeaderField: "X-Meal-Lookup"))
+        XCTAssertNil(try enabled.request(.question("Om en time?")).value(forHTTPHeaderField: "X-Meal-Lookup"))
+    }
+
+    func testLookupWithoutPhotoCannotReplaceTheSeenProductOrChangeUnit() throws {
+        let token = String(repeating: "1c", count: 32)
+        let failed = FoodPackageProduct(name: "ARLA  Æble Juice", amount: 250, unit: .ml, carbsPer100: nil,
+                                        sourceURL: nil, lookupReason: .technical, lookupToken: token)
+        let front = FoodLabelRead().combining(failed)
+        XCTAssertEqual(front.retryToken, token)
+        XCTAssertNil(front.afterRetry(nil).retryToken)
+        XCTAssertNil(front.afterRetry(failed).retryToken)
+        XCTAssertNil(front.afterRetry(nil).basis)
+        let url = try XCTUnwrap(URL(string: "https://www.arla.dk/produkter/fixture/"))
+        func response(_ name: String = "Arla Æblejuice", _ unit: FoodBasis.Unit = .ml, _ size: Double = 250) -> FoodLabelRead {
+            front.afterRetry(.init(name: name, amount: size, unit: unit, carbsPer100: 6, sourceURL: url, sourceKind: .manufacturer))
+        }
+        XCTAssertEqual(response().basis?.carbs, 6)
+        XCTAssertNil(response().retryToken)
+        XCTAssertNil(response("Arla Æblejuice Zero").basis)
+        XCTAssertEqual(response("Arla Æblejuice", .g).frontConflict, .unitConflict)
+        XCTAssertEqual(response("Arla Æblejuice", .ml, 500).frontConflict, .sizeConflict)
+        XCTAssertNil(response("Arla Æblejuice", .ml, 500).basis)
+        var blocked = front
+        blocked.sharingBlock = "Privat"
+        XCTAssertNil(blocked.retryToken)
+        XCTAssertNil(blocked.afterRetry(response().product).basis)
+    }
+
+    func testPossibleListingRequiresCheckingActualLabelAndNeverAddsBarcode() throws {
+        let label = FoodLabelRead().combining(.init(name: "KINGSWAY Multi  Frugtdrik", amount: nil, unit: nil,
+                                                    carbsPer100: nil, sourceURL: nil))
+        let choice = try XCTUnwrap(FoodFrontChoice(front: label, meals: []))
+        XCTAssertTrue(choice.checkPanel)
+        XCTAssertNil(choice.meal(quantity: 250, panelConfirmed: false, checking: []))
+        let full = try XCTUnwrap(choice.meal(quantity: 250, panelConfirmed: true, checking: []))
+        XCTAssertNil(full.food?.barcode)
+        XCTAssertEqual(full.grams, 23)
+        XCTAssertEqual(choice.meal(quantity: 125, panelConfirmed: true, checking: [])?.grams, 11.5)
+        XCTAssertEqual(choice.meal(quantity: 150, panelConfirmed: true, checking: [])?.grams, 13.8)
+        XCTAssertNil(choice.meal(quantity: 0, panelConfirmed: true, checking: []))
+        XCTAssertNil(FoodReview(label: label, meals: []).reviewedMeal())
+        for change: (inout FoodLabelRead) -> Void in [
+            { $0.barcode = "4006381333931" }, { $0.variantMarks.insert("zero") },
+            { $0.packMarks.insert(.init(amount: 500, unit: .ml)) },
+            { $0.packMarks.insert(.init(amount: 250, unit: .g)) },
+            { $0.product?.lookupReason = .unknownVariant }
+        ] {
+            var changed = label
+            change(&changed)
+            XCTAssertNil(FoodFrontChoice(front: changed, meals: []))
+            XCTAssertNil(changed.checkingFront(in: []).basis)
+        }
+    }
+
+    func testConfirmedRepeatKeepsLibraryIdentityWithoutFabricatingScannedCode() throws {
+        let suite = "food-front-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PenFavoriteMealStore(defaults: defaults)
+        let part = FoodPortion.Part(name: "Juice", basis: .init(carbs: 8, amount: 100, unit: .ml), quantity: 250)
+        let food = FoodPortion(barcode: "4006381333931", packageAmount: 250, parts: [part], packageSource: .panel)
+        let saved = PenFavoriteMeal(name: "Demo Æblejuice", grams: 20, kind: .normal, food: food)
+        let library = try store.save(saved)
+        let read = FoodLabelRead(savedFrontName: "DEMO Æble Juice")
+        let match = try XCTUnwrap(FoodFrontChoice(front: read, meals: library))
+        XCTAssertNil(match.meal(quantity: 125, panelConfirmed: false, checking: []))
+        let half = try XCTUnwrap(match.meal(quantity: 125, panelConfirmed: false, checking: library))
+        XCTAssertNil(half.food?.barcode)
+        try store.rememberFood(half, original: match.draft.original, loggedGrams: 10, loggedKind: .normal)
+        let refreshed = try store.meals()
+        XCTAssertEqual(refreshed.count, 1)
+        XCTAssertEqual(refreshed.first?.lastScan?.barcode, food.barcode)
+        XCTAssertEqual(refreshed.first?.lastScan?.parts.first?.quantity, 125)
+        XCTAssertNotNil(FoodFrontChoice(front: read, meals: refreshed))
+    }
+
     func testProductSetupProbeAndPhotoHaveSeparateCapabilities() throws {
         let server = try XCTUnwrap(MealAssistantRelay(host: "demo.example.com", pass: pass))
         let enabled = server.usingAutomaticPhotos(true)
@@ -26,6 +144,9 @@ import XCTest
         let legacy = try MealAssistantRelay.validateProbe(body, productsRequired: true, products: "1", estimates: nil)
         XCTAssertTrue(legacy.products)
         XCTAssertFalse(legacy.estimates)
+        XCTAssertFalse(legacy.lookupDetails)
+        XCTAssertTrue(try MealAssistantRelay.validateProbe(body, productsRequired: true, products: "1",
+                                                          estimates: nil, lookup: "1").lookupDetails)
         let current = try MealAssistantRelay.validateProbe(body, productsRequired: true, products: "1", estimates: "1")
         XCTAssertTrue(current.estimates)
         XCTAssertThrowsError(try MealAssistantRelay.validateProbe(body, productsRequired: true, products: nil, estimates: "1"))

@@ -103,6 +103,7 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
 
     enum Input {
         case photo(Data)
+        case retryLookup(String)
         case question(String)
     }
 
@@ -111,6 +112,11 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         guard let url = URL(string: "https://\(host)/v1/assist") else { throw URLError(.badURL) }
         var body: [String: String]
         switch input {
+        case .retryLookup(let token):
+            guard includesLabels, !declarationOnly, token.utf8.count == 64,
+                  token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { throw URLError(.badURL) }
+            body = ["lookupToken": token]
         case .photo(let data):
             guard data.starts(with: [255, 216, 255]), data.count <= 750_000 else { throw URLError(.cannotDecodeContentData) }
             body = ["image": data.base64EncodedString()]
@@ -132,9 +138,15 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
                 req.setValue(declarationOnly ? "label" : "1", forHTTPHeaderField: "X-Meal-Products")
             }
             req.setValue((reference ?? UUID()).uuidString, forHTTPHeaderField: "X-Meal-Request-ID")
+        } else if case .retryLookup = input {
+            req.setValue("1", forHTTPHeaderField: "X-Meal-Portions")
+            req.setValue("1", forHTTPHeaderField: "X-Meal-Products")
         } else if case .question("ping") = input {
             req.setValue("1", forHTTPHeaderField: "X-Meal-Estimates")
             if includesLabels { req.setValue("1", forHTTPHeaderField: "X-Meal-Products") }
+        }
+        if req.value(forHTTPHeaderField: "X-Meal-Products") == "1" {
+            req.setValue("1", forHTTPHeaderField: "X-Meal-Lookup")
         }
         req.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization")
         return req
@@ -165,29 +177,33 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
     struct Capabilities: Equatable {
         let products: Bool
         let estimates: Bool
+        let lookupDetails: Bool
         var message: String {
             let estimate = estimates ? "Skøn bekræftet" : "Skøn ikke bekræftet af denne server"
-            return (products ? "Vareopslag bekræftet. " : "") + estimate + ". Intet foto sendt."
+            let lookup = lookupDetails ? "Vareopslag med mulighed for at prøve igen. " : "Almindeligt vareopslag. "
+            return (products ? lookup : "") + estimate + ". Intet foto sendt."
         }
     }
 
     /// Older servers don't advertise estimates. An absent header is unknown,
     /// never a reason to block a previously supported, consented request.
     static func validateProbe(_ data: Data, productsRequired: Bool,
-                              products: String?, estimates: String?) throws -> Capabilities {
+                              products: String?, estimates: String?, lookup: String? = nil) throws -> Capabilities {
         struct Probe: Decodable { let minutes: Int }
         guard try JSONDecoder().decode(Probe.self, from: data).minutes == 0 else {
             throw URLError(.badServerResponse)
         }
         if productsRequired && products != "1" { throw ConnectionError.productsUnavailable }
-        return Capabilities(products: products == "1", estimates: estimates == "1")
+        return Capabilities(products: products == "1", estimates: estimates == "1",
+                            lookupDetails: products == "1" && lookup == "1")
     }
 
     @discardableResult func checkConnection() async throws -> Capabilities {
         let (data, response) = try await perform(.question("ping"), timeout: 8)
         return try Self.validateProbe(data, productsRequired: includesLabels,
             products: response.value(forHTTPHeaderField: "X-Meal-Products"),
-            estimates: response.value(forHTTPHeaderField: "X-Meal-Estimates"))
+            estimates: response.value(forHTTPHeaderField: "X-Meal-Estimates"),
+            lookup: response.value(forHTTPHeaderField: "X-Meal-Lookup"))
     }
 
     private func perform(_ input: Input, timeout: TimeInterval, reference: UUID? = nil,
@@ -214,6 +230,9 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
             data.append(byte)
         }
         try Task.checkCancellation()
+        if case .retryLookup = input, http.value(forHTTPHeaderField: "X-Meal-Lookup") != "1" {
+            throw URLError(.badServerResponse)
+        }
         return (data, http)
     }
 
