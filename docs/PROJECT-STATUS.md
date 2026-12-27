@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4420:start -->
+### TestFlight 7.1.1 (4420)
+
+- Kildecommit og tag: `7acc63aa93ccc2b3a87c3fd41aa353d4ae557f98` / `testflight-7.1.1-4420`.
+- Tests: 2578/2578 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-27T14:41:09.682010+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/18af40ab-a403-40b7-ad1a-2a43d465514e).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4420:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ### Madfoto fra forsiden efter 4419 · 27. december 2026
 
 - Fra Hjem kan en entydig vare åbne en redigerbar kladde med Kamera → udløser → Hel eller Halv. Portionen viser mængde, enhed og kulhydrat. En åben kladde bevarer Erstat og Læg til, når varerne kan kombineres. Intet logges af portionsvalget. Forslaget kan afvises, mængden kan rettes, og bagsiden kan scannes. En synlig pakkestørrelse følger kun med, hvis enhed og identitet passer.
