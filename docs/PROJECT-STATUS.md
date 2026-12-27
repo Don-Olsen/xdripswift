@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4419:start -->
+### TestFlight 7.1.1 (4419)
+
+- Kildecommit og tag: `c4d1c48b95ffb866218d64ed31fdddecb71ee090` / `testflight-7.1.1-4419`.
+- Tests: 2566/2566 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-27T13:50:02.065672+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/4d7c0f36-4df9-4e68-bf2a-d0e3c8a137cc).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4419:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ### Alarmer og Madfoto efter 4418 · 27. december 2026
 
 - De to fejl med skærpet alarm efter automatisk ventetid blev genskabt og rettet. Alle fem test fra bilaget består. Diskret starter kun ved aktivt valg. Haptiske mønstre er begrænset til manuel afprøvning.
