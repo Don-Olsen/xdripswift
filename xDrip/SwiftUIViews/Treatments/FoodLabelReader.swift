@@ -50,6 +50,27 @@ struct FoodLabelRead: Sendable {
     // Transient geometry only. The crop uses top-left coordinates after rotation.
     var hasProminentText = false
     var panelCrop: CGRect?
+    // Local vetoes only. Never infer a declaration/serving from the front,
+    // retain the raw OCR rows, or put these hints in the relay request.
+    struct PackMark: Hashable, Sendable {
+        let amount: Double
+        let unit: FoodBasis.Unit
+    }
+    var packMarks = Set<PackMark>()
+    var variantMarks = Set<String>()
+
+    func contradicts(_ meal: PenFavoriteMeal) -> Bool {
+        guard let food = meal.food, let part = food.parts.first else { return true }
+        if let amount = food.packageAmount,
+           packMarks.contains(where: { $0.amount != amount || $0.unit != part.basis.unit }) { return true }
+        if let product {
+            if let size = product.amount, let amount = food.packageAmount, size != amount { return true }
+            if let unit = product.unit, unit != part.basis.unit { return true }
+            if let basis = product.basis, basis != part.basis { return true }
+        }
+        let saved = FoodLabelReader.variants(meal.name + " " + part.name)
+        return !variantMarks.isSubset(of: saved)
+    }
     var isPackage: Bool {
         barcode != nil || basis != nil || evidence != nil || ambiguous || isDeclarationRetake || product != nil
     }
@@ -204,6 +225,11 @@ enum FoodLabelReader {
             read.sharingBlock = "En kode på billedet kan indeholde private oplysninger."
         }
         read.preventAutomaticSharing = read.sharingBlock != nil || read.isPackage
+        if read.barcode != nil, read.sharingBlock == nil {
+            read.packMarks = Set(rows.compactMap(packMark))
+            read.variantMarks = variants(fragments.filter { prominent($0.box) && $0.confidence >= 0.8 }
+                .map(\.text).joined(separator: " "))
+        }
         read.hasProminentText = fragments.contains { prominent($0.box) }
         // Keep every column, the headings and package markings together. Never
         // crop ordinary plates (the full frame must match the depth measurement).
@@ -342,6 +368,23 @@ enum FoodLabelReader {
     private static let nutrient = #"^(?:kulhydrat(?:er)?|carbohydrates?)\b"#
     private static let header = #"(?:\b(?:pr\.?|per)\s*|/\s*)(100\s*(?:ml|g)\b|(?:1\s*)?(?:portion|serving)\b(?:\s*\(\s*\d+(?:[.,]\d+)?\s*(?:ml|g)\s*\))?)"#
     private static let number = #"([0-9]{1,4}(?:[,.][0-9]{1,2})?)"#
+
+    fileprivate static func variants(_ text: String) -> Set<String> {
+        let words = text.lowercased().split { !$0.isLetter }.map(String.init)
+        let variants: Set<String> = ["light", "zero", "sukkerfri", "original", "classic", "vanilje", "jordbær",
+                                     "chokolade", "karamel", "chocolate", "caramel", "orange", "æble", "appelsin",
+                                     "æblejuice", "appelsinjuice", "multifrugt", "mango", "citron", "blåbær"]
+        return variants.intersection(words)
+    }
+
+    private static func packMark(_ row: String) -> FoodLabelRead.PackMark? {
+        let pattern = #"^\s*(?:(?:netto(?:indhold|vægt)?|indhold|net weight|net volume)\s*:?\s*)?"#
+            + number + #"\s*(ml|cl|l|g|kg)\s*℮?\s*$"#
+        guard let match = matches(pattern, row).first, let amount = decimal(match[1]) else { return nil }
+        let unit = match[2].lowercased()
+        let factor = ["l", "kg"].contains(unit) ? 1000.0 : (unit == "cl" ? 10.0 : 1.0)
+        return .init(amount: amount * factor, unit: unit.hasSuffix("g") ? .g : .ml)
+    }
 
     /// Only accept a complete, ordered row with explicit bases and gram units. For a
     /// two-column label prefer the per-100 value, regardless of which column it is in.

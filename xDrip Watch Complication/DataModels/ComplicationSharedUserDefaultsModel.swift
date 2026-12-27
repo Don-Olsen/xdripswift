@@ -74,9 +74,9 @@ struct ComplicationSharedUserDefaultsModel: Codable, Equatable {
 
     func readingIsCurrent(at date: Date) -> Bool {
         guard !keepAliveIsDisabled, !bgReadingValues.isEmpty,
-              let expiresAt = readingExpiresAt
+              let latestReadingDate
         else { return false }
-        return date <= expiresAt
+        return (readingSource ?? .phone).isCurrent(measuredAt: latestReadingDate, at: date)
     }
 
     /// WidgetKit can show the expiry entry even if the Watch app never runs again.
@@ -114,6 +114,12 @@ enum ComplicationReadingSource: String, Codable {
     // Measurement provenance, not the current Bluetooth owner, determines freshness.
     func expiresAt(measuredAt date: Date) -> Date {
         date.addingTimeInterval(self == .directLibre ? 3 * 60 : 20 * 60)
+    }
+
+    /// The phone retains its earlier neutral colour after seven minutes.
+    /// A direct sample must never retain colour longer than its source lifetime.
+    func showsColor(measuredAt: Date, at date: Date) -> Bool {
+        isCurrent(measuredAt: measuredAt, at: date) && date.timeIntervalSince(measuredAt) <= 420
     }
 
     func isCurrent(measuredAt: Date, at date: Date) -> Bool {

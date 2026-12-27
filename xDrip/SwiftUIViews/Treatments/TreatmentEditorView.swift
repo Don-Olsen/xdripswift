@@ -756,7 +756,7 @@ struct PenDoseCalculatorScreen: View {
             if showsFoodCamera {
                 CalculatorMealReview(calculator: viewModel, photo: true, accepted: { showsFoodCamera = false }) { select in
                     FoodScanView(logFoodOnly: viewModel.canLogFromReview ? logCameraMeal : nil,
-                                 cancel: { showsFoodCamera = false }, select: select)
+                                 allowsQuickDraft: true, cancel: { showsFoodCamera = false }, select: select)
                 }
             }
         }

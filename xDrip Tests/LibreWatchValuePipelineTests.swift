@@ -7268,6 +7268,68 @@ extension LibreWatchValuePipelineTests {
 }
 
 extension LibreWatchValuePipelineTests {
+    private func checkAutomaticWatchTransition(
+        from initial: Double, kind: LibreWatchAlarmKind,
+        to next: Double, expecting expected: LibreWatchAlarmKind?,
+        seconds: TimeInterval = 60, manualPause: Bool = false,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let settings = alarmSettings()
+        let lease = alarmDelegation(settings)
+        let id = UUID()
+        let deadline = receivedAt.addingTimeInterval(300)
+        var state = LibreWatchAlarmState()
+        state.use(settings)
+        let first = try XCTUnwrap(state.accept(id: id, measuredAt: receivedAt, glucose: initial,
+            settings: settings, delegation: lease, watchOwnsSensor: true, now: receivedAt),
+            file: file, line: line)
+        XCTAssertEqual(first.kind, kind, file: file, line: line)
+        state.recordAutomaticThrottle(kind, readingID: id, until: deadline)
+        if manualPause {
+            state.snoozeFromUser(kind, until: deadline, at: receivedAt.addingTimeInterval(1))
+        }
+        let stored = try JSONEncoder().encode(state)
+        var restored = try JSONDecoder().decode(LibreWatchAlarmState.self, from: stored)
+        let now = receivedAt.addingTimeInterval(seconds)
+        let nextID = UUID()
+        let candidate = restored.accept(id: nextID, measuredAt: now, glucose: next,
+            settings: settings, delegation: lease, watchOwnsSensor: true, now: now)
+        XCTAssertEqual(restored.lastReadingID, nextID, file: file, line: line)
+        XCTAssertEqual(candidate?.kind, expected, file: file, line: line)
+        if let rule = candidate {
+            XCTAssertTrue(restored.glucoseNotificationIsCurrent(readingID: nextID, rule: rule,
+                submittedSettings: settings, currentSettings: settings, delegation: lease,
+                watchOwnsSensor: true, notificationsAuthorized: true, now: now), file: file, line: line)
+        }
+    }
+
+    func testAutomaticWatchLowAllowsEscalationAfterReload() throws {
+        try checkAutomaticWatchTransition(from: 70, kind: .low, to: 38, expecting: .veryLow)
+    }
+
+    func testAutomaticWatchHighAllowsEscalationAfterReload() throws {
+        try checkAutomaticWatchTransition(from: 200, kind: .high, to: 260, expecting: .veryHigh)
+    }
+
+    func testAutomaticWatchPauseStillBlocksRepeatsAndDowngrades() throws {
+        try checkAutomaticWatchTransition(from: 70, kind: .low, to: 69, expecting: nil)
+        try checkAutomaticWatchTransition(from: 200, kind: .high, to: 205, expecting: nil)
+        try checkAutomaticWatchTransition(from: 38, kind: .veryLow, to: 39, expecting: nil)
+        try checkAutomaticWatchTransition(from: 260, kind: .veryHigh, to: 259, expecting: nil)
+        try checkAutomaticWatchTransition(from: 38, kind: .veryLow, to: 70, expecting: nil)
+        try checkAutomaticWatchTransition(from: 260, kind: .veryHigh, to: 200, expecting: nil)
+    }
+
+    func testAutomaticWatchPauseExpiresAtTheDeadline() throws {
+        try checkAutomaticWatchTransition(from: 70, kind: .low, to: 69, expecting: nil, seconds: 299)
+        try checkAutomaticWatchTransition(from: 70, kind: .low, to: 69, expecting: .low, seconds: 300)
+    }
+
+    func testExplicitWatchGroupPauseWithSameDeadlineSurvivesReload() throws {
+        try checkAutomaticWatchTransition(from: 70, kind: .low, to: 38, expecting: nil, manualPause: true)
+        try checkAutomaticWatchTransition(from: 200, kind: .high, to: 260, expecting: nil, manualPause: true)
+    }
+
     func testWatchAlarmsUseActualThresholdsAndAcceptGenuineLow() {
         let settings = alarmSettings()
         var state = LibreWatchAlarmState()
@@ -8057,6 +8119,71 @@ extension LibreWatchValuePipelineTests {
                 "Pending rules do not replace the confirmed rules")
             XCTAssertTrue(configuration.confirm(alarmDelegation(changedRule), session: session))
             XCTAssertFalse(permitted(configuration), "A changed confirmed rule must reject the old reply")
+        }
+    }
+
+    func testLegacyWatchPauseMigrationRequiresMatchedReceiptAndKeepsUnknownPause() throws {
+        let settings = alarmSettings()
+        var state = LibreWatchAlarmState(sessionID: settings.sessionID, sensorIdentity: settings.sensorIdentity)
+        let end = receivedAt.addingTimeInterval(300)
+        state.snoozes = [.init(kind: .low, until: end), .init(kind: .veryLow, until: end)]
+        let legacy = try JSONDecoder().decode(LibreWatchAlarmState.self, from: JSONEncoder().encode(state))
+        XCTAssertEqual(legacy.snoozedUntil(.veryLow, settings: settings), end)
+        state.automaticThrottle = .init(kind: .low, readingID: UUID(), until: end)
+        XCTAssertTrue(state.userSnoozes.isEmpty)
+        XCTAssertEqual(state.candidate(glucose: 44, settings: settings, now: receivedAt)?.kind, .veryLow)
+        state.snoozeFromUser(.low, until: end, at: receivedAt)
+        XCTAssertEqual(state.snoozedUntil(.veryLow, settings: settings), end)
+        XCTAssertNil(state.candidate(glucose: 44, settings: settings, now: receivedAt))
+    }
+
+    func testPendingWatchRequestRechecksNewestAfterEscalationNormalStopAndTransfer() throws {
+        let settings = alarmSettings()
+        let delegation = alarmDelegation(settings)
+        for scenario in ["worse", "normal", "user", "sensor", "cancel"] {
+            var state = LibreWatchAlarmState(sessionID: settings.sessionID, sensorIdentity: settings.sensorIdentity)
+            var queue = WatchGlucoseDeliveryQueue()
+            func accept(_ glucose: Double, _ offset: Double) -> WatchGlucoseDeliveryQueue.Candidate? {
+                let id = UUID()
+                let when = receivedAt.addingTimeInterval(offset)
+                guard let rule = state.accept(id: id, measuredAt: when, glucose: glucose, settings: settings,
+                    delegation: delegation, watchOwnsSensor: true, now: when) else { return nil }
+                return .init(id: id, glucose: glucose, measuredAt: when, settings: settings, rule: rule,
+                             quietGeneration: 0, silenceGeneration: 0)
+            }
+            let first = try XCTUnwrap(queue.enqueue(accept(70, 0)))
+            XCTAssertNil(queue.enqueue(accept(69, 1)))
+            let latest = try XCTUnwrap(accept(42, 2))
+            XCTAssertNil(queue.enqueue(latest))
+            let now = receivedAt.addingTimeInterval(4)
+            if scenario == "normal" { XCTAssertNil(queue.enqueue(accept(114, 3))) }
+            if scenario == "user" { state.snoozeFromUser(.low, until: now.addingTimeInterval(300), at: now) }
+            if scenario == "sensor" {
+                state.use(.init(sessionID: UUID(), sensorIdentity: "replaced", revision: 1,
+                    generatedAt: now, isMgDl: false, rules: settings.rules, snoozes: [], snoozeAllUntil: nil))
+            }
+            if scenario == "cancel" { queue.cancel() }
+            var echoed = settings
+            echoed.automaticThrottles = [.init(kind: .low, readingID: first.id, until: now.addingTimeInterval(300))]
+            func current(_ item: WatchGlucoseDeliveryQueue.Candidate) -> Bool {
+                state.glucoseNotificationIsCurrent(readingID: item.id, rule: item.rule, submittedSettings: settings,
+                    currentSettings: echoed, delegation: delegation, watchOwnsSensor: true,
+                    notificationsAuthorized: true, now: now)
+            }
+            XCTAssertFalse(current(first))
+            let waiting = queue.finished(first.id)
+            if scenario == "worse" {
+                let next = try XCTUnwrap(waiting)
+                XCTAssertEqual(next.id, latest.id)
+                XCTAssertTrue(current(next))
+                XCTAssertEqual(queue.enqueue(next)?.rule.kind, .veryLow)
+                XCTAssertNil(queue.finished(first.id))
+                XCTAssertEqual(queue.submitting, latest.id)
+                XCTAssertNil(state.accept(id: latest.id, measuredAt: now, glucose: 42, settings: settings,
+                    delegation: delegation, watchOwnsSensor: true, now: now))
+            } else {
+                XCTAssertFalse(waiting.map(current) ?? false, scenario)
+            }
         }
     }
 

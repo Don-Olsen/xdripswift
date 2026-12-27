@@ -158,6 +158,18 @@ enum HighSoonAdvisorySound: Equatable {
 /// Its identifier and lack of actions keep alarms, treatment and evaluation state untouched.
 enum ForecastAlertDeliveryTest {
     static let identifier = "forecastAlertDeliveryTest"
+    static let settingsIdentifier = "discreetAlertDeliveryTest"
+
+    static func isTest(_ id: String) -> Bool { id == identifier || id == settingsIdentifier }
+
+    static func settingsRequest() -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = "TEST · Alarm"
+        content.body = "Prøve af et almindeligt varsel. Ingen handling nødvendig."
+        content.sound = .default
+        return UNNotificationRequest(identifier: settingsIdentifier, content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 15, repeats: false))
+    }
 
     static func request(defaults: UserDefaults = .standard) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()

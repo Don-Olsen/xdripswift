@@ -47,6 +47,7 @@ export function listen({ RELAY_TOKEN, OPENAI_API_KEY, RELAY_CONTAINER }, port = 
       const response = await relay.fetch(request, env);
       res.statusCode = response.status;
       if (response.headers.get("x-meal-products") === "1") res.setHeader("X-Meal-Products", "1");
+      if (response.headers.get("x-meal-estimates") === "1") res.setHeader("X-Meal-Estimates", "1");
       res.end(await response.text());
     } catch { reject(502); }
   });

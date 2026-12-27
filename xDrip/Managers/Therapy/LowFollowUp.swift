@@ -83,6 +83,19 @@ private struct LowCheckLedger: Codable, Equatable {
     @Published private(set) var notificationIssue: String?
     @Published private(set) var possibleDuplicate = false
     private var scheduled: LowFollowUp?
+    private var acceptedWatchReminders: [LowFollowUp] = []
+    var watchReminders: [WatchLowReminder]? {
+        let now = Date()
+        let others = (ledger?.open ?? []).filter {
+            $0.id.hasPrefix("watch:") && $0.id != pending?.id && $0.dueAt > now && $0.takenAt <= now
+        }
+        guard !others.isEmpty else { return nil }
+        // Keep the existing 4 KiB wire limit for mixed-version clients.
+        return others.prefix(10).map {
+            WatchLowReminder(check: .init(id: $0.id, takenAt: $0.takenAt, dueAt: $0.dueAt, grams: $0.grams),
+                             scheduled: !unavailable && acceptedWatchReminders.contains($0))
+        }
+    }
     var reminderIsScheduled: Bool { !unavailable && pending != nil && scheduled == pending }
     var blocksSuggestion: Bool { pending != nil || unavailable }
 
@@ -316,12 +329,14 @@ private struct LowCheckLedger: Codable, Equatable {
     }
 
     private func schedule(previous: [LowFollowUp], current: [LowFollowUp]) {
-        if scheduled != current.first { scheduled = nil }
+        acceptedWatchReminders.removeAll { !current.contains($0) }
+        if scheduled != current.first { scheduled = current.first.flatMap { acceptedWatchReminders.contains($0) ? $0 : nil } }
         lastSubmission = current
         guard schedules else { return }
         let replaced = reminderTask
         replaced?.cancel()
-        let removed = previous.filter { !current.contains($0) }.map(Self.identifier)
+        let currentIDs = Set(current.map(Self.identifier))
+        let removed = previous.map(Self.identifier).filter { !currentIDs.contains($0) }
         if notificationIssue != nil { notificationIssue = nil }
         guard !current.isEmpty || !removed.isEmpty else { return }
         reminderTask = Task { @MainActor [weak self] in
@@ -339,10 +354,12 @@ private struct LowCheckLedger: Codable, Equatable {
             guard [.authorized, .ephemeral, .provisional].contains(settings.authorizationStatus) else {
                 guard let self else { return }
                 self.scheduled = nil
+                self.acceptedWatchReminders.removeAll()
                 self.notificationIssue = "Beskeder er slået fra. Kontrollér tidspunktet her."
                 NotificationCenter.default.post(name: Self.changed, object: self)
                 return
             }
+            let alertCapable = settings.authorizationStatus == .authorized && settings.alertSetting == .enabled
             for event in current {
                 guard !Task.isCancelled else { return }
                 let content = UNMutableNotificationContent()
@@ -357,13 +374,23 @@ private struct LowCheckLedger: Codable, Equatable {
                     trigger: UNTimeIntervalNotificationTrigger(timeInterval: remaining, repeats: false))
                 do {
                     try await center.add(request)
-                    if !Task.isCancelled, let self, self.pending == event, self.scheduled != event {
-                        self.scheduled = event
-                        NotificationCenter.default.post(name: Self.changed, object: self)
+                    if !Task.isCancelled, let self {
+                        let prior = self.scheduled
+                        let wasAccepted = self.acceptedWatchReminders.contains(event)
+                        if event.id.hasPrefix("watch:") {
+                            if !alertCapable { self.acceptedWatchReminders.removeAll { $0 == event } }
+                            else if !wasAccepted { self.acceptedWatchReminders.append(event) }
+                        }
+                        if self.pending == event { self.scheduled = alertCapable ? event : nil }
+                        if !alertCapable { self.notificationIssue = "Advarsler er begrænset. Kontrollér tidspunktet her." }
+                        if prior != self.scheduled || wasAccepted != self.acceptedWatchReminders.contains(event) {
+                            NotificationCenter.default.post(name: Self.changed, object: self)
+                        }
                     }
                 }
                 catch {
                     if !Task.isCancelled, let self {
+                        self.acceptedWatchReminders.removeAll { $0 == event }
                         if self.scheduled == event { self.scheduled = nil }
                         self.notificationIssue = "Påmindelsen kunne ikke oprettes. Kontrollér tidspunktet her."
                         NotificationCenter.default.post(name: Self.changed, object: self)

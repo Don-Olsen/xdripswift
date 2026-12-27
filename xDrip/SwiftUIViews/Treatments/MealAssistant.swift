@@ -132,8 +132,9 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
                 req.setValue(declarationOnly ? "label" : "1", forHTTPHeaderField: "X-Meal-Products")
             }
             req.setValue((reference ?? UUID()).uuidString, forHTTPHeaderField: "X-Meal-Request-ID")
-        } else if includesLabels, case .question("ping") = input {
-            req.setValue("1", forHTTPHeaderField: "X-Meal-Products")
+        } else if case .question("ping") = input {
+            req.setValue("1", forHTTPHeaderField: "X-Meal-Estimates")
+            if includesLabels { req.setValue("1", forHTTPHeaderField: "X-Meal-Products") }
         }
         req.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization")
         return req
@@ -154,23 +155,43 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         }
         guard Self.read() == self else { throw URLError(.userAuthenticationRequired) }
         return try await perform(input, timeout: 30, reference: reference, declarationOnly: declarationOnly,
-                                 explicitLookup: !automaticPhoto && explicitLookup)
+                                 explicitLookup: !automaticPhoto && explicitLookup).data
     }
 
     // Verify the exact destination and credential before the first automatic photo.
     // The relay handles this fixed probe locally, without forwarding it to a model.
     enum ConnectionError: Error { case productsUnavailable }
 
-    func checkConnection() async throws {
-        let data = try await perform(.question("ping"), timeout: 8)
+    struct Capabilities: Equatable {
+        let products: Bool
+        let estimates: Bool
+        var message: String {
+            let estimate = estimates ? "Skøn bekræftet" : "Skøn ikke bekræftet af denne server"
+            return (products ? "Vareopslag bekræftet. " : "") + estimate + ". Intet foto sendt."
+        }
+    }
+
+    /// Older servers don't advertise estimates. An absent header is unknown,
+    /// never a reason to block a previously supported, consented request.
+    static func validateProbe(_ data: Data, productsRequired: Bool,
+                              products: String?, estimates: String?) throws -> Capabilities {
         struct Probe: Decodable { let minutes: Int }
         guard try JSONDecoder().decode(Probe.self, from: data).minutes == 0 else {
             throw URLError(.badServerResponse)
         }
+        if productsRequired && products != "1" { throw ConnectionError.productsUnavailable }
+        return Capabilities(products: products == "1", estimates: estimates == "1")
+    }
+
+    @discardableResult func checkConnection() async throws -> Capabilities {
+        let (data, response) = try await perform(.question("ping"), timeout: 8)
+        return try Self.validateProbe(data, productsRequired: includesLabels,
+            products: response.value(forHTTPHeaderField: "X-Meal-Products"),
+            estimates: response.value(forHTTPHeaderField: "X-Meal-Estimates"))
     }
 
     private func perform(_ input: Input, timeout: TimeInterval, reference: UUID? = nil,
-                         declarationOnly: Bool = false, explicitLookup: Bool = false) async throws -> Data {
+                         declarationOnly: Bool = false, explicitLookup: Bool = false) async throws -> (data: Data, response: HTTPURLResponse) {
         try Task.checkCancellation()
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -185,19 +206,15 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
             if http.statusCode == 401 { throw URLError(.userAuthenticationRequired) }
             if [408, 504].contains(http.statusCode) { throw URLError(.timedOut) }
         }
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              response.mimeType == "application/json" else { throw URLError(.badServerResponse) }
-        if case .question("ping") = input, includesLabels,
-           (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Meal-Products") != "1" {
-            throw ConnectionError.productsUnavailable
-        }
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.mimeType == "application/json" else { throw URLError(.badServerResponse) }
         var data = Data()
         for try await byte in bytes {
             guard data.count < 8192 else { throw URLError(.dataLengthExceedsMaximum) }
             data.append(byte)
         }
         try Task.checkCancellation()
-        return data
+        return (data, http)
     }
 
     struct Suggestion: Decodable {
@@ -339,6 +356,7 @@ struct RelaySetup: View {
                             guard let configured else { return }
                             error = false
                             connectionProblem = nil
+                            testOnly = false
                             if configured.recognizesAutomatically {
                                 checking = configured
                             } else {
@@ -353,9 +371,10 @@ struct RelaySetup: View {
             guard let checking else { return }
             defer { if self.checking == checking { self.checking = nil } }
             do {
-                try await checking.checkConnection()
+                let capabilities = try await checking.checkConnection()
                 guard !Task.isCancelled, self.checking == checking else { return }
-                save(checking)
+                if testOnly { tested = capabilities }
+                else { save(checking) }
             } catch MealAssistantRelay.ConnectionError.productsUnavailable {
                 if !Task.isCancelled { connectionProblem = "Serveren understøtter endnu ikke vareopslag. Intet foto blev sendt." }
             } catch {
@@ -370,10 +389,19 @@ struct RelaySetup: View {
         dismiss()
     }
 
+    @State private var testOnly = false
+    @State private var tested: MealAssistantRelay.Capabilities?
     private var connection: some View {
         Section {
             if let server, !changing {
                 Label(server.host, systemImage: "lock.shield")
+                Button("Tjek forbindelse uden foto") {
+                    testOnly = true
+                    connectionProblem = nil
+                    tested = nil
+                    checking = server
+                }
+                if let tested { Text(tested.message).font(.footnote).foregroundStyle(.secondary) }
                 Button("Skift forbindelse") {
                     changing = true
                     approved = nil

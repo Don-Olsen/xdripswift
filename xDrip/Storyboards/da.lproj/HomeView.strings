@@ -204,7 +204,7 @@
 "homeAdjust" = "Justér";
 "homeLock" = "Lås";
 "homeAllPaused" = "Alle alarmer på pause til %@";
-"homeSilentUntil" = "Lydløs til %@";
+"homeSilentUntil" = "Pause for valgte alarmer til %@";
 "homeIndividualPaused" = "%@ på pause til %@";
 
 "homeFullStatistics" = "Vis alle nøgletal på Hjem";

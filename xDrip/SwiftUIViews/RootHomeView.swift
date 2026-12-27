@@ -16,6 +16,10 @@ private let homeCalculatorShortcutLog = OSLog(subsystem: ConstantsLog.subSystem,
 /// Only timer-driven reads are paced. New readings, edits, gap fills, scrolling and
 /// activation still go directly through the chart managers.
 enum RootHomeChartRefresh {
+    static func nextClockTick(after now: Date) -> Date {
+        Calendar.autoupdatingCurrent.dateInterval(of: .minute, for: now)?.end ?? now.addingTimeInterval(60)
+    }
+
     static func timerIsActive(isVisible: Bool, phase: ScenePhase) -> Bool {
         isVisible && phase == .active
     }
@@ -323,6 +327,8 @@ struct RootHomeView: View {
     @State private var penCalculatorSheetVisible = false
     @State private var calculatorApplicationIsActive = UIApplication.shared.applicationState == .active
     @State private var healthTherapySelectionSignature = ""
+    @ObservedObject private var alertAccess = PhoneAlertAccess.shared
+    @AppStorage(DiscreetAlertPeriod.stateKey) private var discreetData: Data?
     @State private var forecastPresentation = RootHomeForecastPresentationState()
     @State private var forecastHomeIsVisible = false
     @State private var forecastDataRevision = 0
@@ -347,7 +353,13 @@ struct RootHomeView: View {
 
     private let actions: RootHomeActions
     private let chartRefreshTimer = Timer.publish(every: ConstantsHomeView.updateHomeViewIntervalInSeconds, on: .main, in: .common).autoconnect()
-    private let clockRefreshTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    @State private var clockRevision: UInt = 0
+
+    private var visibleClockRevision: UInt? {
+        guard state.visibility.showsClock,
+              RootHomeChartRefresh.timerIsActive(isVisible: forecastHomeIsVisible, phase: scenePhase) else { return nil }
+        return clockRevision
+    }
     private var currentHealthTherapySelectionSignature: String {
         let importer = HealthKitTherapyImportManager.shared
         return "\(importer.isEnabled(.insulin))|\(importer.selectedSource(.insulin)?.bundleIdentifier ?? "")|"
@@ -573,9 +585,19 @@ struct RootHomeView: View {
             homePresentationTime = Date()
             TherapyMetricsManager.shared.publishStatusChange()
         }
-        .onReceive(clockRefreshTimer) { _ in
-            if state.visibility.showsClock && RootHomeChartRefresh.timerIsActive(isVisible: forecastHomeIsVisible, phase: scenePhase) {
-                stateModel.updateClock()
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            clockRevision &+= 1
+        }
+        .task(id: visibleClockRevision) {
+            guard visibleClockRevision != nil else { return }
+            // Only drives the HH:mm label. Chart freshness, alarms and sensor
+            // processing keep their independent clocks.
+            while !Task.isCancelled {
+                let now = Date()
+                stateModel.updateClock(now: now)
+                let delay = RootHomeChartRefresh.nextClockTick(after: now).timeIntervalSince(now)
+                do { try await Task.sleep(nanoseconds: UInt64(max(0.01, delay) * 1_000_000_000)) }
+                catch { return }
             }
         }
         .onReceive(scrollCoordinator.$endDate.throttle(for: .milliseconds(120), scheduler: RunLoop.main, latest: true)) { endDate in
@@ -906,7 +928,9 @@ struct RootHomeView: View {
 
     @ViewBuilder private func phoneContent(size: CGSize) -> some View {
         let needsStatusSpace = !state.controls.alarmPauses.isEmpty || sensorHealthIssueManager.visibleIssue != nil
+        let discreetVisible = DiscreetAlertPeriod.decode(discreetData).map { $0.until > Date() } == true
         let needsRoom = dynamicTypeSize >= .xxLarge || size.height < 700 || needsStatusSpace
+            || alertAccess.actionNeeded || discreetVisible
             || (repeatMeal.meal != nil && size.height < 770)
             || (expandedStatistics && state.visibility.showsStatistics && size.height < 830)
         if needsRoom {
@@ -922,6 +946,8 @@ struct RootHomeView: View {
         let loop = loopDisplayState
         return VStack(spacing: 6) {
             homeHeader
+            AlertAccessAction()
+            DiscreetAlertStatusView(controls: false)
             RootHomeAlarmPauseStatusView(pauses: state.controls.alarmPauses, openSnooze: actions.showSnooze)
             if UIDevice.current.userInterfaceIdiom == .phone {
                 RootHomeMealQuietStatusView(openSnooze: actions.showSnooze)
@@ -1579,7 +1605,7 @@ struct RootHomeView: View {
                 showsPenCalculator = false
                 actions.refreshPumpAndLoopStatus()
                 return true
-            }, cancel: { showsPenCalculator = false }) { meal, original in
+            }, allowsQuickDraft: true, cancel: { showsPenCalculator = false }) { meal, original in
                 guard showsPenCalculator, case .scan(_, let active) = foodLaunch, active === model else { return }
                 if model.useScannedFood(meal, original: original) {
                     model.includeInsulin()

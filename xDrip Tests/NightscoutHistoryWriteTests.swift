@@ -5,6 +5,117 @@ import CoreData
 /// Real manager + URLSession + Core Data, with all HTTP confined to an in-memory server.
 /// No test submits readings to a real Nightscout or to the app's persistent glucose store.
 final class NightscoutHistoryWriteTests: XCTestCase {
+    private final class HistoryReadCounter: BgReadingsAccessor {
+        var scopedReads = 0
+
+        override func watchHistoryCandidates(sensorID: String, payloadID: String, at date: Date) throws -> [BgReading] {
+            scopedReads += 1
+            return try super.watchHistoryCandidates(sensorID: sensorID, payloadID: payloadID, at: date)
+        }
+
+        override func savedHistoricalRows(ids: Set<String>, sensorID: String) throws -> [BgReading] {
+            scopedReads += 1
+            return try super.savedHistoricalRows(ids: ids, sensorID: sensorID)
+        }
+    }
+
+    @MainActor func testSingleHistoryRowExactlyAtExportBoundary() async throws {
+        let h = Harness()
+        let access = HistoryReadCounter(coreDataManager: h.stack)
+        let context = h.stack.mainManagedObjectContext
+        let live = h.reading(15)
+        try context.save()
+        let start = ProcessInfo.processInfo.systemUptime
+        let sensorID = h.sensor.id, payloadID = UUID().uuidString
+        var sentToNightscout = [String](), sentToHealthKit = [String]()
+        func deliver() throws -> LibreWatchDeliveryOutcome {
+            let existing = try access.watchHistoryCandidates(sensorID: sensorID, payloadID: payloadID, at: h.base)
+            if let prior = LibreWatchStoredReadingPolicy.priorOutcome(
+                rows: existing, sensorID: sensorID, payloadID: payloadID, measuredAt: h.base
+            ) { return prior }
+            let row = h.reading()
+            row.id = payloadID
+            try context.save()
+            let exported = try access.exportSavedHistory(ids: [payloadID], sensorID: sensorID, nightscout: {
+                sentToNightscout += $0.map(\.id)
+            }, healthKit: { sentToHealthKit += $0.map(\.id) })
+            XCTAssertEqual(exported.map(\.timeStamp), [h.base])
+            return .historicalInserted
+        }
+        XCTAssertEqual(try deliver(), .historicalInserted)
+        print("Synthetic history scoped reads", access.scopedReads, "ms", (ProcessInfo.processInfo.systemUptime - start) * 1000)
+        XCTAssertEqual(access.scopedReads, 2)
+        XCTAssertEqual(try deliver(), .duplicate)
+        XCTAssertEqual(access.scopedReads, 3)
+        XCTAssertEqual(sentToNightscout, [payloadID])
+        XCTAssertEqual(sentToHealthKit, [payloadID])
+        XCTAssertEqual(access.last(forSensor: nil, includingSuppressed: true)?.id, live.id)
+        XCTAssertFalse(LibreWatchGlucoseProcessingMode.historicalBackfill.permitsCurrentValueAndLiveSideEffects)
+        for offset in [-10.0, 10.0] {
+            let date = h.base.addingTimeInterval(offset)
+            let rows = try access.watchHistoryCandidates(sensorID: sensorID, payloadID: "different", at: date)
+            XCTAssertEqual(LibreWatchStoredReadingPolicy.priorOutcome(rows: rows, sensorID: sensorID,
+                payloadID: "different", measuredAt: date), .duplicate)
+        }
+        XCTAssertTrue(try access.savedHistoricalRows(ids: [payloadID], sensorID: "wrong").isEmpty)
+        let hidden = h.reading(8)
+        hidden.isSuppressedByFiveMinuteCadence = true
+        try context.save()
+        XCTAssertTrue(try access.savedHistoricalRows(ids: [hidden.id], sensorID: sensorID).isEmpty)
+        await h.finish()
+    }
+
+    @MainActor func testLiveReadingResumesImmediatelyAfterSlowHistoryIncludingHTTPFailure() async throws {
+        for status in [200, 503] {
+            let h = Harness()
+            let older = h.reading()
+            XCTAssertTrue(h.stack.saveChanges())
+            let started = expectation(description: "historical request is outstanding")
+            h.server.nextStatus = status
+            h.server.holdNextRequest { started.fulfill() }
+            h.manager.storeHistoricalBgReadingsInNightscout(bgReadings: [older])
+            await fulfillment(of: [started], timeout: 5)
+            let live = h.reading(15, value: 144)
+            XCTAssertTrue(h.stack.saveChanges())
+            h.manager.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: nil)
+            h.manager.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: nil)
+            XCTAssertEqual(h.server.requests.compactMap(\.entries).count, 1)
+            h.server.releaseHeld()
+            await h.manager.waitForHistoricalBgUpload()
+            await h.manager.waitForDirectBgUpload()
+            let payloads = h.server.requests.compactMap(\.entries).flatMap { $0 }
+            XCTAssertEqual(payloads.compactMap { $0["sgv"] as? Int }, [110, 144])
+            XCTAssertEqual(UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading, live.timeStamp)
+            let queue = try JSONDecoder().decode(NightscoutHistoricalQueue.self,
+                from: XCTUnwrap(UserDefaults.standard.data(forKey: "nightscoutHistoricalReadings.v1")))
+            XCTAssertEqual(queue.entries.count, status == 200 ? 0 : 1)
+            await h.finish()
+        }
+    }
+
+    @MainActor func testQueuedLiveRespectsOptOutAndSiteChangeBeforeHistoryReturns() async {
+        for changeDestination in [true, false] {
+            let h = Harness()
+            let older = h.reading()
+            XCTAssertTrue(h.stack.saveChanges())
+            let started = expectation(description: "waiting for history before switching")
+            h.server.holdNextRequest { started.fulfill() }
+            h.manager.storeHistoricalBgReadingsInNightscout(bgReadings: [older])
+            await fulfillment(of: [started], timeout: 5)
+            _ = h.reading(15)
+            XCTAssertTrue(h.stack.saveChanges())
+            h.manager.uploadLatestBgReadings(lastConnectionStatusChangeTimeStamp: nil)
+            if changeDestination { UserDefaults.standard.nightscoutPort = 1234 }
+            else { UserDefaults.standard.masterUploadDataToNightscout = false }
+            h.server.releaseHeld()
+            await h.manager.waitForHistoricalBgUpload()
+            await h.manager.waitForDirectBgUpload()
+            XCTAssertEqual(h.server.requests.compactMap(\.entries).count, 1)
+            XCTAssertEqual(UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading, .distantPast)
+            await h.finish()
+        }
+    }
+
     @MainActor private final class Harness {
         let stack = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
         let server = NightscoutHistoryServer()

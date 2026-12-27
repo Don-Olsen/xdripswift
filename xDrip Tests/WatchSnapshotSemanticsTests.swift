@@ -1,8 +1,306 @@
 import XCTest
+import UserNotifications
+import UIKit
 @testable import xdrip
 
 final class WatchSnapshotSemanticsTests: XCTestCase {
     private let date = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private final class Delivery {
+        var requests: [UNNotificationRequest] = []
+        var replies: [@Sendable (Error?) -> Void] = []
+        var started = ProcessInfo.processInfo.systemUptime
+        var times: [Double] = []
+        var notifications: AlertManager.ReadingNotifications {
+            .init(clear: { _ in }, add: { request, completion in
+                self.times.append(1000 * (ProcessInfo.processInfo.systemUptime - self.started))
+                self.requests.append(request)
+                self.replies.append(completion)
+            })
+        }
+    }
+
+    @MainActor private func measuredAlarm(_ delivery: Delivery, fastDrop: Bool = false,
+                                          value: Double = 38) throws -> (AlertManager, BgReading) {
+        let defaults = UserDefaults.standard
+        let keys = [UserDefaults.Key.isMaster.rawValue, UserDefaults.Key.snoozeAllAlertsUntilDate.rawValue]
+        let previous = keys.map { defaults.object(forKey: $0) }
+        let suite = "SyntheticAlert." + UUID().uuidString
+        let isolated = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) }
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        defaults.isMaster = true
+        defaults.snoozeAllAlertsUntilDate = nil
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let entries = AlertEntriesAccessor(coreDataManager: core).getAllEntries(
+            forAlertKind: nil, alertTypesAccessor: AlertTypesAccessor(coreDataManager: core))
+        for entry in entries {
+            let kind = AlertKind(rawValue: Int(entry.alertkind))
+            entry.isDisabled = !(kind == .verylow || kind == .low || (fastDrop && kind == .fastdrop))
+            entry.alertType.enabled = true
+            entry.alertType.soundname = ""
+            entry.alertType.vibrate = false
+            entry.value = kind == .verylow ? 50 : (kind == .fastdrop ? 10 : 80)
+            entry.triggerValue = 120
+        }
+        let now = Date()
+        func insert(_ offset: Double, _ value: Double) -> BgReading {
+            let reading = BgReading(timeStamp: now.addingTimeInterval(offset), sensor: nil, calibration: nil,
+                                    rawData: value, deviceName: nil, nsManagedObjectContext: core.mainManagedObjectContext)
+            reading.calculatedValue = value
+            return reading
+        }
+        for n in 1...36 { _ = insert(-300 * Double(n), 125) }
+        let reading = insert(-1, value)
+        core.saveChanges()
+        return (AlertManager(coreDataManager: core, soundPlayer: nil, silenceDefaults: isolated,
+                             readingNotifications: delivery.notifications), reading)
+    }
+
+    @MainActor func testMeasuredLowSubmissionBeforeChartWork() throws {
+        let delivery = Delivery()
+        let (manager, _) = try measuredAlarm(delivery)
+        delivery.started = ProcessInfo.processInfo.systemUptime
+        XCTAssertTrue(manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: 180))
+        XCTAssertEqual(delivery.requests.first?.identifier, AlertKind.verylow.notificationIdentifier())
+        print("Synthetic alert decision to add (ms)", try XCTUnwrap(delivery.times.first))
+    }
+
+    @MainActor func testConcurrentDropUsesVeryLowAndRejectedRequestReleasesOnlyItsReservation() async throws {
+        let delivery = Delivery()
+        let (manager, _) = try measuredAlarm(delivery, fastDrop: true)
+        XCTAssertTrue(manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: 180))
+        let first = try XCTUnwrap(delivery.requests.first)
+        XCTAssertEqual(first.identifier, AlertKind.verylow.notificationIdentifier())
+        XCTAssertTrue(first.content.body.contains(AlertKind.fastdrop.alertTitle()))
+        let denied = NSError(domain: "SyntheticNotification", code: 1)
+        let callback = try XCTUnwrap(delivery.replies.first)
+        callback(denied)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: 180))
+        XCTAssertEqual(delivery.requests.filter { $0.identifier == first.identifier }.count, 2)
+        let second = try XCTUnwrap(delivery.replies.last)
+        manager.snooze(alertKind: .verylow, snoozePeriodInMinutes: 45, response: nil, notificationActionAt: Date())
+        second(denied)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(manager.getSnoozeParameters(alertKind: .verylow).snoozePeriodInMinutes, 45)
+        _ = manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: 180)
+        XCTAssertEqual(delivery.requests.filter { $0.identifier == first.identifier }.count, 2)
+    }
+
+    @MainActor func testImageRetryReleasesReservationAndOldReplyCannotClearNewRequest() async throws {
+        let delivery = Delivery()
+        let (manager, _) = try measuredAlarm(delivery)
+        let now = Date()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        try XCTUnwrap(UIImage(systemName: "checkmark")?.pngData()).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let content = UNMutableNotificationContent()
+        content.attachments = [try UNNotificationAttachment(identifier: "fixture", url: url)]
+        let request = UNNotificationRequest(identifier: AlertKind.high.notificationIdentifier(), content: content, trigger: nil)
+        let id = UUID()
+        let token = manager.reserveImmediate(.high, at: now, sessionID: id)
+        manager.submitReadingAlert(request, kind: .high, reservation: token, context: nil)
+        let error = NSError(domain: "SyntheticNotification", code: 1)
+        try XCTUnwrap(delivery.replies.first)(error)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(delivery.requests.count, 2)
+        XCTAssertTrue(try XCTUnwrap(delivery.requests.last).content.attachments.isEmpty)
+        XCTAssertTrue(manager.repeats.owns(token))
+        let fallback = try XCTUnwrap(delivery.replies.last)
+        fallback(error)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(manager.repeats.owns(token))
+        let next = manager.reserveImmediate(.high, at: now, sessionID: id)
+        fallback(nil)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(manager.repeats.owns(next))
+        let silent = UNMutableNotificationContent()
+        silent.categoryIdentifier = AlertKind.lowSoon.notificationIdentifier()
+        XCTAssertEqual(AlertManager.foregroundOptions(for: silent), [.banner, .list])
+        silent.sound = .default
+        XCTAssertTrue(AlertManager.foregroundOptions(for: silent).contains(.sound))
+    }
+
+    @MainActor func testAutomaticReceiptsBothDirectionsSurviveRestartAndPreserveEscalation() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let suite = "SyntheticReceipt." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (session, _, _) = fixtures()
+        let deadline = date.addingTimeInterval(Double(ConstantsAlerts.defaultDelayBetweenAlertsOfSameKindInMinutes * 60))
+        for (lower, higher) in [(LibreWatchAlarmKind.low, LibreWatchAlarmKind.veryLow), (.high, .veryHigh)] {
+            let kind = try XCTUnwrap(AlertKind(rawValue: lower.rawValue))
+            let severe = try XCTUnwrap(AlertKind(rawValue: higher.rawValue))
+            let readingID = UUID()
+            var state = LibreWatchAlarmState(sessionID: session.id, sensorIdentity: session.redactedIdentity())
+            state.recordAutomaticThrottle(lower, readingID: readingID, until: deadline)
+            let copy = try JSONDecoder().decode(LibreWatchAlarmState.self, from: JSONEncoder().encode(state))
+            AlertManager.applyLibreWatchAlarmState(copy, session: session, coreDataManager: core,
+                                                  silenceDefaults: defaults, now: date)
+            let restored = try XCTUnwrap(UserDefaults(suiteName: suite))
+            var phone = PhoneAlarmRepeats()
+            XCTAssertTrue(phone.blocks(kind, at: date, defaults: restored, sessionID: session.id))
+            XCTAssertFalse(phone.blocks(severe, at: date, defaults: restored, sessionID: session.id))
+            XCTAssertFalse(phone.blocks(kind, at: date, defaults: restored, sessionID: UUID()))
+            let config = AlertManager.makeLibreWatchAlarmSettings(session: session, coreDataManager: core,
+                                                                  silenceDefaults: restored, now: date)
+            XCTAssertFalse(config.snoozes.contains { $0.kind == lower || $0.kind == higher })
+            let receipt = try XCTUnwrap(config.automaticThrottles?.first { $0.readingID == readingID })
+            XCTAssertEqual(receipt.until, deadline)
+            XCTAssertFalse(receipt.blocks(higher, at: date))
+            let reservation = phone.reserve(severe, at: date, sessionID: session.id)
+            phone.finish(reservation, accepted: true, defaults: restored)
+            let returned = try XCTUnwrap(PhoneAlarmRepeats.forWatch(sessionID: session.id, at: date, defaults: defaults)
+                .first { $0.readingID == reservation.id })
+            XCTAssertTrue(returned.blocks(lower, at: date))
+            XCTAssertTrue(returned.blocks(higher, at: date))
+            XCTAssertFalse(returned.blocks(lower, at: deadline))
+            XCTAssertFalse(phone.blocks(kind, at: deadline, defaults: defaults, sessionID: session.id))
+        }
+    }
+
+    @MainActor func testDiscreetIsOptInAndStopWinsAcrossReconnectWithoutTouchingOtherPauses() throws {
+        let a = "PhoneDiscreet." + UUID().uuidString
+        let b = "WatchDiscreet." + UUID().uuidString
+        let phone = try XCTUnwrap(UserDefaults(suiteName: a))
+        let watch = try XCTUnwrap(UserDefaults(suiteName: b))
+        defer { phone.removePersistentDomain(forName: a); watch.removePersistentDomain(forName: b) }
+        typealias Period = DiscreetAlertPeriod
+        XCTAssertFalse(Period.active(at: date, defaults: phone))
+        XCTAssertEqual(Period.choices(phone), [60, 30, 120, 180])
+        XCTAssertFalse(Period.start(minutes: 11, at: date, defaults: phone))
+        phone.set(["until": date.addingTimeInterval(3600)], forKey: SelectiveAlarmSilence.stateKey)
+        XCTAssertTrue(Period.start(minutes: 30, at: date, defaults: phone))
+        XCTAssertEqual(Period.choices(phone).first, 30)
+        XCTAssertFalse(Period.start(minutes: 180, at: date.addingTimeInterval(3), defaults: phone))
+        let period = try XCTUnwrap(Period.load(phone))
+        XCTAssertFalse(period.confirmed(phone))
+        XCTAssertTrue(Period.receive(period, defaults: watch))
+        XCTAssertTrue(Period.confirm(period, defaults: phone))
+        XCTAssertTrue(period.confirmed(phone))
+        XCTAssertTrue(Period.active(at: date.addingTimeInterval(1799), defaults: watch))
+        XCTAssertFalse(Period.active(at: date.addingTimeInterval(1800), defaults: watch))
+        XCTAssertTrue(Period.end(period, defaults: watch))
+        XCTAssertFalse(Period.receive(period, defaults: watch))
+        let stop = try XCTUnwrap(Period.load(try XCTUnwrap(UserDefaults(suiteName: b))))
+        XCTAssertTrue(Period.confirm(stop, defaults: phone))
+        XCTAssertFalse(Period.active(at: date.addingTimeInterval(120), defaults: phone))
+        XCTAssertEqual(SelectiveAlarmSilence.until(defaults: phone), date.addingTimeInterval(3600))
+        XCTAssertTrue(Period.start(minutes: 180, at: date.addingTimeInterval(120), defaults: phone))
+        let next = try XCTUnwrap(Period.load(phone))
+        XCTAssertFalse(Period.confirm(stop, defaults: phone))
+        XCTAssertFalse(Period.end(period, defaults: phone))
+        XCTAssertTrue(Period.receive(next.ending(), defaults: watch))
+        XCTAssertFalse(Period.receive(next, defaults: watch))
+        XCTAssertFalse(Period.active(at: date.addingTimeInterval(200), defaults: watch))
+    }
+
+    @MainActor func testDiscreetRespectsProtectedRoutesAndHasIsolatedTestNotification() throws {
+        let suite = "DiscreetRules." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let manager = AlertManager(coreDataManager: core, soundPlayer: nil, silenceDefaults: defaults)
+        XCTAssertFalse(manager.usesDiscreetPresentation(.low, at: date))
+        XCTAssertTrue(DiscreetAlertPeriod.start(minutes: 60, at: date, defaults: defaults))
+        for kind in [AlertKind.verylow, .missedreading, .sensorTransmitterFailure] {
+            XCTAssertFalse(manager.usesDiscreetPresentation(kind, at: date))
+        }
+        for kind in [AlertKind.high, .low, .veryhigh, .fastdrop, .lowSoon, .notlooping] {
+            XCTAssertTrue(manager.usesDiscreetPresentation(kind, at: date))
+            XCTAssertFalse(manager.usesDiscreetPresentation(kind, at: date.addingTimeInterval(3600)))
+        }
+        let request = ForecastAlertDeliveryTest.settingsRequest()
+        XCTAssertTrue(ForecastAlertDeliveryTest.isTest(request.identifier))
+        XCTAssertNotEqual(request.identifier, ForecastAlertDeliveryTest.identifier)
+        XCTAssertTrue(request.content.userInfo.isEmpty)
+        XCTAssertTrue(request.content.categoryIdentifier.isEmpty)
+        XCTAssertEqual((request.trigger as? UNTimeIntervalNotificationTrigger)?.timeInterval, 15)
+        XCTAssertEqual(request.trigger?.repeats, false)
+    }
+
+    func testFreshnessFollowsDisplayedSourceAtBoundaryAndPermissionForExclusiveAlarms() {
+        let measured = date.addingTimeInterval(-180)
+        func gauge(at now: Date, source: ComplicationReadingSource) -> WatchGlucoseGauge? {
+            WatchGlucoseGauge(glucose: 116, measuredAt: measured, at: now, urgentLow: 55,
+                              low: 80, high: 180, urgentHigh: 240, source: source)
+        }
+        let stale = date.addingTimeInterval(0.01)
+        XCTAssertNotNil(gauge(at: date, source: .directLibre))
+        XCTAssertNil(gauge(at: stale, source: .directLibre))
+        XCTAssertFalse(ComplicationReadingSource.directLibre.isCurrent(measuredAt: measured, at: stale))
+        XCTAssertFalse(ComplicationReadingSource.directLibre.showsColor(measuredAt: measured, at: stale))
+        XCTAssertNotNil(gauge(at: stale, source: .phone))
+        XCTAssertFalse(ComplicationReadingSource.phone.showsColor(measuredAt: measured, at: date.addingTimeInterval(241)))
+        for known in [true, false] {
+            for full in [true, false] {
+                for alerts in [true, false] {
+                    XCTAssertEqual(LibreWatchAlarmPermissionRefresh.canTakeOver(known: known,
+                        fullyAuthorized: full, alertsEnabled: alerts), known && full && alerts)
+                }
+            }
+        }
+    }
+
+    @MainActor func testOfflineRescueDeadlinesRemainIndependentAcrossRestartFailureAndHandoff() async throws {
+        let earlier = WatchManualTreatment(id: UUID(), recordedAt: date, kind: .rescueCarbs, amount: 10)
+        let later = WatchManualTreatment(id: UUID(), recordedAt: date.addingTimeInterval(95), kind: .rescueCarbs, amount: 11)
+        let offline = [later, earlier]
+        let checks = WatchLowCheck.localReminders(in: offline, phone: nil)
+        XCTAssertEqual(checks.map(\.dueAt), [date.addingTimeInterval(900), date.addingTimeInterval(995)])
+        XCTAssertEqual(Set(checks.map(\.notificationID)).count, 2)
+        let now = date.addingTimeInterval(100)
+        let first = try XCTUnwrap(checks.first)
+        let last = try XCTUnwrap(checks.last)
+        var scheduled = [WatchLowCheck.legacyID: 0.0, "another.alert": 1.0]
+        var attempts: [String] = []
+        func run(_ checks: [WatchLowCheck], at timestamp: Date, rejecting: String? = nil) async -> Bool {
+            await WatchLowCheck.reconcile(checks, pending: scheduled, now: { timestamp }) { event, remaining in
+                attempts.append(event.id)
+                XCTAssertEqual(timestamp.addingTimeInterval(remaining), event.dueAt)
+                if event.id == rejecting { throw NSError(domain: "SyntheticReminder", code: 1) }
+                scheduled[event.notificationID] = event.token
+            } remove: { ids in ids.forEach { scheduled[$0] = nil } }
+        }
+        let failed = await run(checks, at: now, rejecting: first.id)
+        XCTAssertFalse(failed)
+        XCTAssertNotNil(scheduled[WatchLowCheck.legacyID])
+        let restart = try JSONDecoder().decode([WatchManualTreatment].self, from: JSONEncoder().encode(offline))
+        let restored = await run(WatchLowCheck.localReminders(in: restart, phone: nil), at: now.addingTimeInterval(10))
+        XCTAssertTrue(restored)
+        XCTAssertEqual(attempts, [first.id, last.id, first.id])
+        XCTAssertNil(scheduled[WatchLowCheck.legacyID])
+        var phone = WatchLowStatus(generatedAt: now, check: first, unavailable: false, lowAt: nil, lowMgdl: nil)
+        XCTAssertTrue(phone.accountsFor(earlier, at: now))
+        XCTAssertFalse(phone.accountsFor(later, at: now))
+        XCTAssertTrue(phone.accountsFor(later, at: last.dueAt))
+        let delayed = WatchLowCheck(id: last.id, takenAt: last.takenAt, dueAt: last.dueAt.addingTimeInterval(5), grams: last.grams)
+        phone.watchReminders = [.init(check: delayed, scheduled: true)]
+        XCTAssertFalse(phone.accountsFor(later, at: now))
+        XCTAssertEqual(WatchLowCheck.next(in: [later], phone: delayed), last)
+        XCTAssertEqual(WatchLowCheck.localReminders(in: [later], phone: phone), checks)
+        phone.watchReminders = [.init(check: last, scheduled: true)]
+        let wire = try XCTUnwrap(WatchLowStatus.decode(phone.encoded, after: nil, at: now))
+        XCTAssertTrue(wire.accountsFor(later, at: now))
+        let wanted = WatchLowCheck.localReminders(in: [], phone: wire)
+        XCTAssertEqual(wanted, [first])
+        _ = await run(wanted, at: now.addingTimeInterval(20))
+        XCTAssertNotNil(scheduled[first.notificationID])
+        XCTAssertNil(scheduled[last.notificationID])
+        phone.reminderIsScheduled = true
+        let handled = WatchLowCheck.localReminders(in: offline, phone: phone)
+        XCTAssertTrue(handled.isEmpty)
+        _ = await run(handled, at: now.addingTimeInterval(30))
+        XCTAssertEqual(scheduled, ["another.alert": 1.0])
+        XCTAssertEqual(attempts.count, 3)
+        phone = WatchLowStatus(generatedAt: now, check: first, unavailable: true, lowAt: nil, lowMgdl: nil,
+                               reminderIsScheduled: true, watchReminders: phone.watchReminders)
+        XCTAssertEqual(WatchLowCheck.localReminders(in: [], phone: phone), checks)
+        XCTAssertFalse(phone.accountsFor(earlier, at: now))
+    }
 
     private func gauge(_ glucose: Double?, age: TimeInterval? = 0, urgentLow: Double = 60,
                        low: Double = 80, high: Double = 170, urgentHigh: Double = 250) -> WatchGlucoseGauge? {

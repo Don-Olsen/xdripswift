@@ -390,31 +390,76 @@ struct WatchLowCheck: Codable, Equatable {
     let dueAt: Date
     let grams: Double
 
+    static let legacyID = "xdrip.watch.pendingLowCheck"
+    var notificationID: String { Self.legacyID + "." + id }
+    var token: TimeInterval { dueAt.timeIntervalSinceReferenceDate }
+
+    private static func ordered(_ checks: [Self]) -> [Self] {
+        checks.sorted { $0.dueAt == $1.dueAt ? $0.id < $1.id : $0.dueAt < $1.dueAt }
+    }
+
+    private static func pendingChecks(_ pending: [WatchManualTreatment]) -> [Self] {
+        pending.filter { $0.kind == .rescueCarbs }.map {
+            Self(id: "watch:" + $0.id.uuidString, takenAt: $0.recordedAt,
+                 dueAt: $0.recordedAt.addingTimeInterval(15 * 60), grams: $0.amount)
+        }
+    }
+
     static func next(in pending: [WatchManualTreatment], phone: Self?) -> Self? {
-        // An additional intake must not postpone an earlier check.
-        guard let item = pending.filter({ $0.kind == .rescueCarbs }).min(by: { $0.recordedAt < $1.recordedAt })
-        else { return phone }
-        let id = "watch:" + item.id.uuidString
-        if let phone, phone.id == id || phone.takenAt <= item.recordedAt { return phone }
-        return Self(id: id, takenAt: item.recordedAt, dueAt: item.recordedAt.addingTimeInterval(15 * 60),
-                    grams: item.amount)
+        ordered(pendingChecks(pending) + [phone].compactMap { $0 }).first
     }
 
     func isDue(at date: Date) -> Bool { date >= dueAt }
 
-    /// A storage receipt alone says nothing about notification authorization.
-    /// Preserve the original deadline while the phone schedules or is unavailable.
-    static func localReminder(in pending: [WatchManualTreatment], phone: WatchLowStatus?) -> Self? {
-        let owned = phone?.check.flatMap { $0.id.hasPrefix("watch:") ? $0 : nil }
-        if let owned, phone?.reminderIsScheduled == true, phone?.unavailable == false {
-            return next(in: pending.filter { "watch:" + $0.id.uuidString != owned.id }, phone: nil)
+    /// A receipt for storing a treatment is not an acknowledgement of scheduling.
+    /// Keep a separate deadline for every offline event, including while an older
+    /// phone check is open. The phone owns only the exact accepted reminders.
+    static func localReminders(in pending: [WatchManualTreatment], phone: WatchLowStatus?) -> [Self] {
+        var local = [String: Self]()
+        for item in pendingChecks(pending) { local[item.id] = item }
+        if let phone {
+            var remote = phone.watchReminders ?? []
+            if let first = phone.check, first.id.hasPrefix("watch:") {
+                remote.append(.init(check: first, scheduled: phone.reminderIsScheduled))
+            }
+            for item in remote where item.check.id.hasPrefix("watch:") {
+                if let before = local[item.check.id], before.dueAt < item.check.dueAt { continue }
+                local[item.check.id] = item.scheduled && !phone.unavailable ? nil : item.check
+            }
         }
-        return next(in: pending, phone: owned)
+        return ordered(Array(local.values))
+    }
+
+    static func localReminder(in pending: [WatchManualTreatment], phone: WatchLowStatus?) -> Self? {
+        localReminders(in: pending, phone: phone).first
+    }
+
+    /// Reconcile actual system requests on activation and after transfer. Never
+    /// cancel before adding a replacement or move the deadline on a retry.
+    @MainActor static func reconcile(_ checks: [Self], pending: [String: TimeInterval],
+        now: () -> Date, add: (Self, TimeInterval) async throws -> Void, remove: ([String]) -> Void) async -> Bool {
+        let desired = Set(checks.map(\.notificationID))
+        var ok = true
+        for check in checks {
+            guard !Task.isCancelled else { return false }
+            let remaining = check.dueAt.timeIntervalSince(now())
+            guard remaining > 0, pending[check.notificationID] != check.token else { continue }
+            do { try await add(check, remaining) } catch { ok = false }
+        }
+        guard !Task.isCancelled else { return false }
+        let obsolete = pending.keys.filter {
+            $0 == legacyID ? ok : ($0.hasPrefix(legacyID + ".") && !desired.contains($0))
+        }
+        if !obsolete.isEmpty { remove(obsolete) }
+        return ok
     }
 }
 
-/// Sent in the phone's ordered status stream and on storage receipts. An older
-/// receipt must not undo a newer edit, cancellation or completed check.
+struct WatchLowReminder: Equatable, Codable {
+    let check: WatchLowCheck
+    let scheduled: Bool
+}
+
 struct WatchLowStatus: Codable, Equatable {
     static let key = "watchLowStatus.v1"
     let generatedAt: Date
@@ -424,6 +469,19 @@ struct WatchLowStatus: Codable, Equatable {
     let lowMgdl: Double?
     var possibleDuplicate = false
     var reminderIsScheduled = false
+    var watchReminders: [WatchLowReminder]? = nil
+
+    /// Saving an intake and taking over its deadline are independent acknowledgements.
+    /// A check may stay on the Watch when iPhone scheduling fails.
+    func accountsFor(_ treatment: WatchManualTreatment, at now: Date) -> Bool {
+        guard treatment.kind == .rescueCarbs else { return true }
+        guard !unavailable else { return false }
+        let deadline = treatment.recordedAt.addingTimeInterval(15 * 60)
+        if now >= deadline { return true }
+        let id = "watch:" + treatment.id.uuidString
+        let checks = [check].compactMap { $0 } + (watchReminders ?? []).map(\.check)
+        return checks.contains { $0.id == id && $0.dueAt <= deadline }
+    }
 
     // Keep this aligned with the phone's raw-value threshold and freshness window.
     static func currentLow(_ mgdl: Double, measuredAt: Date, at now: Date) -> Bool {
@@ -446,10 +504,20 @@ struct WatchLowStatus: Codable, Equatable {
               status.generatedAt > (prior?.generatedAt ?? .distantPast) else { return nil }
         if let date = status.lowAt, let value = status.lowMgdl,
            !currentLow(value, measuredAt: date, at: status.generatedAt) { return nil }
-        if let check = status.check {
-            guard !check.id.isEmpty, check.takenAt <= status.generatedAt,
-                  (1...3600).contains(check.dueAt.timeIntervalSince(check.takenAt)),
-                  WatchManualTreatmentKind.rescueCarbs.isValidAmount(check.grams) else { return nil }
+        func valid(_ check: WatchLowCheck) -> Bool {
+            !check.id.isEmpty && check.id.count <= 100 && check.takenAt <= status.generatedAt &&
+                (1...3600).contains(check.dueAt.timeIntervalSince(check.takenAt)) &&
+                WatchManualTreatmentKind.rescueCarbs.isValidAmount(check.grams)
+        }
+        if let check = status.check, !valid(check) { return nil }
+        if let reminders = status.watchReminders {
+            var seen = Set<String>()
+            for item in reminders {
+                guard valid(item.check), item.check.id.hasPrefix("watch:"),
+                      seen.insert(item.check.id).inserted else { return nil }
+                if let first = status.check, first.id == item.check.id,
+                   (item.check != first || status.reminderIsScheduled != item.scheduled) { return nil }
+            }
         }
         return status
     }
@@ -1616,6 +1684,7 @@ struct LibreWatchReleaseReceipt: Codable, Equatable {
 }
 
 struct LibreWatchHistoryPolicy {
+    static let collisionTolerance: TimeInterval = 10
     // Offline retention is independent of the unchanged three-minute live/alert limit.
     static let maximumAge: TimeInterval = 6 * 60 * 60
 
@@ -1670,7 +1739,7 @@ struct LibreWatchHistoryPolicy {
         existingAt: Date,
         existingSensorID: String?,
         existingIsValid: Bool = true,
-        tolerance: TimeInterval = 10
+        tolerance: TimeInterval = LibreWatchHistoryPolicy.collisionTolerance
     ) -> Bool {
         guard existingSensorID == sensorID else { return false }
         if payloadID.map({ existingID == $0 }) ?? false { return true }

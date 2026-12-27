@@ -47,7 +47,8 @@ extension XDripWatchComplication.Entry {
         var bgReadingDate: Date?
         var hasRecentReading: Bool {
             guard !keepAliveIsDisabled, bgValueInMgDl != nil, let bgReadingDate else { return false }
-            return referenceDate <= (readingExpiresAt ?? bgReadingDate.addingTimeInterval(20 * 60))
+            return (readingSource ?? .phone).isCurrent(measuredAt: bgReadingDate, at: referenceDate) &&
+                referenceDate <= (readingExpiresAt ?? .distantFuture)
         }
                 
         init(bgReadingValues: [Double]? = nil, bgReadingDates: [Date]? = nil, isMgDl: Bool? = true, slopeOrdinal: Int? = 0, deltaValueInUserUnit: Double? = nil, urgentLowLimitInMgDl: Double? = 60, lowLimitInMgDl: Double? = 80, highLimitInMgDl: Double? = 180, urgentHighLimitInMgDl: Double? = 250, keepAliveIsDisabled: Bool? = false, readingSource: ComplicationReadingSource? = nil, readingExpiresAt: Date? = nil) {

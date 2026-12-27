@@ -5,6 +5,92 @@ import os
 import UserNotifications
 import SwiftUI
 
+/// Automatic delivery receipts have no effect on a stored user snooze. The
+/// token is also the portable event ID when the phone originates the alarm.
+struct PhoneAlarmRepeats {
+    private struct Receipt: Codable {
+        let kind: Int
+        let id: UUID
+        let until: Date
+        let sessionID: UUID?
+    }
+
+    struct Reservation: Equatable {
+        let id = UUID()
+        let kind: AlertKind
+        let start: Date
+        let sessionID: UUID?
+    }
+
+    private static let key = "alert.acceptedNotifications.v1"
+    private var pending: [AlertKind: Reservation] = [:]
+    private static func receipts(_ defaults: UserDefaults, at date: Date) -> [Receipt] {
+        guard let data = defaults.data(forKey: key),
+              let values = try? JSONDecoder().decode([Receipt].self, from: data) else { return [] }
+        return values.filter { $0.until > date && $0.until.timeIntervalSince(date) <= 7 * 86400 }
+    }
+
+    private static func record(_ receipt: Receipt, at date: Date, defaults: UserDefaults) {
+        var saved = receipts(defaults, at: date)
+        if saved.contains(where: { $0.kind == receipt.kind && $0.sessionID == receipt.sessionID &&
+            ($0.id == receipt.id || $0.until >= receipt.until) }) { return }
+        saved.removeAll { $0.kind == receipt.kind && $0.sessionID == receipt.sessionID }
+        saved.append(receipt)
+        if let data = try? JSONEncoder().encode(saved) { defaults.set(data, forKey: key) }
+    }
+
+    static func receive(_ state: LibreWatchAlarmState, session: LibreWatchDirectSession,
+                        at now: Date, defaults: UserDefaults) {
+        guard session.id == state.sessionID, session.redactedIdentity() == state.sensorIdentity else { return }
+        for item in state.automaticThrottles where item.kind != .missed && item.until > now &&
+            item.until.timeIntervalSince(now) <= Double(ConstantsAlerts.defaultDelayBetweenAlertsOfSameKindInMinutes * 60) + 20 {
+            record(.init(kind: item.kind.rawValue, id: item.readingID, until: item.until, sessionID: session.id),
+                   at: now, defaults: defaults)
+        }
+    }
+
+    static func forWatch(sessionID: UUID, at date: Date, defaults: UserDefaults) -> [LibreWatchAlarmAutomaticThrottle] {
+        receipts(defaults, at: date).compactMap { receipt in
+            guard receipt.sessionID == nil || receipt.sessionID == sessionID,
+                  let kind = LibreWatchAlarmKind(rawValue: receipt.kind), kind != .missed else { return nil }
+            return .init(kind: kind, readingID: receipt.id, until: receipt.until)
+        }
+    }
+
+    func blocks(_ kind: AlertKind, at date: Date, defaults: UserDefaults, sessionID: UUID?) -> Bool {
+        func blocksKind(_ raw: Int) -> Bool {
+            raw == kind.rawValue || (raw == AlertKind.verylow.rawValue && kind == .low) ||
+                (raw == AlertKind.veryhigh.rawValue && kind == .high)
+        }
+        if pending.values.contains(where: {
+            $0.sessionID == sessionID && date.timeIntervalSince($0.start) < 15 && blocksKind($0.kind.rawValue)
+        }) { return true }
+        return Self.receipts(defaults, at: date).contains {
+            ($0.sessionID == nil || $0.sessionID == sessionID) && blocksKind($0.kind)
+        }
+    }
+
+    mutating func reserve(_ kind: AlertKind, at date: Date, sessionID: UUID?) -> Reservation {
+        let token = Reservation(kind: kind, start: date, sessionID: sessionID)
+        pending[kind] = token
+        if kind == .verylow { pending[.low] = nil }
+        if kind == .veryhigh { pending[.high] = nil }
+        return token
+    }
+
+    func owns(_ token: Reservation) -> Bool { pending[token.kind] == token }
+    mutating func cancel(_ kind: AlertKind) { pending[kind] = nil }
+
+    mutating func finish(_ token: Reservation, accepted: Bool, defaults: UserDefaults) {
+        guard owns(token) else { return }
+        pending[token.kind] = nil
+        guard accepted else { return }
+        let until = token.start.addingTimeInterval(Double(ConstantsAlerts.defaultDelayBetweenAlertsOfSameKindInMinutes * 60))
+        Self.record(.init(kind: token.kind.rawValue, id: token.id, until: until, sessionID: token.sessionID),
+                    at: token.start, defaults: defaults)
+    }
+}
+
 /// has a function to check if an alert needs to be raised, and also raised the alert notification if needed.
 ///
 /// has all the logic but should be not or almost not aware of the kind of alerts that exists. The logic that is different per type of alert is defined in type AlertKind.
@@ -171,6 +257,7 @@ public class AlertManager: NSObject {
     private var soundPlayer: SoundPlayer?
     private var playingAlarmKind: AlertKind?
     private let silenceDefaults: UserDefaults
+    private var discreetObserver: NSObjectProtocol?
     private var silenceObserver: NSObjectProtocol?
     
     /// snooze parameters
@@ -223,6 +310,7 @@ public class AlertManager: NSObject {
         var scheduleDate: () -> Date = { Date() }
     }
     private let readingNotifications: ReadingNotifications
+    private(set) var repeats = PhoneAlarmRepeats()
 
     /// permanent reference to notificationcenter
     private let uNUserNotificationCenter: UNUserNotificationCenter
@@ -290,9 +378,17 @@ public class AlertManager: NSObject {
         ) { [weak self] _ in
             guard let self else { return }
             let delegatedKinds = LibreWatchAlarmStore.delegation()?.enabledKinds ?? []
+            delegatedKinds.compactMap { AlertKind(rawValue: $0.rawValue) }.forEach { self.repeats.cancel($0) }
             let identifiers = delegatedKinds.compactMap { AlertKind(rawValue: $0.rawValue)?.notificationIdentifier() }
             self.uNUserNotificationCenter.removePendingNotificationRequests(withIdentifiers: identifiers)
             self.uNUserNotificationCenter.removeDeliveredNotifications(withIdentifiers: identifiers)
+        }
+        discreetObserver = NotificationCenter.default.addObserver(
+            forName: DiscreetAlertPeriod.changed, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, let kind = self.playingAlarmKind, self.usesDiscreetPresentation(kind) else { return }
+            self.soundPlayer?.stopPlaying()
+            self.playingAlarmKind = nil
         }
         silenceObserver = NotificationCenter.default.addObserver(
             forName: SelectiveAlarmSilence.changed, object: silenceDefaults, queue: .main
@@ -317,6 +413,7 @@ public class AlertManager: NSObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 for kind in [AlertKind.high, .fastrise] where self.quietPeriodSuppresses(kind) {
+                    self.repeats.cancel(kind)
                     self.mealQuietGenerations[kind, default: 0] &+= 1
                     _ = self.clearQuietNotificationIfSuppressed(kind)
                 }
@@ -384,7 +481,7 @@ public class AlertManager: NSObject {
                 let checkAlertAndFireHelper = { (_ alertKind: AlertKind) -> Bool in self.checkAlertAndFire(alertKind: alertKind, lastBgReading: lastBgReading, lastButOneBgReading: lastButOneBgReading, lastCalibration: lastCalibration, transmitterBatteryInfo: transmitterBatteryInfo) }
                 
                 // Specify the order in which alerts should be checked and group those with related snoozes.
-                var alertGroupsByPreference: [[AlertKind]] = [[.fastdrop], [.verylow, .low], [.fastrise], [.veryhigh, .high], [.calibration]]
+                var alertGroupsByPreference: [[AlertKind]] = [[.verylow], [.fastdrop], [.low], [.fastrise], [.veryhigh, .high], [.calibration]]
 
                 // Select exactly one persisted battery configuration from the received payload.
                 // The firing path therefore reads the G7 value from the G7 AlertEntry, the G5 value
@@ -652,6 +749,7 @@ public class AlertManager: NSObject {
         observedLimit?(highLimitMgdl)
         guard !entry.isDisabled, entry.alertType.enabled else { skip("disabled"); return }
         guard !(defaults.snoozeAllAlertsUntilDate.map { $0 > now } ?? false) else { skip("snoozed"); return }
+        if repeats.blocks(.high, at: now, defaults: silenceDefaults, sessionID: LibreWatchSessionStore.loadSession()?.id) { skip("repeatLimit"); return }
         let snooze = getSnoozeParameters(alertKind: .high)
         if snooze.snoozePeriodInMinutes > 0,
            let until = snooze.snoozeTimeStamp?.addingTimeInterval(Double(snooze.snoozePeriodInMinutes) * 60),
@@ -859,10 +957,17 @@ public class AlertManager: NSObject {
 
     /// Applies sound behavior from an Alert Type without adding a snooze notification category.
     /// Terminal failures are episode-deduplicated and never repeat or join Snooze All.
+    /// Deferred requests already carry only system sound. Changing this mode never
+    /// cancels or re-arms a pending deadline. Follow-up has its own protected route.
+    func usesDiscreetPresentation(_ kind: AlertKind, at date: Date = Date()) -> Bool {
+        guard kind != .verylow && kind != .missedreading && kind != .sensorTransmitterFailure else { return false }
+        return DiscreetAlertPeriod.active(at: date, defaults: silenceDefaults)
+    }
+
     func applyImmediatePresentation(from alertType: AlertType, to content: UNMutableNotificationContent, kind: AlertKind) {
         let soundFileName = resolvedSoundFileName(for: alertType)
 
-        if alertType.overridemute {
+        if alertType.overridemute && !usesDiscreetPresentation(kind) {
             guard soundFileName != "" else { return }
             playingAlarmKind = kind
             soundPlayer?.playSound(soundFileName: soundFileName ?? "xdripalert.aif")
@@ -963,6 +1068,7 @@ public class AlertManager: NSObject {
         // loop through alertKinds to find matching notificationIdentifier
         loop: for alertKind in AlertKind.allCases {
             if response.notification.request.identifier == alertKind.notificationIdentifier() {
+                trace("notification acknowledged, kind=%{public}d", log: log, category: ConstantsLog.categoryAlertManager, type: .info, alertKind.rawValue)
                 // user clicked an alert notification, time to stop playing if play
                 stopSoundForUserAction(alertKind: alertKind)
                 
@@ -1075,8 +1181,10 @@ public class AlertManager: NSObject {
                     completionHandler([])
                     return nil
                 }
-                // it is possible to play the sound, show the content and/or set the badge counter as explained here https://developer.apple.com/documentation/usernotifications/unnotificationpresentationoptions
-                // none of them seems useful here
+                if alertKind == .lowSoon || usesDiscreetPresentation(alertKind) {
+                    completionHandler(Self.foregroundOptions(for: notification.request.content))
+                    return nil
+                }
                 completionHandler([])
                 
                 // create pickerViewData for the alertKind for which alert went off, and return it to the caller who in turn needs to allow the user to select a snoozeperiod
@@ -1086,6 +1194,10 @@ public class AlertManager: NSObject {
         return returnValue
     }
     
+    static func foregroundOptions(for content: UNNotificationContent) -> UNNotificationPresentationOptions {
+        content.sound == nil ? [.banner, .list] : [.banner, .list, .sound]
+    }
+
     @MainActor private var snoozeAllExpiry: Timer?
 
     /// Also restore this one-shot check on launch. A suspended process can run
@@ -1121,6 +1233,7 @@ public class AlertManager: NSObject {
 
     /// to unSnooze an already snoozed alert
     @MainActor public func unSnooze(alertKind: AlertKind, includingSelectiveSilence: Bool = false) {
+        repeats.cancel(alertKind)
         // unsnooze
         getSnoozeParameters(alertKind: alertKind).unSnooze()
         if includingSelectiveSilence, SelectiveAlarmSilence.kinds.contains(alertKind),
@@ -1175,6 +1288,7 @@ public class AlertManager: NSObject {
                                       alertKind.descriptionForLogging(),
                                       snoozePeriod.description
                                   )
+                                  self.repeats.cancel(alertKind)
                                   self.getSnoozeParameters(alertKind: alertKind).snooze(snoozePeriodInMinutes: snoozePeriod)
             
                                   // save changes in coredata
@@ -1258,6 +1372,7 @@ public class AlertManager: NSObject {
             snoozePeriodInMinutes.description
         )
 
+        repeats.cancel(alertKind)
         getSnoozeParameters(alertKind: alertKind).snooze(snoozePeriodInMinutes: snoozePeriodInMinutes, at: notificationActionAt ?? Date())
         coreDataManager.saveChanges()
         if alertKind == .missedreading {
@@ -1375,6 +1490,9 @@ public class AlertManager: NSObject {
 
         // Resolve the schedule and its deadline from the same clock reading.
         let scheduleDate = readingNotifications.scheduleDate()
+        if alertKind == .low && getSnoozeParameters(alertKind: .verylow).activeSnoozeUntil(at: scheduleDate) != nil {
+            conditionIsSuppressedBySnooze = true
+        }
         let (currentAlertEntry, nextAlertEntry) = alertEntriesAccessor.getCurrentAndNextAlertEntry(forAlertKind: alertKind, forWhen: scheduleDate, alertTypesAccessor: alertTypesAccessor)
         
         // first we'll check if the user has intentionally disabled the alert kind. If so, then just return without doing any more
@@ -1456,6 +1574,11 @@ public class AlertManager: NSObject {
             }
 
             if (alertKind == .missedreading || applicableAlertType.enabled) && Self.watchOwnsAlarm(alertKind) { return false }
+            let sessionID = LibreWatchSessionStore.loadSession()?.id
+            let immediate = delayInSecondsToUse == 0 && alertKind != .notlooping
+            if immediate && repeats.blocks(alertKind, at: scheduleDate, defaults: silenceDefaults, sessionID: sessionID) {
+                return false
+            }
 
             // create the content for the alert notification, set body and text, category and also attachments and userInfo dict if available
             let content = UNMutableNotificationContent()
@@ -1472,6 +1595,16 @@ public class AlertManager: NSObject {
             // Only glucose thresholds and rate-of-change alerts need glucose context.
             // Device, calibration and missing-data warnings remain text-only.
             let includesGlucose: Bool
+            if alertKind == .verylow, !quietPeriodSuppresses(.fastdrop),
+               !getSnoozeParameters(alertKind: .fastdrop).getSnoozeValue().isSnoozed {
+                let (drop, next) = alertEntriesAccessor.getCurrentAndNextAlertEntry(
+                    forAlertKind: .fastdrop, forWhen: scheduleDate, alertTypesAccessor: alertTypesAccessor)
+                if !drop.isDisabled, AlertKind.fastdrop.alertNeeded(currentAlertEntry: drop, nextAlertEntry: next,
+                    lastBgReading: lastBgReading, lastButOneBgReading, lastCalibration: lastCalibration,
+                    transmitterBatteryInfo: transmitterBatteryInfo, scheduleDate: scheduleDate).alertNeeded {
+                    content.body = AlertKind.fastdrop.alertTitle()
+                }
+            }
             switch alertKind {
             case .verylow, .low, .high, .veryhigh, .fastdrop, .fastrise:
                 includesGlucose = true
@@ -1541,7 +1674,8 @@ public class AlertManager: NSObject {
             // Render only for a glucose alert that will actually be submitted. A failed render
             // must omit the thumbnail rather than attach an image from an earlier reading.
             // Rendering is optional: never block a background caller waiting for the UI thread.
-            if includesGlucose, !bgReadings.isEmpty, Thread.isMainThread {
+            if includesGlucose, !bgReadings.isEmpty, Thread.isMainThread,
+               alertKind == .high || alertKind == .fastrise {
                 // Reuse the expanded-chart fetch, but retain the thumbnail's shorter history window.
                 let thumbnailStart = Date().addingTimeInterval(-3600 * ConstantsGlucoseChartSwiftUI.hoursToShowNotificationThumbnailImage)
                 let thumbnailReadings = bgReadings.filter { $0.timeStamp >= thumbnailStart }
@@ -1613,7 +1747,8 @@ public class AlertManager: NSObject {
             // now we have the name of the file that has the soundfilename, we'll use it later to assign it to the content
             
             // if soundToSet == nil, it means user selected the default iOS sound in the alert type, however we don't have the mp3, so if override mute is on and delayInSeconds = nil, then we need to be able to play the sound here with the soundplayer, so we set soundToSet to xdrip sound
-            if soundToSet == nil && applicableAlertType.overridemute && delayInSecondsToUse == 0 {
+            let discreet = usesDiscreetPresentation(alertKind, at: scheduleDate.addingTimeInterval(Double(delayInSecondsToUse)))
+            if soundToSet == nil && applicableAlertType.overridemute && !discreet && delayInSecondsToUse == 0 {
                 soundToSet = "xdripalert.aif"
             }
             
@@ -1624,7 +1759,7 @@ public class AlertManager: NSObject {
                 } else {
                     // if override mute is on, then play the sound via code here
                     // also delayInSeconds must be nil, if delayInSeconds is not nil then we can not play the sound here at now, it must be added to the notification
-                    if applicableAlertType.overridemute && delayInSecondsToUse == 0 {
+                    if applicableAlertType.overridemute && !discreet && delayInSecondsToUse == 0 {
                         // play the sound
                         if let soundPlayer = soundPlayer {
                             playingAlarmKind = alertKind
@@ -1637,7 +1772,7 @@ public class AlertManager: NSObject {
                 }
             } else {
                 // default sound to be played
-                content.sound = UNNotificationSound(named: UNNotificationSoundName(""))
+                content.sound = .default
             }
             
             // create the trigger, only for notifications with delay
@@ -1670,47 +1805,15 @@ public class AlertManager: NSObject {
             } else {
                 offerHighReview = nil
             }
-            readingNotifications.add(notificationRequest) { error in
-                self.handleNotificationReply(for: alertKind, context: quietRequest) {
-                    if let error = error {
-                        trace("Unable to Add Notification Request %{public}@", log: self.log, category: ConstantsLog.categoryAlertManager, type: .error, error.localizedDescription)
-                        if !content.attachments.isEmpty {
-                            content.attachments = []
-                            let fallbackNotificationRequest = UNNotificationRequest(identifier: alertKind.notificationIdentifier(), content: content, trigger: trigger)
-                            self.uNUserNotificationCenter.add(fallbackNotificationRequest) { fallbackError in
-                                self.handleNotificationReply(for: alertKind, context: quietRequest) {
-                                    if let fallbackError = fallbackError {
-                                        trace("Unable to Add Notification Request without attachment %{public}@", log: self.log, category: ConstantsLog.categoryAlertManager, type: .error, fallbackError.localizedDescription)
-                                    } else {
-                                        offerHighReview?()
-                                        trace("in checkAlert, added notification request without attachment for alert '%{public}@'", log: self.log, category: ConstantsLog.categoryAlertManager, type: .info, alertKind.descriptionForLogging())
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        offerHighReview?()
-                        trace("in checkAlert, added notification request for alert '%{public}@'", log: self.log, category: ConstantsLog.categoryAlertManager, type: .info, alertKind.descriptionForLogging())
-                    }
-                }
-            }
-            
-            // snooze default period, to avoid that alert goes off every minute for Libre 2, except if it's a delayed alert (for delayed alerts it looks a bit risky to me)
-            if delayInSecondsToUse == 0, alertKind != .notlooping {
-                trace("in checkAlert, snoozing alert '%{public}@' for %{public}@ minutes", log: log, category: ConstantsLog.categoryAlertManager, type: .info, alertKind.descriptionForLogging(), ConstantsAlerts.defaultDelayBetweenAlertsOfSameKindInMinutes.description)
-                
-                getSnoozeParameters(alertKind: alertKind).snooze(snoozePeriodInMinutes: ConstantsAlerts.defaultDelayBetweenAlertsOfSameKindInMinutes)
-            }
-            
-            // if vibrate required , and if delay is nil, then vibrate
-            if delayInSecondsToUse == 0, currentAlertEntry.alertType.vibrate {
+            let reservation = immediate ? reserveImmediate(alertKind, at: scheduleDate, sessionID: sessionID) : nil
+            submitReadingAlert(notificationRequest, kind: alertKind, reservation: reservation,
+                               context: quietRequest, onAccepted: offerHighReview)
+
+            if delayInSecondsToUse == 0, !discreet, currentAlertEntry.alertType.vibrate {
                 AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
             }
             
-            // log the result
-            if delayInSecondsToUse == 0 {
-                trace("in checkAlert, raising alert '%{public}@'", log: log, category: ConstantsLog.categoryAlertManager, type: .info, troubleshooting: .standard(.alert(kindRawValue: alertKind.rawValue, activity: .raised)), alertKind.descriptionForLogging())
-            } else {
+            if delayInSecondsToUse > 0 {
                 let delayInMinutes = Int(round(Double(delayInSecondsToUse) / 60.0))
                 trace("in checkAlert, scheduling future alert '%{public}@' with a delay of %{public}@ minutes", log: log, category: ConstantsLog.categoryAlertManager, type: .info, troubleshooting: .standard(.alert(kindRawValue: alertKind.rawValue, activity: .scheduled(minutes: delayInMinutes))), alertKind.descriptionForLogging(), (Int(round(Double(delayInSecondsToUse) / 60 * 10)) / 10).description)
             }
@@ -1744,7 +1847,53 @@ public class AlertManager: NSObject {
         }
     }
     
-    // helper method used during intialization of AlertManager
+    /// One reservation covers the initial add and, when needed, the image-free retry.
+    /// A delayed reply may neither undo a later user action nor replace a newer request.
+    func reserveImmediate(_ kind: AlertKind, at date: Date, sessionID: UUID?) -> PhoneAlarmRepeats.Reservation {
+        repeats.reserve(kind, at: date, sessionID: sessionID)
+    }
+
+    func submitReadingAlert(_ request: UNNotificationRequest, kind: AlertKind,
+                            reservation: PhoneAlarmRepeats.Reservation?,
+                            context: (id: UUID, generation: Int, silenceRevision: String?)?,
+                            onAccepted: (@Sendable () -> Void)? = nil) {
+        trace("notification requested, kind=%{public}d", log: log, category: ConstantsLog.categoryAlertManager, type: .info, kind.rawValue)
+        let receive: @MainActor (Error?) -> Void = { [weak self] error in
+            guard let self else { return }
+            if let reservation, !self.repeats.owns(reservation) { return }
+            self.handleNotificationReply(for: kind, context: context, discarded: {
+                if let reservation { self.repeats.finish(reservation, accepted: false, defaults: self.silenceDefaults) }
+            }) {
+                if let reservation, !self.repeats.owns(reservation) { return }
+                if error != nil, !request.content.attachments.isEmpty,
+                   let copy = request.content.mutableCopy() as? UNMutableNotificationContent {
+                    copy.attachments = []
+                    self.submitReadingAlert(.init(identifier: request.identifier, content: copy, trigger: request.trigger),
+                                            kind: kind, reservation: reservation, context: context, onAccepted: onAccepted)
+                    return
+                }
+                if let reservation {
+                    self.repeats.finish(reservation, accepted: error == nil, defaults: self.silenceDefaults)
+                }
+                if let error {
+                    trace("notification rejected, kind=%{public}d code=%{public}d", log: self.log,
+                          category: ConstantsLog.categoryAlertManager, type: .error, kind.rawValue, (error as NSError).code)
+                } else {
+                    trace("notification accepted by system, kind=%{public}d", log: self.log,
+                          category: ConstantsLog.categoryAlertManager, type: .info, kind.rawValue)
+                    if reservation != nil {
+                        trace("accepted immediate alert", log: self.log, category: ConstantsLog.categoryAlertManager,
+                              type: .info, troubleshooting: .standard(.alert(kindRawValue: kind.rawValue, activity: .raised)))
+                    }
+                    onAccepted?()
+                }
+            }
+        }
+        readingNotifications.add(request) { error in
+            DispatchQueue.main.async { receive(error) }
+        }
+    }
+
     private func initAlertNotificationIdentiferArray() {
         alertNotificationIdentifers = Self.ownedPendingNotificationIdentifiers
     }
@@ -1818,12 +1967,13 @@ public class AlertManager: NSObject {
     /// An activation also cancels an old reply after quiet has ended; request identity prevents
     /// that old callback from removing a newer notification with the same alarm identifier.
     func handleNotificationReply(for kind: AlertKind, context: (id: UUID, generation: Int, silenceRevision: String?)?,
-                                         action: @escaping () -> Void) {
+                                 discarded: @escaping () -> Void = {}, action: @escaping () -> Void) {
         guard let context else { action(); return }
         DispatchQueue.main.async {
-            guard self.mealQuietRequestIDs[kind] == context.id else { return }
+            guard self.mealQuietRequestIDs[kind] == context.id else { discarded(); return }
             if self.quietPeriodSuppresses(kind) || self.mealQuietGenerations[kind, default: 0] != context.generation
                 || SelectiveAlarmSilence.revision(defaults: self.silenceDefaults) != context.silenceRevision {
+                discarded()
                 let identifiers = [kind.notificationIdentifier()]
                 self.uNUserNotificationCenter.removePendingNotificationRequests(withIdentifiers: identifiers)
                 self.uNUserNotificationCenter.removeDeliveredNotifications(withIdentifiers: identifiers)
@@ -1871,6 +2021,7 @@ public class AlertManager: NSObject {
     }
 
     deinit {
+        if let discreetObserver { NotificationCenter.default.removeObserver(discreetObserver) }
         if let silenceObserver { NotificationCenter.default.removeObserver(silenceObserver) }
         if let watchAlarmDelegationObserver { NotificationCenter.default.removeObserver(watchAlarmDelegationObserver) }
         if let walkObserver { NotificationCenter.default.removeObserver(walkObserver) }
@@ -1885,7 +2036,8 @@ public class AlertManager: NSObject {
 extension AlertManager: SensorHealthOneOffAlarmRaising {}
 
 extension AlertManager {
-    static func makeLibreWatchAlarmSettings(session: LibreWatchDirectSession, coreDataManager: CoreDataManager) -> LibreWatchAlarmSettings {
+    static func makeLibreWatchAlarmSettings(session: LibreWatchDirectSession, coreDataManager: CoreDataManager,
+                                            silenceDefaults: UserDefaults = .standard, now: Date = Date()) -> LibreWatchAlarmSettings {
         dispatchPrecondition(condition: .onQueue(.main))
         let types = AlertTypesAccessor(coreDataManager: coreDataManager)
         let entries = AlertEntriesAccessor(coreDataManager: coreDataManager)
@@ -1909,7 +2061,9 @@ extension AlertManager {
         var settings = LibreWatchAlarmSettings(sessionID: session.id, sensorIdentity: session.redactedIdentity(),
             revision: previous?.revision ?? 1, generatedAt: Date(), isMgDl: UserDefaults.standard.bloodGlucoseUnitIsMgDl,
             rules: rules, snoozes: snoozes, snoozeAllUntil: UserDefaults.standard.snoozeAllAlertsUntilDate)
-        settings.selectiveSilenceUntil = SelectiveAlarmSilence.until()
+        settings.selectiveSilenceUntil = SelectiveAlarmSilence.until(defaults: silenceDefaults)
+        let receipts = PhoneAlarmRepeats.forWatch(sessionID: session.id, at: now, defaults: silenceDefaults)
+        settings.automaticThrottles = receipts.isEmpty ? nil : receipts
         if let previous, settings.sameConfiguration(as: previous) { return previous }
         settings.revision = (previous?.revision ?? 0) + 1
         LibreWatchAlarmStore.save(settings)
@@ -1940,7 +2094,8 @@ extension AlertManager {
             }
         }
         let stored = SnoozeParametersAccessor(coreDataManager: coreDataManager).getSnoozeParameters()
-        for snooze in state.snoozes where snooze.until > now && snooze.until <= now.addingTimeInterval(7 * 24 * 60 * 60) {
+        PhoneAlarmRepeats.receive(state, session: session, at: now, defaults: silenceDefaults)
+        for snooze in state.userSnoozes where snooze.until > now && snooze.until <= now.addingTimeInterval(7 * 24 * 60 * 60) {
             guard let item = stored.first(where: { Int($0.alertKind) == snooze.kind.rawValue }) else { continue }
             let previous = item.snoozeTimeStamp?.addingTimeInterval(Double(item.snoozePeriodInMinutes) * 60) ?? .distantPast
             guard snooze.until > previous else { continue }

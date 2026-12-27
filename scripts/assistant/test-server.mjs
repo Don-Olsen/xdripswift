@@ -18,7 +18,7 @@ async function fixture(t) {
   await once(server, "listening");
   const { address: host, port } = server.address();
   assert.equal(host, "127.0.0.1");
-  async function send(status, options = {}, chunks = [ping], productVersion = undefined) {
+  async function send(status, options = {}, chunks = [ping], productVersion = undefined, estimateVersion = undefined) {
     const req = request({ host, port, path: "/v1/assist", method: "POST", headers, ...options });
     const response = once(req, "response");
     for (const chunk of chunks) req.write(chunk);
@@ -30,6 +30,7 @@ async function fixture(t) {
     assert.equal(result.headers["cache-control"], "no-store");
     assert.equal(result.headers["content-type"], "application/json");
     assert.equal(result.headers["x-meal-products"], productVersion);
+    assert.equal(result.headers["x-meal-estimates"], estimateVersion);
     if (status !== 200) assert.equal(data, "{}");
     return JSON.parse(data);
   }
@@ -59,6 +60,18 @@ test("TLS proxy, fixed endpoint and bearer required, authenticated ping stays lo
   await send(400, { headers: { ...headers, "x-forwarded-proto": "http" } });
   await send(401, { headers: { "x-forwarded-proto": "https" } });
   await send(401, { headers: { ...headers, authorization: "Bearer " + secret() } });
+  assert.deepEqual(await send(200), { minutes: 0 });
+  assert.equal(upstream.mock.callCount(), 0);
+});
+
+test("authenticated ping advertises estimates independently and never sends an image upstream", async t => {
+  const { send, upstream } = await fixture(t);
+  const estimates = { ...headers, "X-Meal-Estimates": "1" };
+  const both = { ...estimates, "X-Meal-Products": "1" };
+  await send(401, { headers: { ...both, authorization: "Bearer " + secret() } });
+  assert.deepEqual(await send(200, { headers: both }, [ping], "1", "1"), { minutes: 0 });
+  assert.deepEqual(await send(200, { headers: estimates }, [ping], undefined, "1"), { minutes: 0 });
+  assert.deepEqual(await send(200, { headers: { ...headers, "X-Meal-Estimates": "2" } }), { minutes: 0 });
   assert.deepEqual(await send(200), { minutes: 0 });
   assert.equal(upstream.mock.callCount(), 0);
 });

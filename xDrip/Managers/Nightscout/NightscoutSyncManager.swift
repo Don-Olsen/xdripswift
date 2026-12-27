@@ -226,8 +226,16 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     private var bgReadingsReplacementTask: Task<Void, Never>?
     private var bgReadingsReplacementTaskIdentifier: String?
     private var bgReadingsReplacementBlocksDirectLiveUpload = false
-    private var pendingDirectBgUploadAfterReplacement = false
-    private var pendingDirectBgUploadLastConnectionStatusChangeTimeStamp: Date?
+    private struct PendingLiveUpload {
+        let site: String
+        let port: Int
+        let changedAt: Date?
+    }
+    private var pendingLive: PendingLiveUpload?
+    // Historical POSTs do not move the live cursor. Do not send those rows
+    // through the direct path as well when the first live upload resumes.
+    private var historySite: String?
+    private var historyOwnedIDs = [String: Date]()
     private var directBgUploadInFlight = false
     private var directBgUploadWaiters: [CheckedContinuation<Void, Never>] = []
     private var historicalBgUploadInFlight = false
@@ -460,18 +468,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         // A historical rewrite may overlap the newest reading, so keep its direct
         // upload behind that replacement. Automatic smoothing does not own the
         // newest reading and must not stall normal live upload in the background.
-        if bgReadingsReplacementTaskIdentifier != nil && bgReadingsReplacementBlocksDirectLiveUpload {
-            trace("in uploadLatestBgReadings, pending BG replacement task detected, queuing direct BG upload until replacement completes", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info)
-
-            pendingDirectBgUploadAfterReplacement = true
-
-            if let lastConnectionStatusChangeTimeStamp = lastConnectionStatusChangeTimeStamp {
-                pendingDirectBgUploadLastConnectionStatusChangeTimeStamp = lastConnectionStatusChangeTimeStamp
-            }
-
-        } else {
-            uploadBgReadingsToNightscout(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp)
-        }
+        uploadBgReadingsToNightscout(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp)
         
         // upload calibrations
         uploadCalibrationsToNightscout()
@@ -579,6 +576,13 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         let batch = Array(queue.entries.prefix(ConstantsNightscout.maxReadingsToUpload))
         let payload = batch.compactMap { try? JSONSerialization.jsonObject(with: $0.payload) as? [String: Any] }
         guard payload.count == batch.count else { return }
+        if historySite != queue.siteFingerprint {
+            historySite = queue.siteFingerprint
+            historyOwnedIDs.removeAll()
+        }
+        let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
+        historyOwnedIDs = historyOwnedIDs.filter { $0.value >= cutoff }
+        for item in batch { historyOwnedIDs[item.id] = item.measuredAt }
         historicalBgUploadInFlight = true
         uploadDataAndGetResponse(dataToUpload: payload, httpMethod: "POST", path: nightscoutEntriesPath) { [weak self] _, result in
             DispatchQueue.main.async {
@@ -587,11 +591,16 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                 let waiters = self.historicalBgUploadWaiters
                 self.historicalBgUploadWaiters.removeAll()
                 waiters.forEach { $0.resume() }
+                // Resume the current reading before the next historical batch,
+                // even on failure. Only the history retry is delayed.
+                defer {
+                    self.resumePendingLive()
+                    self.drainHistoricalBgReadings()
+                }
                 guard var current = self.loadHistoricalQueue(), current.siteFingerprint == queue.siteFingerprint else { return }
                 if result.successFull() {
                     current.confirm(batch)
                     self.saveHistoricalQueue(current)
-                    self.drainHistoricalBgReadings()
                 } else {
                     let retry = DispatchWorkItem { [weak self] in
                         self?.historicalBgRetry = nil
@@ -682,8 +691,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                     self.bgReadingsReplacementTask = nil
                     self.bgReadingsReplacementTaskIdentifier = nil
                     self.bgReadingsReplacementBlocksDirectLiveUpload = false
-                    self.pendingDirectBgUploadAfterReplacement = false
-                    self.pendingDirectBgUploadLastConnectionStatusChangeTimeStamp = nil
+                    self.pendingLive = nil
                 }
                 return
             }
@@ -734,19 +742,21 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             self.bgReadingsReplacementTask = nil
             self.bgReadingsReplacementTaskIdentifier = nil
             self.bgReadingsReplacementBlocksDirectLiveUpload = false
+            self.resumePendingLive()
             self.drainHistoricalBgReadings()
-
-            if self.pendingDirectBgUploadAfterReplacement {
-                let pendingDirectBgUploadLastConnectionStatusChangeTimeStamp = self.pendingDirectBgUploadLastConnectionStatusChangeTimeStamp
-
-                self.pendingDirectBgUploadAfterReplacement = false
-                self.pendingDirectBgUploadLastConnectionStatusChangeTimeStamp = nil
-
-                trace("in replaceBgReadingsInNightscout, replacement finished, continuing with queued direct BG upload", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info)
-
-                self.uploadBgReadingsToNightscout(lastConnectionStatusChangeTimeStamp: pendingDirectBgUploadLastConnectionStatusChangeTimeStamp)
-            }
         }
+    }
+
+    private func resumePendingLive() {
+        guard let pending = pendingLive, !directBgUploadInFlight, !historicalBgUploadInFlight,
+              bgReadingsReplacementTask == nil else { return }
+        pendingLive = nil
+        let defaults = UserDefaults.standard
+        guard canWriteBg(to: pending.site, port: pending.port),
+              defaults.nightscoutAPIKey != nil || defaults.nightscoutToken != nil,
+              !defaults.nightscoutUseSchedule || defaults.nightscoutSchedule?.indicatesOn(forWhen: Date()) != false
+        else { return }
+        uploadBgReadingsToNightscout(lastConnectionStatusChangeTimeStamp: pending.changedAt)
     }
 
     /// Wait for the already scheduled replacement work, including work appended while awaiting.
@@ -1059,7 +1069,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                 trace("Nightscout exact SGV deletion: requested=%{public}@ deleted=%{public}@", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, (end - start).description, response?.deletedEntriesCount.map(String.init) ?? "unknown")
             } catch {
                 let failure = error as NSError
-                trace("Nightscout exact SGV deletion failed domain=%{public}@ code=%{public}@", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error, failure.domain, failure.code.description)
+                trace("Nightscout exact SGV deletion failed code=%{public}@", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error, failure.code.description)
                 return false
             }
         }
@@ -1152,12 +1162,6 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                     let shouldPersistProfile = await MainActor.run { () -> Bool in
                         guard newProfile.startDate > self.profile.startDate else { return false }
 
-                        if self.profile.startDate == .distantPast {
-                            trace("in updateProfile, no profile is stored yet. Importing Nightscout profile with date = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, self.profile.startDate.formatted(date: .abbreviated, time: .shortened))
-                        } else {
-                            trace("in updateProfile, found a newer Nightscout profile online with date = %{public}@, old profile date = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, newProfile.startDate.formatted(date: .abbreviated, time: .shortened), self.profile.startDate.formatted(date: .abbreviated, time: .shortened))
-                        }
-
                         return true
                     }
 
@@ -1178,7 +1182,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                     }
                 }
             } catch {
-                trace("in updateProfile, error = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error, error.localizedDescription)
+                trace("Nightscout profile update failed", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error)
             }
         }
     }
@@ -1342,14 +1346,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
 
                     let mergedDeviceStatus = candidate.status
 
-                    trace("in updateDeviceStatus, updated device status with createdAt = %{public}@. Last looping date = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, mergedDeviceStatus.createdAt.formatted(date: .abbreviated, time: .shortened), mergedDeviceStatus.lastLoopDate.formatted(date: .abbreviated, time: .shortened))
-                    trace("in updateDeviceStatus, deviceStatus data = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, String(describing: mergedDeviceStatus))
-
                     self.deviceStatus = mergedDeviceStatus
                     self.didUpdateDeviceStatusDuringLastSync = candidate.signatureChanged
                 }
             } catch {
-                trace("in updateDeviceStatus, error = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error, error.localizedDescription)
+                trace("Nightscout device status update failed", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error)
                 await MainActor.run {
                     var currentDeviceStatus = self.deviceStatus
                     currentDeviceStatus.lastCheckedDate = .now
@@ -1480,15 +1481,12 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                     }
                     
                 } else {
-                    if let dataAsString = String(bytes: data, encoding: .utf8) {
-                        trace("in getLatestTreatmentsNSResponses, JSON serialization failed. data = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, dataAsString)
-                        
-                        completionHandler(.failed)
-                    }
+                    trace("Nightscout treatment response has an unexpected format", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error)
+                    completionHandler(.failed)
                 }
                 
             } catch {
-                trace("in getLatestTreatmentsNSResponses, error at JSONSerialization : %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error, error.localizedDescription)
+                trace("Nightscout treatment response could not be decoded", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error)
                 
                 completionHandler(.failed)
             }
@@ -1537,7 +1535,13 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             request.httpBody = body
         }
         
+        let started = ProcessInfo.processInfo.systemUptime
+        var httpStatus: Int?
+        var byteCount = 0
+        defer { logTransport(started: started, status: httpStatus, bytes: byteCount) }
         let (data, response) = try await urlSession.data(for: request)
+        httpStatus = (response as? HTTPURLResponse)?.statusCode
+        byteCount = data.count
         if let treatmentSource, !treatmentSource.isCurrent { throw URLError(.cancelled) }
         guard let httpResponse = response as? HTTPURLResponse, (200 ... 299).contains(httpResponse.statusCode) else {
             throw NSError(domain: "Nightscout", code: 3, userInfo: [NSLocalizedDescriptionKey: "Nightscout request failed"])
@@ -1757,11 +1761,15 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             }
             return
         }
-        guard !directBgUploadInFlight, !historicalBgUploadInFlight else { return }
-        // The queued direct upload handoff can call into this function after the
-        // original public guard already ran. Check again here so turning off the
-        // master Nightscout BG upload switch immediately stops all BG writes.
-        guard shouldAllowNightscoutBgWrites() else { return }
+        guard shouldAllowNightscoutBgWrites(), let site = UserDefaults.standard.nightscoutUrl,
+              UserDefaults.standard.nightscoutEnabled else { return }
+        let port = UserDefaults.standard.nightscoutPort
+        if directBgUploadInFlight || historicalBgUploadInFlight ||
+            (bgReadingsReplacementTaskIdentifier != nil && bgReadingsReplacementBlocksDirectLiveUpload) {
+            let previous = pendingLive.flatMap { $0.site == site && $0.port == port ? $0.changedAt : nil }
+            pendingLive = PendingLiveUpload(site: site, port: port, changedAt: lastConnectionStatusChangeTimeStamp ?? previous)
+            return
+        }
 
         // get readings to upload, limit to x days, x = ConstantsNightscout.maxBgReadingsDaysToUpload
         var timeStamp = Date(timeIntervalSinceNow: TimeInterval(-ConstantsNightscout.maxBgReadingsDaysToUpload))
@@ -1778,9 +1786,16 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         // Historical records imported from this same Nightscout site are local read-only copies.
         // Excluding their namespaced IDs prevents a download/upload feedback loop when the normal
         // uploader cursor is older than the newly imported range.
+        let queue = loadHistoricalQueue()
+        if queue?.siteFingerprint != historySite {
+            historySite = queue?.siteFingerprint
+            historyOwnedIDs.removeAll()
+        }
+        historyOwnedIDs = historyOwnedIDs.filter { $0.value > timeStamp }
+        let heldForHistory = Set(queue?.entries.map(\.id) ?? []).union(historyOwnedIDs.keys)
         let uploadCandidates = bgReadingsAccessor
             .getLatestBgReadings(limit: nil, fromDate: timeStamp, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false)
-            .filter { !NightscoutImportService.isImportedBgReadingID($0.id) }
+            .filter { !heldForHistory.contains($0.id) && !NightscoutImportService.isImportedBgReadingID($0.id) }
         let filteredBgReadingsToUpload = uploadCandidates.filter(minimumTimeBetweenTwoReadingsInMinutes: minimiumTimeBetweenTwoReadingsInMinutes, lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp, timeStampLastProcessedBgReading: timeStamp)
         var bgReadingsToUpload = Array(filteredBgReadingsToUpload.reversed())
         
@@ -1814,18 +1829,19 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                     let waiters = self.directBgUploadWaiters
                     self.directBgUploadWaiters.removeAll()
                     waiters.forEach { $0.resume() }
-                    self.drainHistoricalBgReadings()
-                    guard result.successFull() else { return }
+                    defer {
+                        self.resumePendingLive()
+                        self.drainHistoricalBgReadings()
+                    }
+                    guard result.successFull(), self.canWriteBg(to: site, port: port) else { return }
                     if let timeStampLastReadingToUpload = timeStampLastReadingToUpload {
-                        trace("in uploadBgReadingsToNightscout, upload confirmed, measuredThrough=%{public}@ count=%{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, troubleshooting: .detailed(.integration(name: .nightscoutGlucose, activity: .succeeded(itemCount: bgReadingsToUpload.count))), timeStampLastReadingToUpload.formatted(date: .abbreviated, time: .standard), bgReadingsToUpload.count.description)
+                        trace("in uploadBgReadingsToNightscout, upload confirmed, count=%{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, troubleshooting: .detailed(.integration(name: .nightscoutGlucose, activity: .succeeded(itemCount: bgReadingsToUpload.count))), bgReadingsToUpload.count.description)
                         UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading = NightscoutReadingConfirmation.checkpoint(
                             current: UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading,
                             confirmed: timeStampLastReadingToUpload
                         )
-                        if callAgainNeeded {
-                            DispatchQueue.main.async {
-                                self.uploadBgReadingsToNightscout(lastConnectionStatusChangeTimeStamp: lastConnectionStatusChangeTimeStamp)
-                            }
+                        if callAgainNeeded, self.pendingLive == nil {
+                            self.pendingLive = PendingLiveUpload(site: site, port: port, changedAt: lastConnectionStatusChangeTimeStamp)
                         }
                     }
                 }
@@ -1908,15 +1924,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                 wirePayload = dataToUpload
             }
             let dataToUploadAsJSON = try JSONSerialization.data(withJSONObject: wirePayload, options: [])
-            
-            // trace size of data
-            trace("in uploadDataAndGetResponse, size of data to upload : %{public}@", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, dataToUploadAsJSON.count.description)
-            
-            // trace data to upload as string in debug  mode
-            if let dataToUploadAsJSONAsString = String(bytes: dataToUploadAsJSON, encoding: .utf8) {
-                trace("in uploadDataAndGetResponse, data to upload : %{public}@", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, dataToUploadAsJSONAsString)
-            }
-            
+
             if let nightscoutURL = UserDefaults.standard.nightscoutUrl, let url = URL(string: nightscoutURL), var urlComponents = URLComponents(url: url.appendingPathComponent(path), resolvingAgainstBaseURL: false) {
                 if UserDefaults.standard.nightscoutPort != 0 {
                     urlComponents.port = UserDefaults.standard.nightscoutPort
@@ -1939,36 +1947,17 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                         request.setValue(apiKey.sha1(), forHTTPHeaderField: "api-secret")
                     }
                     
-                    // Create upload Task
+                    let started = ProcessInfo.processInfo.systemUptime
                     let urlSessionUploadTask = urlSession.uploadTask(with: request, from: dataToUploadAsJSON, completionHandler: { [weak self] data, response, error in
                         guard let self = self else {
                             completionHandler(data, .failed)
                             return
                         }
-                        trace("in uploadDataAndGetResponse, finished upload", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug)
-                        
-                        var dataAsString = "NO DATA RECEIVED"
-                        if let data = data {
-                            if let text = String(bytes: data, encoding: .utf8) {
-                                dataAsString = text
-                            }
-                        }
-                        
-                        // will contain result of nightscount sync
+                        self.logTransport(started: started, status: (response as? HTTPURLResponse)?.statusCode,
+                                          bytes: data?.count ?? 0)
                         var nightscoutResult = NightscoutResult.success(0)
                         var completionIsDeferred = false
-                        
-                        // before leaving the function, call completionhandler with result
-                        // also trace either debug or error, depending on result
                         defer {
-                            if !nightscoutResult.successFull() {
-                                trace("in uploadDataAndGetResponse, data received = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error, dataAsString)
-                                
-                            } else {
-                                // add data received in debug level
-                                trace("in uploadDataAndGetResponse, data received = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, dataAsString)
-                            }
-                            
                             if !completionIsDeferred {
                                 if UserDefaults.standard.nightscoutUrl != expectedSite || UserDefaults.standard.nightscoutPort != expectedPort {
                                     nightscoutResult = .failed
@@ -1980,7 +1969,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                         // error cases
                         if let error = error {
                             let failure = error as NSError
-                            trace("Nightscout operation=%{public}@ failed domain=%{public}@ code=%{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error, troubleshooting: .detailed(.integration(name: operation, activity: .failed)), operation.rawValue, failure.domain, failure.code.description)
+                            trace("Nightscout operation=%{public}@ failed code=%{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error, troubleshooting: .detailed(.integration(name: operation, activity: .failed)), operation.rawValue, failure.code.description)
                             
                             nightscoutResult = NightscoutResult.failed
                             
@@ -2044,7 +2033,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             }
             
         } catch {
-            trace("in uploadDataAndGetResponse, error : %{public}@", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, error.localizedDescription)
+            trace("Nightscout request encoding failed", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info)
             
             completionHandler(nil, NightscoutResult.failed)
         }
@@ -2095,6 +2084,15 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         if path.hasPrefix(nightscoutProfilePath) { return .nightscoutProfile }
         if path.hasPrefix(nightscoutAuthTestPath) { return .nightscoutAuth }
         return .nightscout
+    }
+
+    // Whitelist transport metadata. Never interpolate a request, response,
+    // error description, URL, identifier or treatment into a diagnostic message.
+    private func logTransport(started: TimeInterval, status: Int?, bytes: Int) {
+        let milliseconds = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+        trace("Nightscout HTTP=%{public}@ durationMs=%{public}@ responseBytes=%{public}@",
+              log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug,
+              status?.description ?? "none", milliseconds.description, bytes.description)
     }
 
     private func reportUploadResult(operation: TroubleshootingIntegration, succeeded: Bool, count: Int?) {
@@ -2169,16 +2167,12 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                     }
                     
                 } else {
-                    if let responseDataAsString = String(bytes: responseData, encoding: .utf8) {
-                        trace("in uploadTreatmentsToNightscout, JSON serialization failed. responseData = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, responseDataAsString)
-                    }
-                    
-                    // json serialization failed, so call completionhandler with success = false
+                    trace("Nightscout treatment upload returned an unexpected format", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error)
                     completionHandler(.failed)
                 }
                 
             } catch {
-                trace("in uploadTreatmentsToNightscout, error at JSONSerialization : %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error, error.localizedDescription)
+                trace("Nightscout upload response could not be decoded", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error)
                 
                 completionHandler(.failed)
             }
@@ -2213,8 +2207,6 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             uploadData(dataToUpload: calibrationsDictionaryRepresentation, httpMethod: nil, path: nightscoutEntriesPath, completionHandler: {
                 // change timeStampLatestNightscoutUploadedCalibration
                 if let timeStampLastCalibrationToUpload = timeStampLastCalibrationToUpload {
-                    trace("in uploadCalibrationsToNightscout, upload succeeded, setting timeStampLatestNightscoutUploadedCalibration to %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, timeStampLastCalibrationToUpload.description(with: .current))
-                    
                     UserDefaults.standard.timeStampLatestNightscoutUploadedCalibration = timeStampLastCalibrationToUpload
                 }
             })
@@ -2447,7 +2439,6 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                         
                         if treatmentUpdated {
                             amountOfUpdatedTreatmentEntries = amountOfUpdatedTreatmentEntries + 1
-                            trace("in checkIfChangedAtNightscout, localupdate done for treatment with date %{public}@", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, treatmentNSResponse.createdAt.toStringForTrace(timeStyle: .long, dateStyle: .long))
                         }
                         
                         break
@@ -2516,8 +2507,6 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             if !treatmentEntryAccessor.existsTreatmentWithId(treatmentNSResponse.id) {
                 if treatmentNSResponse.asNewTreatmentEntry(nsManagedObjectContext: coreDataManager.mainManagedObjectContext) != nil {
                     numberOfNewTreatments = numberOfNewTreatments + 1
-                    
-                    trace("in newTreatmentsIfRequired, new treatmentEntry created with id %{public}@ and date %{public}@", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, treatmentNSResponse.id, treatmentNSResponse.createdAt.toStringForTrace(timeStyle: .long, dateStyle: .long))
                 }
             }
         }

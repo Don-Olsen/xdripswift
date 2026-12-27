@@ -1,11 +1,13 @@
 import Combine
 import SwiftUI
+import WatchKit
 
 struct LibreDirectView: View {
     @EnvironmentObject private var watchState: WatchStateModel
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var collector: LibreWatchDirectCollector
     @State private var displayDate = Date()
+    @State private var testingHaptic: Int?
 
     private let displayTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
 
@@ -143,6 +145,28 @@ struct LibreDirectView: View {
                     .font(.caption2)
                 }
 
+                NavigationLink("Afprøv vibrationer") {
+                    List {
+                        Text("Kun en prøve med åben app. Ændrer ingen alarmer.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        ForEach([2, 3, 1], id: \.self) { count in
+                            Button(count == 1 ? "Høj · 1 signal" : (count == 2 ? "Lav · 2 signaler" : "Meget lav · 3 signaler")) {
+                                testingHaptic = count
+                            }
+                            .disabled(testingHaptic != nil)
+                        }
+                    }
+                    .task(id: testingHaptic) {
+                        guard let count = testingHaptic else { return }
+                        defer { testingHaptic = nil }
+                        for _ in 0..<count {
+                            guard scenePhase == .active, !Task.isCancelled else { return }
+                            WKInterfaceDevice.current().play(count == 1 ? .notification : .click)
+                            do { try await Task.sleep(nanoseconds: 420_000_000) } catch { return }
+                        }
+                    }
+                }
+                .font(.caption2)
                 if let identity = collector.state.redactedSensorIdentity {
                     Text(identity)
                         .font(.caption2.monospaced())

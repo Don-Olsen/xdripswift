@@ -39,6 +39,47 @@ struct AppsShortcuts: AppShortcutsProvider {
             shortTitle: "Disable Speak Readings",
             systemImageName: "speaker.slash"
         )
+        AppShortcut(
+            intent: StartDiscreetIntent(),
+            phrases: ["Start Diskret i \(.applicationName)"],
+            shortTitle: "Start Diskret",
+            systemImageName: "bell.badge"
+        )
+        AppShortcut(
+            intent: EndDiscreetIntent(),
+            phrases: ["Afslut Diskret i \(.applicationName)"],
+            shortTitle: "Afslut Diskret",
+            systemImageName: "bell"
+        )
+    }
+}
+
+struct StartDiscreetIntent: AppIntent {
+    static var title: LocalizedStringResource = "Start Diskret"
+    static var description = IntentDescription("Bruger sidst valgte varighed eller 1 time. Vigtige alarmer kan stadig give lyd.")
+    static var openAppWhenRun = false
+
+    @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
+        let minutes = DiscreetAlertPeriod.choices().first ?? 60
+        let started = DiscreetAlertPeriod.start(minutes: minutes)
+        guard let period = DiscreetAlertPeriod.load(), period.active(at: Date()) else {
+            return .result(dialog: "Diskret kunne ikke startes.")
+        }
+        let time = period.until.formatted(date: .omitted, time: .shortened)
+        if started { return .result(dialog: "Diskret til \(time). Vigtige alarmer kan stadig give lyd.") }
+        return .result(dialog: "Diskret er allerede aktiv til \(time).")
+    }
+}
+
+struct EndDiscreetIntent: AppIntent {
+    static var title: LocalizedStringResource = "Afslut Diskret"
+    static var description = IntentDescription("Afslutter kun Diskret. Andre alarmpauser fortsætter.")
+    static var openAppWhenRun = false
+
+    @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
+        guard let period = DiscreetAlertPeriod.load(), period.active(at: Date()),
+              DiscreetAlertPeriod.end(period) else { return .result(dialog: "Diskret er ikke aktiv.") }
+        return .result(dialog: "Diskret er afsluttet.")
     }
 }
 

@@ -200,10 +200,39 @@ final class WatchStateModel: NSObject, ObservableObject {
     }
     @Published private(set) var returnPreparation: LibrePhoneReturnCheck?
     @Published private(set) var returnIssue: String?
+    @Published private(set) var lowReminderIssue: String?
     @Published private(set) var localAlarmStatus = "Watch-alarmer: venter på iPhone-indstillinger"
     @Published private(set) var localAlarmReadinessWarning: String?
     @Published private(set) var canRequestLocalAlarmPermission = false
     private let localAlarms = LibreWatchAlarmController()
+    @Published private(set) var discreetPeriod = DiscreetAlertPeriod.load()
+
+    func endDiscreetPeriod(_ displayed: DiscreetAlertPeriod) {
+        guard DiscreetAlertPeriod.end(displayed) else { return }
+        discreetPeriod = DiscreetAlertPeriod.load()
+        sendDiscreetReceipt()
+    }
+
+    @discardableResult
+    private func receiveDiscreetPeriod(_ payload: [String: Any]) -> Bool {
+        guard let proposed = DiscreetAlertPeriod.decode(payload[DiscreetAlertPeriod.stateKey]) else { return false }
+        let changed = DiscreetAlertPeriod.receive(proposed)
+        if changed { discreetPeriod = DiscreetAlertPeriod.load() }
+        if changed || proposed != discreetPeriod || payload.count == 1 { sendDiscreetReceipt() }
+        return true
+    }
+
+    private func sendDiscreetReceipt() {
+        guard session.activationState == .activated, let state = discreetPeriod,
+              state.until > Date(), let data = try? JSONEncoder().encode(state) else { return }
+        let key = DiscreetAlertPeriod.responseKey
+        let payload: [String: Any] = [key: data]
+        if !session.outstandingUserInfoTransfers.contains(where: { DiscreetAlertPeriod.decode($0.userInfo[key]) == state }) {
+            session.transferUserInfo(payload)
+        }
+        if session.isReachable { session.sendMessage(payload, replyHandler: nil, errorHandler: nil) }
+    }
+
     @Published private(set) var mealQuietPeriod: MealQuietPeriod?
     private var lastMealQuietEndAttemptAt: Date?
 
@@ -211,9 +240,9 @@ final class WatchStateModel: NSObject, ObservableObject {
     // They remain on disk until the iPhone confirms a durable Core Data save.
     @Published private(set) var pendingManualTreatments: [WatchManualTreatment] = [] {
         didSet {
-            let next = WatchLowCheck.localReminder(in: pendingManualTreatments, phone: phoneLowStatus)
-            if next != WatchLowCheck.localReminder(in: oldValue, phone: phoneLowStatus) {
-                localAlarms.updatePendingLowCheck(next)
+            let next = WatchLowCheck.localReminders(in: pendingManualTreatments, phone: phoneLowStatus)
+            if next != WatchLowCheck.localReminders(in: oldValue, phone: phoneLowStatus) {
+                localAlarms.updatePendingLowChecks(next)
             }
         }
     }
@@ -317,7 +346,7 @@ final class WatchStateModel: NSObject, ObservableObject {
             pendingManualTreatments = try Self.loadManualTreatments()
             pendingBolusOperations = try Self.loadBolusOperations()
             // Reconcile after termination between phone acknowledgement and handoff.
-            localAlarms.updatePendingLowCheck(WatchLowCheck.localReminder(in: pendingManualTreatments,
+            localAlarms.updatePendingLowChecks(WatchLowCheck.localReminders(in: pendingManualTreatments,
                                                                            phone: phoneLowStatus))
         } catch WatchManualTreatmentKind.DecodingError.unsupportedKind {
             treatmentQueueNeedsRecovery = true
@@ -325,7 +354,7 @@ final class WatchStateModel: NSObject, ObservableObject {
         } catch {
             treatmentQueueNeedsRecovery = true
             manualTreatmentStorageIssue = "Kunne ikke læse gemte behandlinger på uret"
-            log.error("Manual Watch treatment queue load failed: \(error.localizedDescription, privacy: .public)")
+            log.error("Manual Watch treatment queue load failed")
         }
         if let data = UserDefaults.standard.data(forKey: watchPenSettingsStorageKey),
            let settings = try? JSONDecoder().decode(WatchPenProfileSettings.self, from: data),
@@ -395,6 +424,7 @@ final class WatchStateModel: NSObject, ObservableObject {
         }
         updateComplicationData()
         restorePendingDiagnosticJournalToOutbox()
+        localAlarms.onLowReminderIssue = { [weak self] in self?.lowReminderIssue = $0 }
         localAlarms.onStatusChange = { [weak self] status in
             guard let self else { return }
             self.localAlarmStatus = status
@@ -495,8 +525,11 @@ final class WatchStateModel: NSObject, ObservableObject {
 
     /// Blood glucose color dependant on the user defined limit values and also on if it is a recent value
     /// - Returns: a Color object either red, yellow or green
-    func bgTextColor() -> Color {
-        if let bgReadingDate = bgReadingDate(), bgReadingDate > Date().addingTimeInterval(-60 * 7), let bgValueInMgDl = bgValueInMgDl() {
+    var glucoseDisplaySource: ComplicationReadingSource { isShowingDirectLibreReading ? .directLibre : .phone }
+
+    func bgTextColor(at now: Date = Date()) -> Color {
+        if let bgReadingDate = bgReadingDate(), glucoseDisplaySource.showsColor(measuredAt: bgReadingDate, at: now),
+           let bgValueInMgDl = bgValueInMgDl() {
             if bgValueInMgDl >= urgentHighLimitInMgDl || bgValueInMgDl <= urgentLowLimitInMgDl {
                 return .red
             } else if bgValueInMgDl >= highLimitInMgDl || bgValueInMgDl <= lowLimitInMgDl {
@@ -680,7 +713,7 @@ final class WatchStateModel: NSObject, ObservableObject {
         let high = highLimitInMgDl
         let urgentHigh = urgentHighLimitInMgDl
         guard let gauge = WatchGlucoseGauge(glucose: bgValueInMgDl(), measuredAt: bgReadingDate(), at: now,
-                                            urgentLow: urgentLow, low: low, high: high, urgentHigh: urgentHigh) else {
+                                            urgentLow: urgentLow, low: low, high: high, urgentHigh: urgentHigh, source: glucoseDisplaySource) else {
             return (0.5, 0...1, Gradient(colors: [.gray]))
         }
 
@@ -765,6 +798,16 @@ final class WatchStateModel: NSObject, ObservableObject {
     var libreWatchPreparationNeedsRecovery: Bool { offlineTakeoverRecordIsUnreadable }
 
     func requestLibreWatchOwnership(completion: @escaping (Bool, String?) -> Void) {
+        localAlarms.refreshPermission(askIfNeeded: true) { [weak self] in
+            guard let self, self.localAlarms.permissionIsKnown, self.localAlarms.readinessRevision != nil else {
+                completion(false, "Uret er ikke klar. Tjek alarmtilladelsen og de seneste indstillinger fra iPhone.")
+                return
+            }
+            self.requestOwnershipAfterPermissionCheck(completion: completion)
+        }
+    }
+
+    private func requestOwnershipAfterPermissionCheck(completion: @escaping (Bool, String?) -> Void) {
         guard !offlineTakeoverRecordIsUnreadable || phoneIsReachable else {
             completion(false, "Åbn xDrip på iPhone, og vælg Tag uret med igen for at gendanne sensoroplysningerne.")
             return
@@ -851,7 +894,7 @@ final class WatchStateModel: NSObject, ObservableObject {
                   LibreWatchOfflineTakeoverPolicy.canBegin(snapshot: snapshot,
                     session: self.libreWatchDirectSession, calibration: self.libreWatchCalibrationSnapshot,
                     alarmSettings: self.localAlarms.offeredSettings,
-                    notificationsAuthorized: self.localAlarms.notificationsAreAuthorized) else {
+                    notificationsAuthorized: self.localAlarms.allowedToTakeOver) else {
                 completion(false, "Kunne ikke overtage uden iPhone. Kontrollér sensoroplysninger og alarmtilladelse.")
                 return
             }
@@ -2039,7 +2082,7 @@ final class WatchStateModel: NSObject, ObservableObject {
             uncertainManualWrite = (treatment, false)
             treatmentQueueNeedsRecovery = true
             manualTreatmentStorageIssue = "Afventer sikker lagring af den bekræftede registrering."
-            log.error("Manual Watch treatment write failed: \(error.localizedDescription, privacy: .public)")
+            log.error("Manual Watch treatment write failed")
             retryPendingManualTreatments()
             // If the atomic write succeeded before its final check failed, it is already
             // the same frozen operation, not permission to create another registration.
@@ -2086,7 +2129,7 @@ final class WatchStateModel: NSObject, ObservableObject {
                 }, errorHandler: { _ in })
             }
             lastManualTreatmentSendAt[treatment.id] = now
-            log.info("Queued manual Watch treatment \(treatment.id.uuidString, privacy: .public) for phone delivery")
+            log.info("Queued manual Watch treatment for phone delivery")
         }
     }
 
@@ -2102,14 +2145,11 @@ final class WatchStateModel: NSObject, ObservableObject {
         // If unavailable, retain the queue and obtain the receipt again through normal retry.
         guard recoverTreatmentQueueIfNeeded() else { return true }
         let id = receipt.id
-        let idString = id.uuidString
         // Ignore a delayed failure for an entry already acknowledged and removed.
         guard let confirmed = pendingManualTreatments.first(where: { $0.id == id }) else { return true }
         guard receipt.stored else {
             manualTreatmentDeliveryIssue = receipt.failureMessage
-            if let reason = receipt.error {
-                log.error("iPhone did not store manual Watch treatment \(idString, privacy: .public): \(reason, privacy: .public)")
-            }
+            log.error("iPhone did not store manual Watch treatment")
             return true
         }
         if confirmed.kind == .rescueCarbs {
@@ -2119,6 +2159,10 @@ final class WatchStateModel: NSObject, ObservableObject {
                 return true
             }
             acceptLowStatus(message)
+            guard phoneLowStatus?.accountsFor(confirmed, at: Date()) == true else {
+                manualTreatmentDeliveryIssue = "Kontrol afventer bekræftelse fra iPhone."
+                return true
+            }
         }
         let remaining = WatchManualTreatmentQueue.applying(receipt, to: pendingManualTreatments)
         do {
@@ -2128,12 +2172,12 @@ final class WatchStateModel: NSObject, ObservableObject {
             invalidateWatchPenCalculation()
             manualTreatmentDeliveryIssue = nil
             lastManualTreatmentSendAt[id] = nil
-            log.info("iPhone confirmed manual Watch treatment \(idString, privacy: .public)")
+            log.info("iPhone confirmed manual Watch treatment")
         } catch {
             // Retaining the Watch record is safe: the phone deduplicates by the stable UUID.
             treatmentQueueNeedsRecovery = true
             manualTreatmentStorageIssue = "iPhone har gemt behandlingen, men uret kan ikke opdatere køen"
-            log.error("Manual Watch treatment receipt write failed: \(error.localizedDescription, privacy: .public)")
+            log.error("Manual Watch treatment receipt write failed")
         }
         return true
     }
@@ -2145,18 +2189,20 @@ final class WatchStateModel: NSObject, ObservableObject {
             // cancelled or checked. Keep the saved deadline across restarts.
             next.check = lowCheck ?? next.check
             next.reminderIsScheduled = false
+            next.watchReminders = phoneLowStatus?.watchReminders ?? next.watchReminders
         }
         let changed = phoneLowStatus?.check != next.check ||
             phoneLowStatus?.unavailable != next.unavailable || phoneLowStatus?.lowAt != next.lowAt ||
             phoneLowStatus?.lowMgdl != next.lowMgdl || phoneLowStatus?.possibleDuplicate != next.possibleDuplicate ||
-            phoneLowStatus?.reminderIsScheduled != next.reminderIsScheduled
+            phoneLowStatus?.reminderIsScheduled != next.reminderIsScheduled ||
+            phoneLowStatus?.watchReminders != next.watchReminders
         let previous = phoneLowStatus
         phoneLowStatus = next
         guard changed else { return }
         UserDefaults.standard.set(next.encoded, forKey: WatchLowStatus.key)
-        let local = WatchLowCheck.localReminder(in: pendingManualTreatments, phone: next)
-        if local != WatchLowCheck.localReminder(in: pendingManualTreatments, phone: previous) {
-            localAlarms.updatePendingLowCheck(local)
+        let local = WatchLowCheck.localReminders(in: pendingManualTreatments, phone: next)
+        if local != WatchLowCheck.localReminders(in: pendingManualTreatments, phone: previous) {
+            localAlarms.updatePendingLowChecks(local)
         }
         if previous != nil || next.blocksSuggestion(at: .now) { invalidateWatchPenCalculation() }
     }
@@ -2921,7 +2967,11 @@ final class WatchStateModel: NSObject, ObservableObject {
 
     func refreshLocalAlarmPermission() {
         refreshDirectLibreReadingFreshness()
-        localAlarms.refreshPermission()
+        localAlarms.refreshPermission(askIfNeeded: true) { [weak self] in
+            guard let self, !self.treatmentQueueNeedsRecovery else { return }
+            self.localAlarms.updatePendingLowChecks(WatchLowCheck.localReminders(
+                in: self.pendingManualTreatments, phone: self.phoneLowStatus))
+        }
     }
 
     func endMealQuiet() { localAlarms.endMealQuiet() }
@@ -2963,6 +3013,7 @@ final class WatchStateModel: NSObject, ObservableObject {
     }
 
     private func synchronizeLocalAlarmState() {
+        guard localAlarms.permissionIsKnown else { return }
         guard !offlineTakeoverNeedsReconciliation else { return }
         guard let sessionID = libreWatchDirectSession?.id else { return }
         lastAlarmAcknowledgementAttemptAt = Date()
@@ -3289,6 +3340,7 @@ extension WatchStateModel: WCSessionDelegate {
                 return
             }
 
+            if !self.receiveDiscreetPeriod(self.session.receivedApplicationContext) { self.sendDiscreetReceipt() }
             self.phoneRefresh.reachabilityDidChange()
             self.retryOfflineTakeoverReconciliation()
             self.retryPendingPhoneReturn()
@@ -3312,6 +3364,7 @@ extension WatchStateModel: WCSessionDelegate {
             self.retryOfflineTakeoverReconciliation()
             self.retryPendingPhoneReturn()
             self.synchronizeLocalAlarmState()
+            if !disconnected { self.sendDiscreetReceipt() }
             self.synchronizeMealQuietEnds()
             self.phoneRefresh.reachabilityDidChange()
             self.flushWatchConnectivityOutbox()
@@ -3324,6 +3377,7 @@ extension WatchStateModel: WCSessionDelegate {
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         DispatchQueue.main.async {
+            if self.receiveDiscreetPeriod(message), message.count == 1 { return }
             if message[LibrePhoneReturnCheck.proofKey] != nil {
                 self.receivePhoneReturnProof(message)
                 return
@@ -3359,6 +3413,7 @@ extension WatchStateModel: WCSessionDelegate {
 
     func session(_: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
         DispatchQueue.main.async {
+            if self.receiveDiscreetPeriod(userInfo), userInfo.count == 1 { return }
             if self.processManualTreatmentReceipt(userInfo) { return }
             if self.processWatchPenLogReceipt(userInfo) { return }
             if self.processLibreWatchDeliveryReceipt(userInfo) { return }
@@ -3371,6 +3426,7 @@ extension WatchStateModel: WCSessionDelegate {
         didReceiveApplicationContext applicationContext: [String: Any]
     ) {
         DispatchQueue.main.async {
+            self.receiveDiscreetPeriod(applicationContext)
             self.phoneRefresh.receivePush(applicationContext)
             self.receivePhoneReturnProof(applicationContext)
         }

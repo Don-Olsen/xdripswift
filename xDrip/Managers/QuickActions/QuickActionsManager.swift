@@ -172,7 +172,7 @@ enum QuickActionType: String, Equatable {
                     category: ConstantsLog.categoryAppDelegate, type: .info)
             case .silentAlarms:
                 // Persist immediately, including a cold start before Home or its dependencies exist.
-                // The label remains Lydløs; a second explicit tap ends this pause only.
+                // The label remains Pause for valgte alarmer; a second explicit tap ends this pause only.
                 SelectiveAlarmSilence.toggle(defaults: silenceDefaults)
             case .speakReadings:
                 UserDefaults.standard.speakReadings = true

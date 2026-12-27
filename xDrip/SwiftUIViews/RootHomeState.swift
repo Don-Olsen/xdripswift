@@ -326,6 +326,13 @@ struct RootHomeAlarmPause: Equatable {
         }
     }
 
+    /// Include narrower pauses which will continue after an all-alarms pause.
+    static func summary(_ pauses: [Self], at now: Date) -> [Self] {
+        let active = visible(pauses, at: now)
+        guard let all = active.first, all.scope == .all else { return active }
+        return [all] + visible(pauses, at: all.until)
+    }
+
     static func read(from alertManager: AlertManager?, now: Date = Date()) -> [Self] {
         guard let alertManager else { return [] }
         var result: [Self] = []

@@ -62,6 +62,7 @@ struct RootView: View {
             } else if watchState.libreWatchOwnership == .watch {
                 selectedPage = WatchAppPage.bigNumber.rawValue
             }
+            if scenePhase == .active { watchState.refreshLocalAlarmPermission() }
             libreDirectCollector.applicationActivityDidChange(scenePhase.libreWatchApplicationState)
             updatePhoneRefreshVisibility()
         }
@@ -283,6 +284,9 @@ private struct WatchManualTreatmentsView: View {
                     Text("Påmindelse på iPhone ikke bekræftet. Hold selv øje med tiden.")
                         .foregroundStyle(.orange)
                 }
+            }
+            if let issue = watchState.lowReminderIssue {
+                Text(issue).font(.caption2).foregroundStyle(.orange)
             }
             if watchState.pendingManualTreatments.contains(where: { $0.kind == .rescueCarbs }) {
                 Text("Gemt på uret · afventer iPhone").foregroundStyle(.orange)

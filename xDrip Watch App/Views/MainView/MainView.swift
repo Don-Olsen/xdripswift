@@ -65,6 +65,8 @@ struct MainView: View {
                     watchState.requestWatchStateUpdate()
                 }
 
+            WatchDiscreetEndButton()
+
             if showsTherapyRow {
                 MainViewAIDStatusView()
                     .padding(.trailing, 10)
@@ -210,5 +212,27 @@ struct ContentView_Previews: PreviewProvider {
         return Group {
             MainView()
         }.environmentObject(watchState)
+    }
+}
+
+struct WatchDiscreetEndButton: View {
+    @EnvironmentObject private var watchState: WatchStateModel
+    var body: some View {
+        if let period = watchState.discreetPeriod, period.active(at: Date()) {
+            TimelineView(.explicit([Date(), period.until])) { context in
+                if period.active(at: max(context.date, Date())) {
+                    Button { watchState.endDiscreetPeriod(period) } label: {
+                        Text("Diskret til \(period.until.formatted(date: .omitted, time: .shortened)) · Afslut")
+                            .font(.caption2.weight(.semibold))
+                            .minimumScaleFactor(0.82)
+                            .frame(maxWidth: .infinity, minHeight: 26)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.cyan)
+                    .accessibilityHint("Afslutter kun Diskret")
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

@@ -8,6 +8,98 @@
 
 import Foundation
 
+/// Presentation only. The phone creates periods. Either device can end one.
+/// A stop wins a tie and remains stored, including across restart and reconnect.
+struct DiscreetAlertPeriod: Codable, Equatable {
+    let revision: UInt64
+    let started: Date
+    let until: Date
+    private(set) var stopped = false
+
+    static let durations = [60, 30, 120, 180]
+    static let stateKey = "discreetAlertPeriod.v1"
+    static let responseKey = "discreetAlertReceipt.v1"
+    static let changed = Notification.Name("xdrip.discreetAlerts.changed")
+    private static let preferenceKey = "discreetAlertDuration.v1"
+
+    var valid: Bool {
+        revision > 0 && started.timeIntervalSince1970.isFinite && until.timeIntervalSince1970.isFinite &&
+            Self.durations.contains { abs(until.timeIntervalSince(started) - Double(60 * $0)) < 0.001 }
+    }
+
+    func active(at date: Date) -> Bool { valid && !stopped && started <= date && date < until }
+    func ending() -> Self {
+        var result = self
+        result.stopped = true
+        return result
+    }
+    func newer(than previous: Self?) -> Bool {
+        guard valid else { return false }
+        guard let previous else { return true }
+        return revision > previous.revision || (!previous.stopped && self == previous.ending())
+    }
+
+    static func decode(_ value: Any?) -> Self? {
+        guard let data = value as? Data, let state = try? JSONDecoder().decode(Self.self, from: data),
+              state.valid else { return nil }
+        return state
+    }
+    static func load(_ defaults: UserDefaults = .standard) -> Self? { decode(defaults.data(forKey: stateKey)) }
+    static func active(at date: Date = Date(), defaults: UserDefaults = .standard) -> Bool {
+        load(defaults)?.active(at: date) == true
+    }
+
+    @discardableResult
+    static func receive(_ state: Self, defaults: UserDefaults = .standard) -> Bool {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard state.newer(than: load(defaults)), let data = try? JSONEncoder().encode(state) else { return false }
+        defaults.set(data, forKey: stateKey)
+        if defaults === UserDefaults.standard { NotificationCenter.default.post(name: changed, object: nil) }
+        return true
+    }
+
+    @discardableResult
+    static func end(_ displayed: Self, defaults: UserDefaults = .standard) -> Bool {
+        guard load(defaults) == displayed else { return false }
+        return receive(displayed.ending(), defaults: defaults)
+    }
+
+    static func choices(_ defaults: UserDefaults = .standard) -> [Int] {
+        let last = defaults.integer(forKey: preferenceKey)
+        return durations.contains(last) ? [last] + durations.filter { $0 != last } : durations
+    }
+
+    @discardableResult
+    static func start(minutes: Int, at now: Date = Date(), defaults: UserDefaults = .standard) -> Bool {
+        let previous = load(defaults)
+        let stamp = now.timeIntervalSince1970 * 1000
+        guard durations.contains(minutes), previous?.active(at: now) != true,
+              previous?.revision != UInt64.max, stamp > 0, stamp < Double(UInt64.max) else { return false }
+        let period = Self(revision: max(UInt64(stamp), (previous?.revision ?? 0) + 1),
+                          started: now, until: now.addingTimeInterval(Double(60 * minutes)))
+        guard receive(period, defaults: defaults) else { return false }
+        defaults.set(minutes, forKey: preferenceKey)
+        return true
+    }
+
+    func confirmed(_ defaults: UserDefaults = .standard) -> Bool {
+        Self.decode(defaults.data(forKey: Self.responseKey)) == self
+    }
+
+    /// The Watch can acknowledge a period or stop it, never invent a phone start.
+    @discardableResult
+    static func confirm(_ response: Self, defaults: UserDefaults = .standard) -> Bool {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard let local = load(defaults), !response.confirmed(defaults),
+              response == local || response == local.ending(),
+              let data = try? JSONEncoder().encode(response) else { return false }
+        defaults.set(data, forKey: responseKey)
+        if response != local { return receive(response, defaults: defaults) }
+        if defaults === UserDefaults.standard { NotificationCenter.default.post(name: changed, object: nil) }
+        return true
+    }
+}
+
 /// Acknowledging a handoff grants permission to connect. Only the phone's
 /// direct receiver can attest that a new, usable sample actually arrived.
 struct LibrePhoneReturnCheck: Codable, Equatable {
@@ -287,9 +379,10 @@ struct WatchGlucoseGauge {
     let marker: Double
 
     init?(glucose: Double?, measuredAt: Date?, at now: Date,
-          urgentLow: Double, low: Double, high: Double, urgentHigh: Double) {
+          urgentLow: Double, low: Double, high: Double, urgentHigh: Double,
+          source: ComplicationReadingSource = .phone) {
         guard let glucose, glucose.isFinite, glucose > 0, let measuredAt,
-              (-20...420).contains(now.timeIntervalSince(measuredAt)),
+              source.showsColor(measuredAt: measuredAt, at: now),
               urgentLow > 0, urgentLow <= low, low < high, high <= urgentHigh,
               urgentHigh <= ConstantsCalibrationAlgorithms.maximumBgReadingCalculatedValueLimit else { return nil }
 
@@ -365,6 +458,12 @@ struct LibreWatchAlarmAutomaticThrottle: Codable, Equatable {
     let kind: LibreWatchAlarmKind
     let readingID: UUID
     let until: Date
+
+    func blocks(_ next: LibreWatchAlarmKind, at now: Date, presenting: UUID? = nil) -> Bool {
+        guard until > now, kind.snoozeGroup.contains(next) else { return false }
+        if kind == next && presenting == readingID { return false }
+        return !(kind == .low && next == .veryLow || kind == .high && next == .veryHigh)
+    }
 }
 
 /// Explicit user action, separate from the automatic repeat throttle in `snoozes`.
@@ -391,6 +490,8 @@ struct LibreWatchAlarmSettings: Codable, Equatable {
     let snoozeAllUntil: Date?
     /// Separate from user snoozes: ending Lydløs must not undo a Watch snooze.
     var selectiveSilenceUntil: Date? = nil
+    // Absent in older settings. Never encode a delivery receipt as a user pause.
+    var automaticThrottles: [LibreWatchAlarmAutomaticThrottle]? = nil
 
     static let selectivelySilencedKinds: [LibreWatchAlarmKind] = [.high, .veryHigh]
 
@@ -417,13 +518,22 @@ struct LibreWatchAlarmSettings: Codable, Equatable {
                 ownSnoozes.allSatisfy { otherSnoozes.contains($0) } &&
                 otherSnoozes.allSatisfy { ownSnoozes.contains($0) })) &&
             snoozeAllUntil == other.snoozeAllUntil &&
-            selectiveSilenceUntil == other.selectiveSilenceUntil
+            selectiveSilenceUntil == other.selectiveSilenceUntil &&
+            (automaticThrottles ?? []) == (other.automaticThrottles ?? [])
     }
 
     /// Lydløs alone must not invalidate an in-flight low. Every other setting,
     /// current authority, rule and reading is still checked by the caller.
     func matchesPendingGlucoseSettings(_ submitted: Self, kind: LibreWatchAlarmKind, at now: Date) -> Bool {
         if self == submitted { return true }
+        // Receipt sync may advance the revision during an escalation. Recheck
+        // applicable receipts at delivery, with all user settings still in force.
+        if (automaticThrottles ?? []) != (submitted.automaticThrottles ?? []) {
+            var comparable = self
+            comparable.automaticThrottles = submitted.automaticThrottles
+            if comparable.sameConfiguration(as: submitted, ignoringDuplicateSnoozes: true) { return true }
+            return comparable.matchesPendingGlucoseSettings(submitted, kind: kind, at: now)
+        }
         guard kind == .low || kind == .veryLow else { return false }
         // A user high snooze changes both the selective pause and high-group snoozes.
         // Neither changes an in-flight low; low/missed snoozes and all other inputs still match.
@@ -550,7 +660,9 @@ struct LibreWatchAlarmConfiguration: Codable, Equatable {
             rules: settings.rules, snoozes: settings.snoozes + pendingSettings.snoozes,
             snoozeAllUntil: [settings.snoozeAllUntil, pendingSettings.snoozeAllUntil].compactMap { $0 }.max(),
             selectiveSilenceUntil: [settings.selectiveSilenceUntil, pendingSettings.selectiveSilenceUntil]
-                .compactMap { $0 }.max())
+                .compactMap { $0 }.max(),
+            automaticThrottles: settings.automaticThrottles == nil ? pendingSettings.automaticThrottles :
+                (settings.automaticThrottles ?? []) + (pendingSettings.automaticThrottles ?? []))
     }
 }
 
@@ -567,6 +679,22 @@ struct LibreWatchAlarmState: Codable, Equatable {
     var scheduledMissedInterval: TimeInterval?
     var scheduledMissedConfirmed: Bool?
     var automaticThrottle: LibreWatchAlarmAutomaticThrottle?
+    private(set) var otherThrottles: [LibreWatchAlarmAutomaticThrottle]?
+
+    var automaticThrottles: [LibreWatchAlarmAutomaticThrottle] {
+        [automaticThrottle].compactMap { $0 } + (otherThrottles ?? [])
+    }
+
+    /// Old versions wrote the same expiry for both members as well as a receipt.
+    /// Only migrate the exact, tagged pair. Unattributed dates remain manual.
+    var userSnoozes: [LibreWatchAlarmSnooze] {
+        guard otherThrottles == nil, let receipt = automaticThrottle,
+              receipt.kind != .missed,
+              receipt.kind.snoozeGroup.allSatisfy({ kind in
+                  snoozes.contains { $0.kind == kind && $0.until == receipt.until }
+              }) else { return snoozes }
+        return snoozes.filter { !receipt.kind.snoozeGroup.contains($0.kind) || $0.until != receipt.until }
+    }
     /// Optional for legacy states. Replay must not be mistaken for a new user action.
     var userHighSnooze: LibreWatchUserHighSnooze?
     var ownershipStartedAt: Date?
@@ -605,12 +733,22 @@ struct LibreWatchAlarmState: Codable, Equatable {
     }
 
     func snoozedUntil(_ kind: LibreWatchAlarmKind, settings: LibreWatchAlarmSettings) -> Date {
-        (snoozes + settings.snoozes).filter { kind.snoozeGroup.contains($0.kind) }.map(\.until).max() ?? .distantPast
+        (userSnoozes + settings.snoozes).filter { kind.snoozeGroup.contains($0.kind) }.map(\.until).max() ?? .distantPast
+    }
+
+    private func throttled(_ kind: LibreWatchAlarmKind, settings: LibreWatchAlarmSettings,
+                           at date: Date, presenting: UUID? = nil) -> Bool {
+        (automaticThrottles + (settings.automaticThrottles ?? [])).contains {
+            $0.blocks(kind, at: date, presenting: presenting)
+        }
     }
 
     mutating func snooze(_ kind: LibreWatchAlarmKind, until: Date) {
         // Explicit snooze must invalidate even an equal/shorter automatic expiry.
-        automaticThrottle = nil
+        snoozes = userSnoozes
+        let remaining = automaticThrottles.filter { !kind.snoozeGroup.contains($0.kind) }
+        automaticThrottle = remaining.first
+        otherThrottles = Array(remaining.dropFirst())
         for item in kind.snoozeGroup {
             let previous = snoozes.first(where: { $0.kind == item })?.until ?? .distantPast
             snoozes.removeAll { $0.kind == item }
@@ -629,7 +767,8 @@ struct LibreWatchAlarmState: Codable, Equatable {
     }
 
     mutating func recordAutomaticThrottle(_ kind: LibreWatchAlarmKind, readingID: UUID, until: Date) {
-        snooze(kind, until: until)
+        snoozes = userSnoozes
+        otherThrottles = automaticThrottles.filter { !kind.snoozeGroup.contains($0.kind) }
         automaticThrottle = LibreWatchAlarmAutomaticThrottle(kind: kind, readingID: readingID, until: until)
     }
 
@@ -637,6 +776,7 @@ struct LibreWatchAlarmState: Codable, Equatable {
         guard sessionID == settings.sessionID, sensorIdentity == settings.sensorIdentity else { return }
         // Once the phone has stored an equal/later expiry it becomes authoritative again.
         // A subsequent explicit phone Unsnooze must not be hidden by an old local overlay.
+        snoozes = userSnoozes
         snoozes.removeAll { local in
             settings.snoozes.contains { $0.kind == local.kind && $0.until >= local.until }
         }
@@ -655,6 +795,7 @@ struct LibreWatchAlarmState: Codable, Equatable {
               (currentSettings.snoozeAllUntil ?? .distantPast) <= now,
               !currentSettings.selectivelySuppresses(rule.kind, at: now),
               snoozedUntil(rule.kind, settings: currentSettings) <= now,
+              !throttled(rule.kind, settings: currentSettings, at: now),
               currentSettings.rule(for: rule.kind, at: now) == rule
         else { return false }
         return rule.enabled
@@ -704,13 +845,8 @@ struct LibreWatchAlarmState: Codable, Equatable {
         if kind != .missed {
             guard let lastReadingAt, date.timeIntervalSince(lastReadingAt) <= 180 else { return false }
         }
-        let snoozeExpiry = snoozedUntil(kind, settings: settings)
-        if snoozeExpiry > date {
-            guard let automaticThrottle, kind.snoozeGroup.contains(automaticThrottle.kind),
-                  automaticThrottle.readingID == notificationReadingID,
-                  automaticThrottle.until == snoozeExpiry
-            else { return false }
-        }
+        guard snoozedUntil(kind, settings: settings) <= date,
+              !throttled(kind, settings: settings, at: date, presenting: notificationReadingID) else { return false }
         // Missing-reading alarms deliberately retain the old measurement timestamp.
         // Only this exact glucose notification may pass its own automatic throttle.
         return true
@@ -730,11 +866,18 @@ struct LibreWatchAlarmState: Codable, Equatable {
         else { return nil }
         lastReadingID = id
         lastReadingAt = measuredAt
+        return candidate(glucose: glucose, settings: settings, now: now, calendar: calendar)
+    }
+
+    /// Re-evaluate the *already accepted* newest reading when an earlier add finishes.
+    func candidate(glucose: Double, settings: LibreWatchAlarmSettings, now: Date,
+                   calendar: Calendar = .current) -> LibreWatchAlarmRule? {
         guard (settings.snoozeAllUntil ?? .distantPast) <= now else { return nil }
 
         for kind: LibreWatchAlarmKind in [.veryLow, .low, .veryHigh, .high] {
             guard !settings.selectivelySuppresses(kind, at: now),
                   snoozedUntil(kind, settings: settings) <= now,
+                  !throttled(kind, settings: settings, at: now),
                   let rule = settings.rule(for: kind, at: now, calendar: calendar), rule.enabled
             else { continue }
             let value = glucose.bgValueRounded(mgDl: settings.isMgDl)
@@ -775,6 +918,41 @@ struct LibreWatchAlarmState: Codable, Equatable {
     }
 }
 
+/// Serialize adds to the system. Only an accepted newer reading can replace
+/// the waiting slot. A normal reading clears it without reusing the old ID.
+struct WatchGlucoseDeliveryQueue {
+    struct Candidate {
+        let id: UUID
+        let glucose: Double
+        let measuredAt: Date
+        let settings: LibreWatchAlarmSettings
+        let rule: LibreWatchAlarmRule
+        let quietGeneration: UInt64
+        let silenceGeneration: UInt64
+    }
+
+    private(set) var submitting: UUID?
+    private(set) var waiting: Candidate?
+
+    mutating func enqueue(_ candidate: Candidate?) -> Candidate? {
+        guard submitting == nil else {
+            if candidate?.id != submitting { waiting = candidate }
+            return nil
+        }
+        submitting = candidate?.id
+        return candidate
+    }
+
+    mutating func finished(_ id: UUID) -> Candidate? {
+        guard submitting == id else { return nil }
+        submitting = nil
+        defer { waiting = nil }
+        return waiting
+    }
+
+    mutating func cancel() { self = Self() }
+}
+
 /// Read-only evidence from the notification center. A pending request is not delivery evidence.
 struct LibreWatchAlarmPendingRequest: Equatable {
     let identifier: String
@@ -800,6 +978,12 @@ struct LibreWatchAlarmReadinessQuery {
 /// The latest notification-settings request is the only one allowed to change
 /// alarm authorization or the pending missed-reading notification.
 struct LibreWatchAlarmPermissionRefresh {
+    /// Full authorization is required to hand off. Provisional permission can
+    /// still carry an existing best-effort alert while the phone takes over.
+    static func canTakeOver(known: Bool, fullyAuthorized: Bool, alertsEnabled: Bool) -> Bool {
+        known && fullyAuthorized && alertsEnabled
+    }
+
     enum Effect: Equatable {
         case ignored, cancelScheduled, reconcileScheduled
     }

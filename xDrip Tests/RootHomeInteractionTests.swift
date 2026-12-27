@@ -15,6 +15,161 @@ import XCTest
 
 final class RootHomeInteractionTests: XCTestCase {
 
+    @MainActor private func syntheticEANImage() -> Data {
+        // EAN-13 fixture 4006381333931, no photo library or camera needed.
+        let bars = "10100011010100111010111101111010001001011001101010100001010000101000010111010010000101100110101"
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: .init(width: 1200, height: 1220), format: format)
+        return renderer.pngData { context in
+            UIColor.white.setFill()
+            context.fill(.init(x: 0, y: 0, width: 1200, height: 1220))
+            for (index, row) in ["Æblejuice", "Næringsindhold pr. 100 ml", "Kulhydrat  10 g",
+                                 "heraf sukkerarter  5,0 g", "Nettoindhold  250 ml"].enumerated() {
+                (row as NSString).draw(at: CGPoint(x: 74, y: 80 + index * 133), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 66, weight: .medium), .foregroundColor: UIColor.black])
+            }
+            UIColor.black.setFill()
+            for (index, bar) in bars.enumerated() where bar == "1" {
+                context.fill(.init(x: 315 + 6 * index, y: 800, width: 6, height: 288))
+            }
+        }
+    }
+
+    @MainActor func testSyntheticKnownPackageImageToEditableDraft() async throws {
+        let harness = try HostedHomeCalculatorHarness(attachRootImmediately: false)
+        defer { harness.finish() }
+        let model = PenDoseCalculatorViewModel(coreDataManager: harness.core, profileProvider: { .prefilledUnconfirmed },
+                                               offerMealDose: true, foodOnly: true)
+        let data = syntheticEANImage()
+        let code = "4006381333931"
+        let basis = FoodBasis(carbs: 10, amount: 100, unit: .ml)
+        let food = FoodPortion(barcode: code, packageAmount: 250,
+            parts: [.init(name: "Æblejuice", basis: basis, quantity: 250)], packageSource: .panel)
+        let stored = PenFavoriteMeal(name: "Æblejuice", grams: 25, kind: .normal, food: food)
+        let start = ProcessInfo.processInfo.systemUptime
+        var read = try await FoodLabelReader.read(data)
+        XCTAssertEqual(read.basis, basis)
+        XCTAssertEqual(read.packageAmount, 250)
+        if let observed = read.barcode {
+            XCTAssertEqual(observed, code)
+        } else {
+            // Vision can return no EAN observations on Simulator. Keep OCR real and
+            // explicitly inject the recognized fixture code at the scanner boundary.
+            print("Synthetic meal simulator EAN supplied at scanner boundary")
+            read.barcode = code
+        }
+        let afterOCR = ProcessInfo.processInfo.systemUptime
+        let fast = try XCTUnwrap(ConfirmedPackageDraft(label: read, meals: [stored], imageBlock: nil, followUp: false))
+        let chosen = try XCTUnwrap(fast.meal(for: .half, checking: [stored]))
+        XCTAssertTrue(model.useScannedFood(chosen, original: fast.original))
+        model.includeInsulin()
+        let end = ProcessInfo.processInfo.systemUptime
+        print("Synthetic meal EAN image to draft ms", (end - start) * 1000, "after OCR", (end - afterOCR) * 1000)
+        XCTAssertEqual(chosen.grams, 12.5)
+        XCTAssertEqual(model.insulinToLogText, "")
+        XCTAssertEqual(FoodLine.number(model.carbohydratesText), 12.5)
+        model.carbohydratesText = "14"
+        XCTAssertEqual(model.carbohydratesText, "14")
+        XCTAssertEqual(fast.meal(for: .whole, checking: [stored])?.grams, 25)
+        XCTAssertNil(fast.meal(for: .whole, checking: []))
+        var modified = stored
+        modified.name = "Anden variant"
+        XCTAssertNil(fast.meal(for: .half, checking: [modified]))
+        let transfer = try XCTUnwrap(model.prepareMealTransfer(fast.whole, original: stored, photo: true))
+        XCTAssertTrue(model.hasMealDraft)
+        XCTAssertNil(transfer.combined, "The same product cannot be added twice")
+        XCTAssertEqual(model.carbohydratesText, "14")
+        let manualModel = PenDoseCalculatorViewModel(coreDataManager: harness.core, profileProvider: { .prefilledUnconfirmed },
+                                                     offerMealDose: true, foodOnly: true)
+        manualModel.carbohydratesText = "14"
+        let distinct = try XCTUnwrap(manualModel.prepareMealTransfer(fast.whole, original: stored, photo: true))
+        XCTAssertEqual(distinct.combined?.grams, 39)
+        XCTAssertEqual(manualModel.carbohydratesText, "14")
+        let manual = AutomaticMealPhoto.manualDraft(label: read, meals: [], followUp: nil)
+        XCTAssertEqual(manual.label.barcode, code)
+        XCTAssertEqual(manual.lines.first?.declaration, basis)
+        XCTAssertEqual(manual.package, 250)
+        XCTAssertNil(manual.reviewedMeal())
+    }
+
+    @MainActor func testPackageChoicesRejectAmbiguityVariantsAndStaleOrEstimatedNutrition() throws {
+        let code = "4006381333931"
+        let label = FoodLabelRead(barcode: code, preventAutomaticSharing: true)
+        let basis = FoodBasis(carbs: 10, amount: 100, unit: .ml)
+        let food = FoodPortion(barcode: code, packageAmount: 250,
+                               parts: [.init(name: "Drik", basis: basis, quantity: 75)], packageSource: .panel)
+        let saved = PenFavoriteMeal(name: "Drik", grams: 7.5, kind: .normal, food: food)
+        func quick(_ reading: FoodLabelRead, _ entries: [PenFavoriteMeal]) -> ConfirmedPackageDraft? {
+            ConfirmedPackageDraft(label: reading, meals: entries, imageBlock: nil, followUp: false)
+        }
+        XCTAssertEqual(quick(label, [saved])?.whole.grams, 25)
+        XCTAssertNil(quick(label, [saved, saved]))
+        XCTAssertNil(quick(.init(), [saved]))
+        XCTAssertNil(ConfirmedPackageDraft(label: label, meals: [saved], imageBlock: "Private", followUp: false))
+        XCTAssertNil(ConfirmedPackageDraft(label: label, meals: [saved], imageBlock: nil, followUp: true))
+        for change: (inout FoodLabelRead) -> Void in [
+            { $0.sharingBlock = "Private" }, { $0.ambiguous = true }, { $0.packageAmount = 500 },
+            { $0.basis = .init(carbs: 10, amount: 100, unit: .g) }, { $0.evidence = "Kulhydrat" },
+            { $0.productConflict = true }, { $0.isDeclarationRetake = true },
+            { $0.product = .init(name: "Anden drik", amount: 250, unit: .ml, carbsPer100: 10, sourceURL: nil) }
+        ] {
+            var read = label
+            change(&read)
+            XCTAssertNil(quick(read, [saved]))
+        }
+        for change: (inout PenFavoriteMeal) -> Void in [
+            { $0.food?.packageAmount = nil }, { $0.food?.correctedGrams = 8 },
+            { $0.food?.parts[0].aiNutrition = true }, { $0.grams = 9 },
+            { $0.lastScan = food; $0.lastScan?.parts[0].basis.carbs = 12 },
+            { $0.lastScan = food; $0.lastScan?.packageAmount = 300 }
+        ] {
+            var changed = saved
+            change(&changed)
+            XCTAssertNil(quick(label, [changed]))
+        }
+        let box = CGRect(x: 0.3, y: 0.4, width: 0.4, height: 0.1)
+        for line in ["Nettoindhold 1 L", "250 g", "Drik Zero"] {
+            let read = FoodLabelReader.analyze(fragments: [.init(text: line, box: box)],
+                                               barcodes: [.init(text: code, box: box)])
+            XCTAssertNil(quick(read, [saved]))
+            XCTAssertTrue(FoodReview(label: read, meals: [saved]).unresolved)
+        }
+    }
+
+    @MainActor func testPackagePortionsOnCompactScreenAtLargeText() async throws {
+        let code = "4006381333931"
+        let basis = FoodBasis(carbs: 10, amount: 100, unit: .ml)
+        let food = FoodPortion(barcode: code, packageAmount: 250,
+                               parts: [.init(name: "Juice", basis: basis, quantity: 250)], packageSource: .panel)
+        let saved = PenFavoriteMeal(name: "Multifrugtjuice", grams: 25, kind: .normal, food: food)
+        let fast = try XCTUnwrap(ConfirmedPackageDraft(label: .init(barcode: code), meals: [saved],
+                                                      imageBlock: nil, followUp: false))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 680)
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        for size in [DynamicTypeSize.large, .accessibility2] {
+            let content = KnownPackageChoices(match: fast, cancel: {}, edit: {}, choose: { _ in })
+                .environment(\.dynamicTypeSize, size)
+            let controller = UIHostingController(rootView: content)
+            controller.overrideUserInterfaceStyle = .dark
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            try await Task.sleep(nanoseconds: 200_000_000)
+            controller.view.layoutIfNeeded()
+            let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
+                XCTAssertTrue(controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true))
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "Synthetic known package \(size)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
     @MainActor
     func testStoreStartupRetainsUnlockDuringOpenButNeverStartsTwoStacks() {
         var startup = RootApplicationCoordinator.StoreStartup()
@@ -727,6 +882,20 @@ final class RootHomeInteractionTests: XCTestCase {
             $0.formatted(date: .omitted, time: .shortened)
         })
         XCTAssertEqual(model.state.controls.clockText, publications.last)
+    }
+
+    @MainActor func testClockSchedulesOnlyMinuteBoundariesIncludingAfterMidMinuteActivation() throws {
+        let minute = try XCTUnwrap(Calendar.current.dateInterval(of: .minute, for: .now)?.start)
+        var date = minute.addingTimeInterval(23.75)
+        XCTAssertEqual(RootHomeChartRefresh.nextClockTick(after: date), minute.addingTimeInterval(60))
+        var updates = [String]()
+        while date < minute.addingTimeInterval(1800), updates.count < 31 {
+            updates.append(date.formatted(date: .omitted, time: .shortened))
+            date = RootHomeChartRefresh.nextClockTick(after: date)
+        }
+        XCTAssertEqual(updates, (0..<30).map {
+            minute.addingTimeInterval(Double($0) * 60).formatted(date: .omitted, time: .shortened)
+        })
     }
 
     @MainActor
@@ -1444,7 +1613,7 @@ final class RootHomeInteractionTests: XCTestCase {
         XCTAssertEqual(QuickActionType(rawValue: "silentAlarms"), action)
         for active in [false, true] {
             let item = action.shortcutItem(silenceIsActive: active)
-            XCTAssertEqual(item.localizedTitle, "Lydløs")
+            XCTAssertEqual(item.localizedTitle, "Pause for valgte alarmer")
             XCTAssertNil(item.localizedSubtitle)
             XCTAssertEqual(item.type, "silentAlarms")
             XCTAssertNotNil(item.icon)
@@ -1491,7 +1660,7 @@ final class RootHomeInteractionTests: XCTestCase {
         XCTAssertNil(root.dependencies)
         XCTAssertTrue(manager.handleQuickAction(.silentAlarms))
         XCTAssertNil(root.penCalculatorQuickActionRequest)
-        XCTAssertNil(root.dependencies, "Lydløs must not instantiate treatment services")
+        XCTAssertNil(root.dependencies, "Pause for valgte alarmer must not instantiate treatment services")
         root.requestPenCalculatorQuickAction()
         let pending = try XCTUnwrap(root.penCalculatorQuickActionRequest)
         XCTAssertTrue(manager.handleQuickAction(.silentAlarms))
@@ -2530,6 +2699,32 @@ final class RootHomeInteractionTests: XCTestCase {
         }
     }
 
+    @MainActor func testDiscreetAndOverlappingPausesFitCompactWidth() throws {
+        let start = Date()
+        let pauses: [RootHomeAlarmPause] = [
+            .init(scope: .all, until: start.addingTimeInterval(600)),
+            .init(scope: .selective, until: start.addingTimeInterval(1200))
+        ]
+        for size in [DynamicTypeSize.large, .accessibility2] {
+            let content = VStack(alignment: .leading, spacing: 16) {
+                DiscreetAlertStatusView(controls: true)
+                RootHomeAlarmPauseStatusView(pauses: pauses, openSnooze: {})
+            }
+            .padding(16).frame(width: 320)
+            .background(Color.black)
+            .environment(\.dynamicTypeSize, size)
+            .environment(\.colorScheme, .dark)
+            let renderer = ImageRenderer(content: content)
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.uiImage)
+            XCTAssertEqual(image.size.width, 320, accuracy: 1)
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "Synthetic discreet \(size)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
     func testHomeAlarmPauseShowsOnlyActualPausedKindsAndRevealsTheirLaterExpiry() {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         let low = RootHomeAlarmPause(scope: .individual(.low), until: start.addingTimeInterval(1200))
@@ -2538,6 +2733,9 @@ final class RootHomeInteractionTests: XCTestCase {
         let group = RootHomeAlarmPause(scope: .selective, until: start.addingTimeInterval(600))
         let pauses = [all, low, high, group]
         XCTAssertEqual(RootHomeAlarmPause.visible(pauses, at: start), [all])
+        XCTAssertEqual(RootHomeAlarmPause.summary(pauses, at: start), [all, low, group])
+        XCTAssertEqual(RootHomeAlarmPause.summary(pauses, at: all.until), [low, group])
+        XCTAssertEqual(RootHomeAlarmPause.summary(pauses, at: group.until), [low])
         XCTAssertEqual(RootHomeAlarmPause.visible(pauses, at: all.until), [low, group])
         XCTAssertEqual(RootHomeAlarmPause.visible(pauses, at: group.until), [low])
         XCTAssertEqual(RootHomeAlarmPause.visible(pauses, at: low.until), [])

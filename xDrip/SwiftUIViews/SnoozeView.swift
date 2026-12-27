@@ -8,6 +8,118 @@
 
 import SwiftUI
 import UIKit
+import WatchConnectivity
+
+struct AlertAccessAction: View {
+    @ObservedObject private var access = PhoneAlertAccess.shared
+    var body: some View {
+        if access.actionNeeded {
+            Button {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
+            } label: {
+                Label("Advarsler er begrænset · Åbn notifikationsindstillinger", systemImage: "bell.slash")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.subheadline)
+            }
+            .accessibilityHint("Slå notifikationer og advarsler til for xDrip.")
+        }
+    }
+}
+
+struct DiscreetAlertStatusView: View {
+    let controls: Bool
+    var started: () -> Void = {}
+    @State private var period = DiscreetAlertPeriod.load()
+    @State private var now = Date()
+
+    private func refresh() {
+        period = DiscreetAlertPeriod.load()
+        now = Date()
+    }
+
+    private var waiting: Bool {
+        guard let period, period.until > now, !period.confirmed(), WCSession.isSupported() else { return false }
+        let session = WCSession.default
+        return session.activationState != .activated || session.isPaired
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let period, period.active(at: now) {
+                Button { DiscreetAlertPeriod.end(period) } label: {
+                    let endTime = period.until.formatted(date: .omitted, time: .shortened)
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            Label("Diskret til \(endTime)", systemImage: "bell.badge").fixedSize()
+                            Spacer(minLength: 4)
+                            Text("Afslut").bold().fixedSize()
+                        }
+                        VStack(alignment: .leading) {
+                            Text("Diskret til \(endTime)")
+                            Text("Afslut").bold()
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityHint("Afslutter kun Diskret. Andre pauser fortsætter.")
+            } else if controls {
+                let choices = DiscreetAlertPeriod.choices()
+                let minutes = choices.first ?? 60
+                Button { activate(minutes) } label: {
+                    Label("Diskret · \(duration(minutes))", systemImage: "bell.badge")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .accessibilityHint("Vigtige alarmer kan stadig give lyd.")
+                .buttonStyle(.borderless)
+                Text("Vigtige alarmer kan stadig give lyd.").font(.subheadline.bold())
+                ViewThatFits(in: .horizontal) {
+                    HStack { otherDurations(choices) }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading) { otherDurations(choices) }
+                }
+            }
+            if waiting {
+                Label(period?.stopped == true ? "Afventer ur · afslutning" : "Afventer ur", systemImage: "applewatch")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if controls {
+                Text("Almindelige varsler følger lydløs og haptik på dine enheder. Ingen oplæsning. Tjek også Fokus.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear(perform: refresh)
+        .onReceive(NotificationCenter.default.publisher(for: DiscreetAlertPeriod.changed)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in refresh() }
+        .task(id: now) {
+            guard let seconds = period?.until.timeIntervalSinceNow, seconds > 0, seconds <= 10801 else { return }
+            do { try await Task.sleep(nanoseconds: UInt64((seconds + 0.02) * 1e9)) } catch { return }
+            refresh()
+        }
+    }
+
+    private func duration(_ minutes: Int) -> String {
+        minutes == 30 ? "30 min." : (minutes == 60 ? "1 time" : "\(minutes / 60) timer")
+    }
+
+    private func otherDurations(_ choices: [Int]) -> some View {
+        ForEach(choices.dropFirst(), id: \.self) { minutes in
+            Button { activate(minutes) } label: {
+                Text(duration(minutes)).frame(minHeight: 44)
+            }
+            .accessibilityLabel("Start Diskret i \(duration(minutes))")
+            .buttonStyle(.bordered)
+        }
+    }
+
+    private func activate(_ minutes: Int) {
+        if DiscreetAlertPeriod.start(minutes: minutes) { started() }
+    }
+}
 
 /// Displays active alerts and controls individual or global snooze periods.
 ///
@@ -24,17 +136,8 @@ struct SnoozeView: View {
     
     var body: some View {
         NavigationView {
-            ZStack {
-                // Keep the all-snoozed illustration out of the List
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    contentList(at: context.date)
-                }
-                
-                if viewModel.showAllSnoozedImage {
-                    allSnoozedPlaceholderView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .allowsHitTesting(false)
-                }
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                contentList(at: context.date)
             }
             .navigationTitle(Texts_HomeView.snoozeButton)
             .toolbar {
@@ -78,6 +181,9 @@ struct SnoozeView: View {
         let silenceUntil = SelectiveAlarmSilence.until()
         List {
             Section {
+                DiscreetAlertStatusView(controls: true) { presentationMode.wrappedValue.dismiss() }
+            }
+            Section {
                 // This replaces snoozeAllUISwitchAction(_:) from SnoozeViewController.
                 Toggle(Texts_HomeView.snoozeAllTitle, isOn: Binding(
                     get: { viewModel.snoozeAllSwitchIsOn },
@@ -95,9 +201,11 @@ struct SnoozeView: View {
             if let until = silenceUntil, until > now {
                 Section {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Lydløs til \(until.formatted(date: .omitted, time: .shortened))")
+                        Text("Pause for valgte alarmer til \(until.formatted(date: .omitted, time: .shortened))")
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("Afslut lydløs") { SelectiveAlarmSilence.end() }
+                        Text("Gælder hurtigt fald, høj, meget høj, hurtig stigning, kalibrering, lavt batteri og manglende Loop.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Button("Afslut pause for valgte alarmer") { SelectiveAlarmSilence.end() }
                             .frame(minHeight: 44)
                             .buttonStyle(.borderless)
                     }
@@ -118,7 +226,15 @@ struct SnoozeView: View {
                 }
             }
 
-            if !viewModel.showAllSnoozedImage {
+            if viewModel.showAllSnoozedImage, let end = UserDefaults.standard.snoozeAllAlertsUntilDate {
+                ForEach(viewModel.rows) { row in
+                    if let until = row.individualUntil, until > max(now, end),
+                       until > (row.status(at: now, silenceUntil: silenceUntil).silenceUntil ?? .distantPast) {
+                        Text("\(row.sectionTitle) er fortsat på pause til \(formattedDeadline(until, at: now))")
+                            .font(.subheadline)
+                    }
+                }
+            } else {
                 ForEach(viewModel.rows) { row in
                     let status = row.status(at: now, silenceUntil: silenceUntil)
                     Section(header: alarmSectionHeader(title: row.sectionTitle)) {
@@ -127,6 +243,9 @@ struct SnoozeView: View {
                     }
                 }
             }
+        }
+        .onChange(of: (UserDefaults.standard.snoozeAllAlertsUntilDate ?? .distantPast) > now) { _ in
+            viewModel.refresh()
         }
         .onChange(of: (silenceUntil ?? .distantPast) > now) { _ in
             viewModel.refresh()
@@ -176,19 +295,6 @@ struct SnoozeView: View {
         Text(title)
             .textCase(nil)
             .foregroundStyle(ConstantsUI.sectionHeaderColor)
-    }
-    
-    @ViewBuilder private func allSnoozedPlaceholderView() -> some View {
-        HStack {
-            Spacer()
-            
-            Image(systemName: "speaker.slash.fill")
-                .font(.system(size: 180))
-                .foregroundStyle(Color.red.opacity(0.25))
-                .frame(minHeight: 260)
-            
-            Spacer()
-        }
     }
 }
 
@@ -259,7 +365,7 @@ struct SnoozeView: View {
         }
         
         showAllSnoozedImage = snoozeStatus == .allSnoozed
-        rows = showAllSnoozedImage ? [] : createRows()
+        rows = createRows()
     }
     
     func handleSnoozeAllToggleChanged(isOn: Bool) {

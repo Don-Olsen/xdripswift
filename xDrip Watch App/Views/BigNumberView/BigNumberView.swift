@@ -42,7 +42,9 @@ struct BigNumberView: View {
         let now = Date()
         let directPresentation = watchState.directLibrePresentation(stage: libreDirectCollector.state.stage, at: now)
         let showsDirectReading = watchState.libreWatchOwnership == .watch
-        let directReadingIsStale = showsDirectReading && directPresentation.reading == .stale
+        let directReadingIsStale = (showsDirectReading && directPresentation.reading == .stale) ||
+            (watchState.isShowingDirectLibreReading && !watchState.directLibreReadingIsCurrent(at: now))
+        let discreet = watchState.discreetPeriod?.active(at: now) == true
         let awaitsFirstDirectReading = showsDirectReading && directPresentation.reading == .waiting
 
         VStack(alignment: .center ,spacing: 0) {
@@ -57,7 +59,7 @@ struct BigNumberView: View {
                 .font(.system(size: directReadingIsStale ? (isSmallScreen ? 72 : 84) : (isSmallScreen ? 100 : 120)))
                 .fontWeight(.semibold)
                 .monospacedDigit()
-                .foregroundStyle(directReadingIsStale ? Color.secondary : watchState.bgTextColor())
+                .foregroundStyle(directReadingIsStale ? Color.secondary : watchState.bgTextColor(at: now))
                 .padding(.top, directReadingIsStale ? 0 : (isSmallScreen ? -15 : -20))
                 .padding(.trailing, 10)
                 .lineLimit(1)
@@ -77,7 +79,7 @@ struct BigNumberView: View {
                     .padding(.top, 2)
             }
             
-            if !showsDirectReading || directPresentation.reading == .current {
+            if !directReadingIsStale && (!showsDirectReading || directPresentation.reading == .current) {
                 HStack(alignment: .center, spacing: 10) {
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text(watchState.deltaChangeStringInUserChosenUnit())
@@ -100,7 +102,9 @@ struct BigNumberView: View {
                 .padding(.bottom, 10)
             }
             
-            if !directReadingIsStale && !awaitsFirstDirectReading {
+            if discreet {
+                WatchDiscreetEndButton()
+            } else if !directReadingIsStale && !awaitsFirstDirectReading {
                 let gauge = watchState.gaugeModel(at: now)
                 VStack(alignment: .center, spacing: 1) {
                     Gauge(value: gauge.value, in: gauge.range) {

@@ -337,7 +337,13 @@ async function handle(request, env) {
   const productMode = request.headers.get("x-meal-products");
   const products = portions && (productMode === "1" || productMode === "label");
   const horizon = photo ? undefined : allowedHorizon(input.question);
-  if (productMode === "1" && input.question === "ping") return reply(200, { minutes: 0 }, { "X-Meal-Products": "1" });
+  if (!photo && input.question === "ping") {
+    // Only authenticated, explicitly requested capabilities. Never call a model for this probe.
+    const capabilities = {};
+    if (productMode === "1") capabilities["X-Meal-Products"] = "1";
+    if (request.headers.get("x-meal-estimates") === "1") capabilities["X-Meal-Estimates"] = "1";
+    return reply(200, { minutes: 0 }, capabilities);
+  }
   if (horizon === 0) return reply(200, { minutes: 0 });
 
   const { name, schema, tokens, instructions } = portions ? photoMode(products, withEstimates) : photo ? labels : forecast;

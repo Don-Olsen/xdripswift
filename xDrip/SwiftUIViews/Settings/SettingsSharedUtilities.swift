@@ -833,7 +833,7 @@ enum SettingsRootSearch {
 
     // These controls live together in the nested alarm schedule. Reuse its native row
     // so a specific search leads there directly without duplicating any alarm actions.
-    private static let scheduleTerms = ["måltidsro", "lydløs", "højt om lidt", "grænser", "tidsplaner", "meal quiet", "silence", "high soon"]
+    private static let scheduleTerms = ["måltidsro", "lydløs", "diskret", "pause for valgte alarmer", "højt om lidt", "grænser", "tidsplaner", "meal quiet", "silence", "high soon"]
 
     private static let profileTerms = ["doseringsprofil", "dosisprofil", "bolusberegner", "beregner", "dose profile", "calculator"]
 

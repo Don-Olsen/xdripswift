@@ -1508,7 +1508,8 @@ struct FoodReview {
             let sameBasis = recent.basis == first.basis
             let sameSize = latest.packageAmount == saved.packageAmount
             let currentUnit = label.basis?.unit ?? label.product?.unit
-            unresolved = label.ambiguous || (label.basis.map { $0 != first.basis } ?? false) ||
+            unresolved = label.ambiguous || label.productConflict || label.contradicts(known) ||
+                (label.basis.map { $0 != first.basis } ?? false) ||
                 (currentUnit.map { $0 != first.basis.unit } ?? false) ||
                 (label.packageAmount.map { amount in saved.packageAmount.map { $0 != amount } ?? false } ?? false) ||
                 (!sameBasis && label.basis == nil) || (!sameSize && label.packageAmount == nil)

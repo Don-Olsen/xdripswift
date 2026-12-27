@@ -1,3 +1,9 @@
+### Alarmer og Madfoto efter 4418 · 27. december 2026
+
+- De to fejl med skærpet alarm efter automatisk ventetid blev genskabt og rettet. Alle fem test fra bilaget består. Diskret starter kun ved aktivt valg. Haptiske mønstre er begrænset til manuel afprøvning.
+- Kendte pakker kan åbne en redigerbar kladde på tre tryk. Rettelserne omfatter også frister på uret, historikgrænsen og ventende overførsel til Nightscout. Serveren i drift er uændret.
+- [Ændrede filer, målinger og testplan](ALARMER-OG-MADFOTO-EFTER-4418.md). Fysisk kontrol af notifikationer, haptik, VoiceOver, urversion og kamera udestår. Systemaccept er ikke en bekræftelse på oplevet levering.
+
 <!-- testflight-7.1.1-4418:start -->
 ### TestFlight 7.1.1 (4418)
 

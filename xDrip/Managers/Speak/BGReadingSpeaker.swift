@@ -51,11 +51,21 @@ class BGReadingSpeaker:NSObject {
         // set languageCode in Texts_SpeakReading to value stored in defaults
         Texts_SpeakReading.setLanguageCode(code: UserDefaults.standard.speakReadingLanguageCode)
         
+        discreetObserver = NotificationCenter.default.addObserver(
+            forName: DiscreetAlertPeriod.changed, object: nil, queue: .main
+        ) { [weak self] _ in
+            if DiscreetAlertPeriod.active() { self?.syn.stopSpeaking(at: .immediate) }
+        }
         // changing speakerLanguage code requires action
         UserDefaults.standard.addObserver(self, forKeyPath: UserDefaults.Key.speakReadingLanguageCode.rawValue, options: .new, context: nil)
 
     }
     
+    private var discreetObserver: NSObjectProtocol?
+    deinit {
+        if let discreetObserver { NotificationCenter.default.removeObserver(discreetObserver) }
+    }
+
     // MARK: - public functions
     
     /// will speak the latest reading in the iPhone's language
@@ -71,7 +81,7 @@ class BGReadingSpeaker:NSObject {
         
         // Shortcuts control only the master switch. The optional schedule is a separate gate
         // for new announcements and does not interrupt speech already in progress.
-        if !UserDefaults.standard.shouldSpeakReadings() {
+        if DiscreetAlertPeriod.active() || !UserDefaults.standard.shouldSpeakReadings() {
             return
         }
         

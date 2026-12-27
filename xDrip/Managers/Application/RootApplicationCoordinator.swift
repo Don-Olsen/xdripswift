@@ -77,6 +77,33 @@ struct InitialCalibrationRequestGate {
     }
 }
 
+@MainActor final class PhoneAlertAccess: ObservableObject {
+    static let shared = PhoneAlertAccess()
+    @Published private(set) var actionNeeded = false
+    private var revision: UInt64 = 0
+    private var requesting = false
+
+    func refresh() {
+        guard !requesting else { return }
+        revision &+= 1
+        let current = revision
+        Task {
+            let center = UNUserNotificationCenter.current()
+            var settings = await center.notificationSettings()
+            guard current == revision else { return }
+            if settings.authorizationStatus == .notDetermined, UIApplication.shared.applicationState == .active {
+                requesting = true
+                _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+                settings = await center.notificationSettings()
+                requesting = false
+            }
+            guard current == revision else { return }
+            actionNeeded = settings.authorizationStatus != .notDetermined &&
+                (settings.authorizationStatus != .authorized || settings.alertSetting != .enabled)
+        }
+    }
+}
+
 /// Owns the long-lived application services previously created by RootViewController.
 ///
 /// SwiftUI owns the complete root view hierarchy. This coordinator remains an NSObject because it
@@ -610,19 +637,7 @@ struct InitialCalibrationRequestGate {
         // if bg post processing changes, update the chart
         NotificationCenter.default.addObserver(self, selector: #selector(handleBgPostProcessingDidUpdate), name: Notification.Name(ConstantsNotifications.NotificationIdentifierForBgPostProcessing.bgPostProcessingDidUpdate), object: nil)
         
-        // check if app is allowed to send local notification and if not ask it
-        UNUserNotificationCenter.current().getNotificationSettings { (notificationSettings) in
-            switch notificationSettings.authorizationStatus {
-            case .notDetermined, .denied:
-                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { (success, error) in
-                    if let error = error {
-                        trace("in startServices, request notification authorization failed : %{public}@", log: self.log, category: ConstantsLog.categoryRootView, type: .error, error.localizedDescription)
-                    }
-                }
-            default:
-                break
-            }
-        }
+        PhoneAlertAccess.shared.refresh()
         
         // setup the timer logic for updating the view regularly
         setupUpdateLabelsAndChartTimer()
@@ -1333,9 +1348,11 @@ struct InitialCalibrationRequestGate {
     private func processNewGlucoseData(
         glucoseData: inout [GlucoseData],
         sensorAge: TimeInterval?,
-        processingMode: LibreWatchGlucoseProcessingMode = .live
+        processingMode: LibreWatchGlucoseProcessingMode = .live,
+        checkedWatchHistory: [BgReading]? = nil
     ) -> Int {
         let historicalWatchOnly = !processingMode.permitsCurrentValueAndLiveSideEffects
+        guard !historicalWatchOnly || (checkedWatchHistory != nil && glucoseData.count == 1) else { return 0 }
         // Child-context object IDs can still be temporary until the asynchronous
         // parent save. The payload UUID is stable throughout that hand-off.
         var insertedHistoricalIDs = Set<String>()
@@ -1389,25 +1406,21 @@ struct InitialCalibrationRequestGate {
             
             // assign value of timeStampLastBgReading
             var timeStampLastBgReading = Date(timeIntervalSince1970: 0)
-            if let lastReading = bgReadingsAccessor.last(forSensor: nil, includingSuppressed: true) {
+            if !historicalWatchOnly, let lastReading = bgReadingsAccessor.last(forSensor: nil, includingSuppressed: true) {
                 timeStampLastBgReading = lastReading.timeStamp
             }
             
             let duplicateReadingWindow = TimeInterval(minutes: 2.5)
             let oldestIncomingTimeStamp = glucoseData.map { $0.timeStamp }.min()
             let newestIncomingTimeStamp = glucoseData.map { $0.timeStamp }.max()
-            var existingBgReadingsInIncomingRange = [BgReading]()
-            
-            if let oldestIncomingTimeStamp = oldestIncomingTimeStamp, let newestIncomingTimeStamp = newestIncomingTimeStamp {
-                let from = historicalWatchOnly
-                    ? Date().addingTimeInterval(-LibreWatchHistoryPolicy.maximumAge)
-                    : oldestIncomingTimeStamp.addingTimeInterval(-duplicateReadingWindow)
-                let to = historicalWatchOnly
-                    ? Date()
-                    : newestIncomingTimeStamp.addingTimeInterval(duplicateReadingWindow)
-                existingBgReadingsInIncomingRange = bgReadingsAccessor.getBgReadings(from: from, to: to, on: coreDataManager.mainManagedObjectContext, includingSuppressed: true)
+            var existingBgReadingsInIncomingRange = checkedWatchHistory ?? []
+            if !historicalWatchOnly, let oldestIncomingTimeStamp, let newestIncomingTimeStamp {
+                existingBgReadingsInIncomingRange = bgReadingsAccessor.getBgReadings(
+                    from: oldestIncomingTimeStamp.addingTimeInterval(-duplicateReadingWindow),
+                    to: newestIncomingTimeStamp.addingTimeInterval(duplicateReadingWindow),
+                    on: coreDataManager.mainManagedObjectContext, includingSuppressed: true)
             }
-            
+
             /// in case loopdelay > 0, this will be used to share with Loop
             /// - it will contain the full range off per minute readings (in stead of filtered by 5 minutes
             /// - reset to empty array
@@ -1483,28 +1496,11 @@ struct InitialCalibrationRequestGate {
                             activeSensor.noiseHistoryIsComplete = false
                         }
                         
-                        if isValidForDownstream {
-                            trace(
-                                "in processNewGlucoseData, new reading created, timestamp = %{public}@, calculatedValue = %{public}@",
-                                log: self.log,
-                                category: ConstantsLog.categoryRootView,
-                                type: .debug,
-                                newReading.timeStamp.description(with: .current),
-                                newReading.calculatedValue.description.replacingOccurrences(of: ".", with: ",")
-                            )
-                        } else {
-                            trace(
-                                "in processNewGlucoseData, retained non-exportable reading, validity = %{public}@, timestamp = %{public}@",
-                                log: self.log,
-                                category: ConstantsLog.categoryRootView,
-                                type: .info,
-                                troubleshooting: .standard(.sensor(.unusableReading)),
-                                String(describing: downstreamValidity),
-                                newReading.timeStamp.description(with: .current)
-                            )
+                        if !isValidForDownstream {
+                            trace("Retained non-exportable reading", log: self.log, category: ConstantsLog.categoryRootView,
+                                  type: .info, troubleshooting: .standard(.sensor(.unusableReading)))
                         }
-                        
-                        // save the newly created bgreading permenantly in coredata
+
                         let readingWasSaved = coreDataManager.saveChanges()
                         guard readingWasSaved else {
                             coreDataManager.mainManagedObjectContext.delete(newReading)
@@ -1582,15 +1578,17 @@ struct InitialCalibrationRequestGate {
                     onlyNewHistoricalReadingIDs: insertedHistoricalIDs
                 )
                 let historicalIDs = insertedHistoricalIDs
+                let historySensorID = activeSensor.id
                 coreDataManager.saveChanges { [weak self] saved in
                     guard saved, let self else { return }
-                    let historical = bgReadingsAccessor.getBgReadings(from: oldestIncomingTimeStamp,
-                        to: Date(), on: coreDataManager.mainManagedObjectContext, includingSuppressed: true)
-                        .filter { historicalIDs.contains($0.id) && $0.isValidForDownstream && !$0.isSuppressedByFiveMinuteCadence }
-                    // Destination managers enforce their own enabled setting and cadence against
-                    // stored neighbours. These queues never update live cursors or trigger alarms.
-                    self.nightscoutSyncManager?.storeHistoricalBgReadingsInNightscout(bgReadings: historical)
-                    self.healthKitManager?.storeHistoricalBgReadingsInHealthKit(bgReadings: historical)
+                    guard let historical = try? bgReadingsAccessor.exportSavedHistory(
+                        ids: historicalIDs, sensorID: historySensorID,
+                        nightscout: { self.nightscoutSyncManager?.storeHistoricalBgReadingsInNightscout(bgReadings: $0) },
+                        healthKit: { self.healthKitManager?.storeHistoricalBgReadingsInHealthKit(bgReadings: $0) }
+                    ) else {
+                        trace("Could not retrieve saved history", log: self.log, category: ConstantsLog.categoryRootView, type: .error)
+                        return
+                    }
                     let receivedAt = Date()
                     for row in historical {
                         LowSoonReadingReference(row).record(at: receivedAt, highLimit: nil, outcome: nil,
@@ -3232,6 +3230,7 @@ struct InitialCalibrationRequestGate {
     private var shouldRenewLiveActivityOnActivation = true
 
     @objc private func restartLiveActivityWhenActive() {
+        PhoneAlertAccess.shared.refresh()
         guard shouldRenewLiveActivityOnActivation else { return }
         shouldRenewLiveActivityOnActivation = false
         guard UserDefaults.standard.liveActivityType != .disabled else { return }
@@ -3633,7 +3632,7 @@ extension RootApplicationCoordinator: @preconcurrency CGMTransmitterDelegate {
         guard Thread.isMainThread,
               let activeSensor,
               activeSensor.id == sensorID,
-              let coreDataManager,
+              coreDataManager != nil,
               let bgReadingsAccessor,
               glucoseData.count == 1,
               let glucose = glucoseData.first,
@@ -3646,38 +3645,18 @@ extension RootApplicationCoordinator: @preconcurrency CGMTransmitterDelegate {
               now.timeIntervalSince(glucose.timeStamp) <= LibreWatchHistoryPolicy.maximumAge
         else { return .invalidPayload }
 
-        let existing = bgReadingsAccessor.getBgReadings(
-            from: now.addingTimeInterval(-LibreWatchHistoryPolicy.maximumAge),
-            to: now,
-            on: coreDataManager.mainManagedObjectContext,
-            includingSuppressed: true
-        )
-        if let exactPayload = existing.first(where: {
-            $0.sensor?.id == sensorID && $0.id == sourceID
-        }) {
-            return LibreWatchStoredReadingPolicy.outcome(
-                isValid: exactPayload.isValidForDownstream,
-                calculatedValue: exactPayload.calculatedValue
-            )
-        }
-        if existing.contains(where: {
-            LibreWatchHistoryPolicy.collides(
-                payloadID: nil,
-                measuredAt: glucose.timeStamp,
-                sensorID: sensorID,
-                existingID: $0.id,
-                existingAt: $0.timeStamp,
-                existingSensorID: $0.sensor?.id,
-                existingIsValid: $0.isValidForDownstream
-            )
-        }) {
-            return .duplicate
-        }
+        guard let existing = try? bgReadingsAccessor.watchHistoryCandidates(
+            sensorID: sensorID, payloadID: sourceID, at: glucose.timeStamp
+        ) else { return .historyNotInserted }
+        if let outcome = LibreWatchStoredReadingPolicy.priorOutcome(
+            rows: existing, sensorID: sensorID, payloadID: sourceID, measuredAt: glucose.timeStamp
+        ) { return outcome }
 
         return processNewGlucoseData(
             glucoseData: &glucoseData,
             sensorAge: nil,
-            processingMode: .historicalBackfill
+            processingMode: .historicalBackfill,
+            checkedWatchHistory: existing
         ) > 0 ? .historicalInserted : .historyNotInserted
     }
     
@@ -3827,7 +3806,7 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
             completionHandler(LowFollowUpStore.shared.isCurrent(notification.request) ? [.banner, .list, .sound] : [])
             return
         }
-        if notification.request.identifier == ForecastAlertDeliveryTest.identifier {
+        if ForecastAlertDeliveryTest.isTest(notification.request.identifier) {
             completionHandler([.banner, .list, .sound])
             return
         }
@@ -3985,7 +3964,7 @@ extension RootApplicationCoordinator: @preconcurrency UNUserNotificationCenterDe
             completionHandler()
             return
         }
-        if response.notification.request.identifier == ForecastAlertDeliveryTest.identifier {
+        if ForecastAlertDeliveryTest.isTest(response.notification.request.identifier) {
             completionHandler()
             return
         }

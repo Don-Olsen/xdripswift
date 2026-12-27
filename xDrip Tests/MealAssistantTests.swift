@@ -11,12 +11,28 @@ import XCTest
         let enabled = server.usingAutomaticPhotos(true)
         let probe = try enabled.request(.question("ping"))
         XCTAssertEqual(probe.value(forHTTPHeaderField: "X-Meal-Products"), "1")
-        XCTAssertNil(probe.value(forHTTPHeaderField: "X-Meal-Estimates"))
+        XCTAssertEqual(probe.value(forHTTPHeaderField: "X-Meal-Estimates"), "1")
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: XCTUnwrap(probe.httpBody)) as? [String: String], ["question": "ping"])
         XCTAssertNil(probe.value(forHTTPHeaderField: "X-Meal-Request-ID"))
         XCTAssertNil(try server.request(.question("ping")).value(forHTTPHeaderField: "X-Meal-Products"))
         XCTAssertNil(try enabled.request(.question("Om en time?")).value(forHTTPHeaderField: "X-Meal-Products"))
+        XCTAssertNil(try enabled.request(.question("Om en time?")).value(forHTTPHeaderField: "X-Meal-Estimates"))
         let photo = try enabled.request(.photo(Data([255, 216, 255])))
         XCTAssertEqual(photo.value(forHTTPHeaderField: "X-Meal-Estimates"), "1")
+    }
+
+    func testOldPingIsStillUsableAndNeverConfirmsUnadvertisedEstimates() throws {
+        let body = Data(#"{"minutes":0}"#.utf8)
+        let legacy = try MealAssistantRelay.validateProbe(body, productsRequired: true, products: "1", estimates: nil)
+        XCTAssertTrue(legacy.products)
+        XCTAssertFalse(legacy.estimates)
+        let current = try MealAssistantRelay.validateProbe(body, productsRequired: true, products: "1", estimates: "1")
+        XCTAssertTrue(current.estimates)
+        XCTAssertThrowsError(try MealAssistantRelay.validateProbe(body, productsRequired: true, products: nil, estimates: "1"))
+        XCTAssertThrowsError(try MealAssistantRelay.validateProbe(Data(#"{"minutes":45}"#.utf8),
+            productsRequired: false, products: nil, estimates: "1"))
+        let manual = try MealAssistantRelay.validateProbe(body, productsRequired: false, products: nil, estimates: "2")
+        XCTAssertFalse(manual.estimates)
     }
 
     func testNutrientEstimateIsOnlyAProposalForUncertainPortionsAndUnknownRecipes() throws {

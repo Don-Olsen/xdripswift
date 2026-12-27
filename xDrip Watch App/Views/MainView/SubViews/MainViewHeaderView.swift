@@ -29,7 +29,8 @@ struct MainViewHeaderView: View {
             VStack(alignment: .trailing, spacing: 0) {
                 Spacer()
                 
-                Text(watchState.deltaChangeStringInUserChosenUnit())
+                Text(watchState.directLibreReadingIsStale ? watchState.lastUpdatedMinsAgoString() :
+                    watchState.deltaChangeStringInUserChosenUnit())
                     .font(.system(size: isSmallScreen ? 18 : 20, weight: .medium))
                     .monospacedDigit()
                     .lineLimit(1)

@@ -22,6 +22,18 @@ enum GlucoseReadingInsertionPolicy {
 }
 
 enum LibreWatchStoredReadingPolicy {
+    static func priorOutcome(rows: [BgReading], sensorID: String, payloadID: String,
+                             measuredAt: Date) -> LibreWatchDeliveryOutcome? {
+        if let exact = rows.first(where: { $0.sensor?.id == sensorID && $0.id == payloadID }) {
+            return outcome(isValid: exact.isValidForDownstream, calculatedValue: exact.calculatedValue)
+        }
+        return rows.contains {
+            LibreWatchHistoryPolicy.collides(payloadID: nil, measuredAt: measuredAt, sensorID: sensorID,
+                existingID: $0.id, existingAt: $0.timeStamp, existingSensorID: $0.sensor?.id,
+                existingIsValid: $0.isValidForDownstream)
+        } ? .duplicate : nil
+    }
+
     static func outcome(isValid: Bool, calculatedValue: Double) -> LibreWatchDeliveryOutcome {
         if isValid { return .duplicate }
         // Zero can mean calibration is not yet ready. A completed internal error is a
@@ -60,6 +72,41 @@ class BgReadingsAccessor: ObservableObject {
     }
 
     // MARK: - public functions
+
+    // Both history lookups run on the main context and never change the normal,
+    // open bounds used by charts, cursors and live imports. A failed duplicate
+    // check must prevent insertion instead of looking like an empty database.
+    func watchHistoryCandidates(sensorID: String, payloadID: String, at date: Date) throws -> [BgReading] {
+        let tolerance = LibreWatchHistoryPolicy.collisionTolerance
+        let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
+        request.predicate = NSPredicate(format: "sensor.id == %@ AND (id == %@ OR (timeStamp >= %@ AND timeStamp <= %@))",
+            sensorID, payloadID, date.addingTimeInterval(-tolerance) as NSDate, date.addingTimeInterval(tolerance) as NSDate)
+        return try coreDataManager.mainManagedObjectContext.fetch(request)
+    }
+
+    /// Fetch by identity after post-processing. In particular a one-row batch
+    /// has its oldest and newest timestamps at the very same instant.
+    func savedHistoricalRows(ids: Set<String>, sensorID: String) throws -> [BgReading] {
+        guard !ids.isEmpty else { return [] }
+        let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
+        request.predicate = NSPredicate(format: "sensor.id == %@ AND id IN %@", sensorID, Array(ids))
+        request.sortDescriptors = [NSSortDescriptor(key: #keyPath(BgReading.timeStamp), ascending: true)]
+        var seen = Set<String>()
+        return try coreDataManager.mainManagedObjectContext.fetch(request).filter {
+            $0.isValidForDownstream && !$0.isSuppressedByFiveMinuteCadence && seen.insert($0.id).inserted
+        }
+    }
+
+    func exportSavedHistory(ids: Set<String>, sensorID: String,
+                            nightscout: ([BgReading]) -> Void,
+                            healthKit: ([BgReading]) -> Void) throws -> [BgReading] {
+        let rows = try savedHistoricalRows(ids: ids, sensorID: sensorID)
+        guard !rows.isEmpty else { return [] }
+        // Each destination applies its own opt-in and cadence. No live cursor or alarm.
+        nightscout(rows)
+        healthKit(rows)
+        return rows
+    }
 
     /// Calibration context is independent of the incoming batch's duplicate window. Fetch
     /// earlier rows for this sensor only, including one-minute rows hidden by display cadence.

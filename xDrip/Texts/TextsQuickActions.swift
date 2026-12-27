@@ -11,7 +11,7 @@ class Texts_QuickActions {
     
     static let silentAlarms: String = {
         NSLocalizedString("quickactions_silent_alarms", tableName: filename, bundle: Bundle.main,
-                          value: "Lydløs", comment: "One-tap selective alarm pause, without a subtitle")
+                          value: "Pause for valgte alarmer", comment: "One-tap selective alarm pause, without a subtitle")
     }()
 
     static let speakReadings: String = {

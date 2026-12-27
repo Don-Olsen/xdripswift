@@ -57,7 +57,7 @@
 "settingsviews_row_alerts" = "Grænser og tidsplaner";
 "settingsviews_volume_tests_section_title" = "Test alarmvolumen";
 "settingsviews_alert_types_section_footer" = "Indstil lyd, vibration, snooze og tilsidesættelse af lydløs tilstand for hver alarmtype.";
-"settingsviews_alerts_section_footer" = "Vælg, hvornår du får besked, og indstil Måltidsro, Lydløs og Højt om lidt.";
+"settingsviews_alerts_section_footer" = "Vælg, hvornår du får besked, og indstil Måltidsro, Pause for valgte alarmer og Højt om lidt.";
 "settingsviews_sectiontitlehealthkit" = "Apple Health";
 "settingsviews_healthkit" = "Skriv til Apple Health";
 "settingsviews_sectiontitledexcomshareupload" = "Dexcom Share";

@@ -351,7 +351,7 @@ final class WatchPenGlucoseRevision: @unchecked Sendable {
                               lowAt: facts.low ? facts.reading?.date : nil,
                               lowMgdl: facts.low ? facts.reading?.mgdl : nil,
                               possibleDuplicate: store.possibleDuplicate,
-                              reminderIsScheduled: store.reminderIsScheduled)
+                              reminderIsScheduled: store.reminderIsScheduled, watchReminders: store.watchReminders)
     }
 
     struct CalculationFailure: Error, Equatable {
@@ -988,7 +988,12 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
             forName: Notification.Name("xdrip.mealQuiet.changed"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.publishMealQuietState() }
         })
+        libreWatchObservers.append(NotificationCenter.default.addObserver(
+            forName: DiscreetAlertPeriod.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.publishDiscreetPeriod()
+        })
         Task { @MainActor [weak self] in self?.publishMealQuietState() }
+        publishDiscreetPeriod()
 
         if let transmitter = bluetoothPeripheralManager.getCGMTransmitter() as? CGMLibre2Transmitter {
             if recoveredOfflineRevocation, let libreWatchDirectSession {
@@ -2502,6 +2507,28 @@ final class WatchManager: NSObject, ObservableObject, @unchecked Sendable {
         return true
     }
 
+    private func publishDiscreetPeriod() {
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled,
+              let state = DiscreetAlertPeriod.load(), state.until > Date(),
+              let data = try? JSONEncoder().encode(state) else { return }
+        let key = DiscreetAlertPeriod.stateKey
+        let payload: [String: Any] = [key: data]
+        if DiscreetAlertPeriod.decode(session.applicationContext[key]) != state {
+            try? session.updateApplicationContext(WatchPhoneRefreshService.merging(payload, into: session.applicationContext))
+        }
+        guard !state.confirmed() else { return }
+        if !session.outstandingUserInfoTransfers.contains(where: { DiscreetAlertPeriod.decode($0.userInfo[key]) == state }) {
+            session.transferUserInfo(payload)
+        }
+        if session.isReachable { session.sendMessage(payload, replyHandler: nil, errorHandler: nil) }
+    }
+
+    private func handleDiscreetReceipt(_ message: [String: Any]) -> Bool {
+        guard let response = DiscreetAlertPeriod.decode(message[DiscreetAlertPeriod.responseKey]) else { return false }
+        DispatchQueue.main.async { DiscreetAlertPeriod.confirm(response) }
+        return true
+    }
+
     @MainActor
     private func publishMealQuietState() {
         let latest = MealQuietManager.shared.watchState
@@ -2655,6 +2682,7 @@ extension WatchManager: WCSessionDelegate {
             self?.processWatchUpdate(updateTypes: [.status, .bgReadings], forceComplicationUpdate: false)
             self?.sendLibreWatchSession()
             self?.publishPhoneReturnProof()
+            self?.publishDiscreetPeriod()
             Task { @MainActor [weak self] in self?.publishMealQuietState() }
         }
     }
@@ -2671,6 +2699,7 @@ extension WatchManager: WCSessionDelegate {
             }
             return
         }
+        if handleDiscreetReceipt(message) { return }
         if handleMealQuietEnd(message, reply: nil) { return }
         if handleWatchPenLog(message, reply: nil) { return }
         if handleWatchPenCalculation(message, reply: nil) { return }
@@ -2718,6 +2747,7 @@ extension WatchManager: WCSessionDelegate {
     }
 
     func session(_: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        if handleDiscreetReceipt(userInfo) { return }
         if handleMealQuietEnd(userInfo, reply: nil) { return }
         if handleWatchPenLog(userInfo, reply: nil) { return }
         if handleManualWatchTreatment(userInfo, reply: nil) { return }
@@ -2732,6 +2762,7 @@ extension WatchManager: WCSessionDelegate {
                 self.phoneRefresh.reachable()
                 self.sendLibreWatchSession()
                 self.publishPhoneReturnProof()
+                self.publishDiscreetPeriod()
                 Task { @MainActor [weak self] in self?.publishMealQuietState() }
             }
         }

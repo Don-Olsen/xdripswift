@@ -31,16 +31,22 @@ struct RootHomeAlarmPauseStatusView: View {
 
     var body: some View {
         let now = max(Date(), lastExpiry)
-        let active = RootHomeAlarmPause.visible(pauses, at: now)
+        let active = RootHomeAlarmPause.summary(pauses, at: now)
         let until = active.map(\.until).min()
         Group {
             if let first = active.first {
                 Button(action: openSnooze) {
                     HStack(spacing: 8) {
                         Image(systemName: "bell.slash").accessibilityHidden(true)
-                        Text(title(for: first)).fixedSize(horizontal: false, vertical: true)
-                        if active.count > 1 {
-                            Text("+\(active.count - 1)").fontWeight(.semibold)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title(for: first))
+                            if active.count > 1 {
+                                Text(title(for: active[1])).font(.footnote)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        if active.count > 2 {
+                            Text("+\(active.count - 2)").fontWeight(.semibold)
                         }
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right").accessibilityHidden(true)

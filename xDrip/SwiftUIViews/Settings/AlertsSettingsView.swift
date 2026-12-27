@@ -9,6 +9,7 @@
 import CoreData
 import os
 import SwiftUI
+import UserNotifications
 
 /// One visible alarm section backed by the persisted entries for a single AlertKind.
 /// Keeping the kind with its rows avoids translating filtered UI positions back into enum raw values.
@@ -140,6 +141,8 @@ struct AlertEntryEditRequest {
 }
 
 struct AlertsSettingsView: View {
+    @State private var testResult: String?
+    @State private var requestingTest = false
     @ObservedObject var viewModel: AlertsSettingsViewModel
     @AppStorage(HighSoonAdvisoryPolicy.enabledKey) private var highSoonAdvisoryEnabled = true
     @ObservedObject private var mealQuiet = MealQuietManager.shared
@@ -163,7 +166,32 @@ struct AlertsSettingsView: View {
                     }
                 }
             }
-            Section("Lydløs") {
+            Section("Varsling · Automatisk") {
+                AlertAccessAction()
+                Text("Direkte uralarmer kommer på uret. Apple fordeler telefonens varsler. Lydløs, haptik og Fokus kan påvirke leveringen.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button("Test nu") {
+                    requestingTest = true
+                    Task {
+                        defer { requestingTest = false }
+                        let center = UNUserNotificationCenter.current()
+                        let settings = await center.notificationSettings()
+                        guard settings.authorizationStatus == .authorized, settings.alertSetting == .enabled else {
+                            testResult = "Slå advarsler til i notifikationsindstillingerne."
+                            return
+                        }
+                        do {
+                            try await center.add(ForecastAlertDeliveryTest.settingsRequest())
+                            testResult = "Test planlagt til \(Date().addingTimeInterval(15).formatted(date: .omitted, time: .standard)). Du kan låse telefonen nu."
+                        } catch { testResult = "Testen kunne ikke planlægges. Prøv igen." }
+                    }
+                }
+                .disabled(requestingTest)
+                Text(testResult ?? "Prøv et almindeligt varsel om 15 sekunder. Det ændrer ingen registreringer eller pauser.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityLabel(testResult ?? "Testen kommer efter 15 sekunder.")
+            }
+            Section("Pause for valgte alarmer") {
                 SettingsStaticRowView(title: "Varighed",
                     detail: "\(SelectiveAlarmSilence.durationMinutes()) minutter",
                     isEnabled: true, showsDisclosure: true,
@@ -219,7 +247,7 @@ struct AlertsSettingsView: View {
     private func presentSilenceDurationSelection() {
         let choices = SelectiveAlarmSilence.durationChoices
         settingsSelection = SettingsSelectionListContent(
-            title: "Lydløs · varighed", data: choices.map { "\($0) minutter" },
+            title: "Pause for valgte alarmer · varighed", data: choices.map { "\($0) minutter" },
             selectedRow: choices.firstIndex(of: SelectiveAlarmSilence.durationMinutes()),
             actionTitle: Texts_Common.Ok, cancelTitle: Texts_Common.Cancel,
             action: { index in
