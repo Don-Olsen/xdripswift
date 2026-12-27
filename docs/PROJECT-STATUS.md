@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4418:start -->
+### TestFlight 7.1.1 (4418)
+
+- Kildecommit og tag: `15e91247ebcf1977f0bbe31209e7ce8cbc43538b` / `testflight-7.1.1-4418`.
+- Tests: 2542/2542 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-27T09:43:30.886873+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/a9c8a67f-fd5e-4bbd-a6e9-2014b30473a9).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4418:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ### Madfoto efter 4417
 
 - Ved modstridende oplysninger kan man vælge den gemte deklaration med tilhørende enhed og pakningsstørrelse. Kilden følger med til genåbning. Retter man et nul på en navnløs etiket, kan man fortsat åbne boluskladden.
