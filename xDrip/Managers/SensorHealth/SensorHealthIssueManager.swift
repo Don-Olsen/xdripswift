@@ -508,7 +508,7 @@ final class SensorHealthIssueManager: ObservableObject {
     }
 }
 
-/// One optional, non-repeating reminder, independent of glucose alarms and their schedules.
+/// One automatic, non-repeating reminder per sensor, independent of glucose alarms.
 /// A fixed notification identifier also makes re-submission after a restart idempotent.
 @MainActor
 final class SensorExpiryReminder {
@@ -516,6 +516,8 @@ final class SensorExpiryReminder {
     nonisolated static let identifier = "sensorExpiry.endingSoon"
     nonisolated static let enabledKey = "sensorExpiry.enabled"
     nonisolated static let hoursKey = "sensorExpiry.hours"
+    nonisolated static let enabledByDefault = true
+    nonisolated static let defaultHours = 24
     private static let planKey = "sensorExpiry.lastPlan"
 
     struct Plan: Codable, Equatable {
@@ -524,12 +526,20 @@ final class SensorExpiryReminder {
         let expiry: Date
         let deadline: Date
 
+        /// The EU Libre 2 driver includes a 12-hour tail in its technical maximum.
+        /// Show and plan the change at the labelled 14/15 days without changing receiver behaviour.
+        static func wearDays(source: String, reportedDays: Double) -> Double {
+            guard source == CGMTransmitterType.Libre2.rawValue,
+                  reportedDays == 14.5 || reportedDays == 15.5 else { return reportedDays }
+            return reportedDays - 0.5
+        }
+
         init?(session: String, source: String, start: Date, days: Double, hours: Int) {
             guard !session.isEmpty, !source.isEmpty, start.timeIntervalSince1970.isFinite,
                   days.isFinite, days > 0, (1...48).contains(hours) else { return nil }
             self.session = session
             self.source = source
-            expiry = start.addingTimeInterval(days * 86400)
+            expiry = start.addingTimeInterval(Self.wearDays(source: source, reportedDays: days) * 86400)
             deadline = expiry.addingTimeInterval(-Double(hours) * 3600)
             guard deadline.timeIntervalSince1970.isFinite else { return nil }
         }
@@ -549,19 +559,28 @@ final class SensorExpiryReminder {
     }
 
     func refresh(sensor: Sensor?, transmitter: CGMTransmitter?) {
-        guard defaults.bool(forKey: Self.enabledKey), defaults.isMaster, let sensor, sensor.endDate == nil,
-              let type = defaults.cgmTransmitterType, let transmitter, transmitter.cgmTransmitterType() == type else {
-            reconcile(nil)
-            return
-        }
-        // After a restart a Libre transmitter may not have received an NFC callback yet.
-        // Never reuse the display lifetime cached for a previous sensor.
-        var days = transmitter.maxSensorAgeInDays()
-        if days == nil, type == .Libre2, let patch = defaults.librePatchInfo, patch.count >= 6 {
-            days = LibreSensorType.type(patchInfo: patch.hexEncodedString().uppercased())?.maxSensorAgeInDays()
-        }
-        let hours = defaults.object(forKey: Self.hoursKey) as? Int ?? 24
-        reconcile(Plan(session: sensor.id, source: type.rawValue, start: sensor.startDate, days: days ?? 0, hours: hours))
+        // Sensor registration can precede the first visit to settings. An absent key
+        // selects the automatic reminder, while an explicit opt-out survives sensor changes.
+        let enabled = defaults.object(forKey: Self.enabledKey) as? Bool ?? Self.enabledByDefault
+        let hours = defaults.object(forKey: Self.hoursKey) as? Int ?? Self.defaultHours
+        reconcile(enabled ? plan(sensor: sensor, transmitter: transmitter, hours: hours) : nil)
+    }
+
+    /// The settings preview and the notification must use the same active sensor and deadline.
+    func plan(sensor: Sensor?, transmitter: CGMTransmitter?, hours: Int) -> Plan? {
+        guard defaults.isMaster, let sensor, sensor.endDate == nil, let type = defaults.cgmTransmitterType,
+              let transmitter, transmitter.cgmTransmitterType() == type else { return nil }
+        guard let days = reportedDays(for: transmitter) else { return nil }
+        return Plan(session: sensor.id, source: type.rawValue, start: sensor.startDate, days: days, hours: hours)
+    }
+
+    /// The transmitter may not have received an NFC callback after restart.
+    /// Never reuse a lifetime cached for a previous sensor to plan a reminder.
+    func reportedDays(for transmitter: CGMTransmitter) -> Double? {
+        if let days = transmitter.maxSensorAgeInDays() { return days }
+        guard transmitter.cgmTransmitterType() == .Libre2, let patch = defaults.librePatchInfo,
+              patch.count >= 6 else { return nil }
+        return LibreSensorType.type(patchInfo: patch.hexEncodedString().uppercased())?.maxSensorAgeInDays()
     }
 
     /// Serialize edits with outstanding adds. A changed, future deadline can be armed even

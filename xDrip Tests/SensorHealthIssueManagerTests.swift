@@ -25,12 +25,111 @@ final class SensorExpiryReminderTests: XCTestCase {
         func removeDeliveredNotifications(withIdentifiers ids: [String]) { removed += ids }
     }
 
+    private final class LibreTransmitter: CGMTransmitter {
+        var days: Double? = 15.5
+        func maxSensorAgeInDays() -> Double? { days }
+        func cgmTransmitterType() -> CGMTransmitterType { .Libre2 }
+        func getCBUUID_Service() -> String { "" }
+        func getCBUUID_Receive() -> String { "" }
+    }
+
+    @MainActor func testRegistrationAutomaticallySchedulesOneDayBeforeChangeAndReplacesOldSensor() async throws {
+        let suite = "SensorExpiryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.cgmTransmitterTypeAsString = CGMTransmitterType.Libre2.rawValue
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let registration = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let first = Sensor(startDate: registration, nsManagedObjectContext: core.mainManagedObjectContext)
+        let transmitter = LibreTransmitter()
+        let center = Center()
+        let manager = SensorExpiryReminder(defaults: defaults, center: center)
+
+        // No visit to the settings view, no preference written by the user.
+        manager.refresh(sensor: first, transmitter: transmitter)
+        manager.refresh(sensor: first, transmitter: transmitter)
+        XCTAssertEqual(center.requests.count, 1)
+        let trigger = try XCTUnwrap(center.requests.first?.trigger as? UNCalendarNotificationTrigger)
+        XCTAssertEqual(Calendar(identifier: .gregorian).date(from: trigger.dateComponents),
+                       first.startDate.addingTimeInterval(14 * 86400))
+        XCTAssertFalse(trigger.repeats)
+
+        first.endDate = registration.addingTimeInterval(15 * 86400)
+        manager.refresh(sensor: nil, transmitter: transmitter)
+        let next = Sensor(startDate: try XCTUnwrap(first.endDate), nsManagedObjectContext: core.mainManagedObjectContext)
+        transmitter.days = 14.5
+        manager.refresh(sensor: next, transmitter: transmitter)
+        for _ in 0..<50 where center.requests.count < 2 { await Task.yield() }
+        XCTAssertEqual(center.cancelled, [SensorExpiryReminder.identifier])
+        XCTAssertEqual(center.requests.map(\.identifier), Array(repeating: SensorExpiryReminder.identifier, count: 2))
+        let replacement = try XCTUnwrap(center.requests.last?.trigger as? UNCalendarNotificationTrigger)
+        XCTAssertEqual(Calendar(identifier: .gregorian).date(from: replacement.dateComponents),
+                       next.startDate.addingTimeInterval(13 * 86400))
+    }
+
+    @MainActor func testActiveSensorOnUpgradeUsesKnownPatchAndRespectsOptOut() throws {
+        let suite = "SensorExpiryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.cgmTransmitterTypeAsString = CGMTransmitterType.Libre2.rawValue
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let originalStart = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down) - 13 * 86400)
+        let sensor = Sensor(startDate: originalStart, nsManagedObjectContext: core.mainManagedObjectContext)
+        let transmitter = LibreTransmitter()
+        transmitter.days = nil
+        let center = Center()
+        let manager = SensorExpiryReminder(defaults: defaults, center: center)
+        manager.refresh(sensor: sensor, transmitter: transmitter)
+        XCTAssertTrue(center.requests.isEmpty)
+        defaults.librePatchInfo = Data([0x7F, 0x0E, 0x31, 0x01, 0, 0])
+        manager.refresh(sensor: sensor, transmitter: transmitter)
+        XCTAssertEqual(center.requests.count, 1)
+        let trigger = try XCTUnwrap(center.requests.first?.trigger as? UNCalendarNotificationTrigger)
+        XCTAssertEqual(Calendar(identifier: .gregorian).date(from: trigger.dateComponents),
+                       originalStart.addingTimeInterval(14 * 86400))
+
+        defaults.set(false, forKey: SensorExpiryReminder.enabledKey)
+        let restarted = SensorExpiryReminder(defaults: defaults, center: center)
+        restarted.refresh(sensor: sensor, transmitter: transmitter)
+        XCTAssertEqual(center.cancelled, [SensorExpiryReminder.identifier])
+        XCTAssertEqual(center.requests.count, 1)
+    }
+
+    func testLibreChangeReminderUsesLabelledWearTimeEvenAfterRestart() throws {
+        for (sensor, wearDays) in [(LibreSensorType.libre2C6, 15), (.libre27F, 15),
+                                    (.libre27FNonPlus, 14), (.libre2C5, 14), (.libre2, 14)] {
+            let days = try XCTUnwrap(sensor.maxSensorAgeInDays())
+            let plan = try XCTUnwrap(SensorExpiryReminder.Plan(session: "A", source: "Libre2",
+                                                               start: start, days: days, hours: 24))
+            XCTAssertEqual(plan.expiry, start.addingTimeInterval(Double(wearDays) * 86400))
+            XCTAssertEqual(plan.deadline, start.addingTimeInterval(Double(wearDays - 1) * 86400))
+            let restored = try JSONDecoder().decode(SensorExpiryReminder.Plan.self, from: JSONEncoder().encode(plan))
+            XCTAssertEqual(restored, plan)
+        }
+    }
+
+    func testAlreadyLabelledLibreLifetimeIsNotShortenedTwice() throws {
+        for days in [14.0, 15.0] {
+            let plan = try XCTUnwrap(SensorExpiryReminder.Plan(session: "A", source: "Libre2",
+                                                               start: start, days: days, hours: 24))
+            XCTAssertEqual(plan.expiry, start.addingTimeInterval(days * 86400))
+            XCTAssertEqual(plan.deadline, start.addingTimeInterval((days - 1) * 86400))
+        }
+    }
+
+    func testOtherFractionalWearTimesAreNotRoundedDown() throws {
+        let plan = try XCTUnwrap(SensorExpiryReminder.Plan(session: "A", source: "Dexcom G7/ONE+/Stelo",
+                                                           start: start, days: 15.5, hours: 24))
+        XCTAssertEqual(plan.expiry, start.addingTimeInterval(15.5 * 86400))
+        XCTAssertEqual(plan.deadline, start.addingTimeInterval(14.5 * 86400))
+    }
+
     func testExpiryUsesElapsedDaysAndRejectsUnsupportedLifetimeOrLead() throws {
         func plan(_ days: Double, _ hours: Int) -> SensorExpiryReminder.Plan? {
             .init(session: "A", source: "Libre2", start: start, days: days, hours: hours)
         }
         let value = try XCTUnwrap(plan(15.5, 24))
-        XCTAssertEqual(value.deadline, start.addingTimeInterval(14.5 * 86400))
+        XCTAssertEqual(value.deadline, start.addingTimeInterval(14 * 86400))
         XCTAssertEqual(value.expiry.timeIntervalSince(value.deadline), 86400)
         XCTAssertNil(plan(.infinity, 24))
         XCTAssertNil(plan(0, 24))
@@ -46,13 +145,15 @@ final class SensorExpiryReminderTests: XCTestCase {
         let manager = SensorExpiryReminder(defaults: defaults, center: center)
         let first = try XCTUnwrap(SensorExpiryReminder.Plan(session: "A", source: "Libre2", start: start, days: 15.5, hours: 24))
         let later = try XCTUnwrap(SensorExpiryReminder.Plan(session: "A", source: "Libre2", start: start, days: 15.5, hours: 12))
-        XCTAssertFalse(defaults.bool(forKey: SensorExpiryReminder.enabledKey))
+        XCTAssertNil(defaults.object(forKey: SensorExpiryReminder.enabledKey))
         manager.reconcile(first, now: start)
         manager.reconcile(first, now: start)
         XCTAssertEqual(center.requests.count, 1)
         XCTAssertEqual(center.requests.first?.trigger?.repeats, false)
         let trigger = try XCTUnwrap(center.requests.first?.trigger as? UNCalendarNotificationTrigger)
         XCTAssertEqual(trigger.dateComponents.timeZone, TimeZone(secondsFromGMT: 0))
+        XCTAssertEqual(Calendar(identifier: .gregorian).date(from: trigger.dateComponents),
+                       start.addingTimeInterval(14 * 86400))
         manager.reconcile(later, now: first.deadline.addingTimeInterval(1))
         for _ in 0..<50 where center.requests.count < 2 { await Task.yield() }
         XCTAssertEqual(center.requests.map(\.identifier), Array(repeating: SensorExpiryReminder.identifier, count: 2))

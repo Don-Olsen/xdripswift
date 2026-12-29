@@ -8,6 +8,10 @@ enum Texts_HomeView {
         value: "Remind me before sensor expiry", comment: "Local sensor reminder")
     static let sensorExpiryLead = NSLocalizedString("sensorExpiryLead", tableName: filename,
         value: "%d h before expiry", comment: "Hours before the expected end")
+    static let sensorExpiryPreview = NSLocalizedString("sensorExpiryPreview", tableName: filename,
+        value: "Reminder on %1$@ for a sensor change on %2$@.", comment: "Calculated reminder and change times")
+    static let sensorExpiryPassed = NSLocalizedString("sensorExpiryPassed", tableName: filename,
+        value: "The reminder time for this sensor has passed.", comment: "No late reminder will be sent")
     static let sensorEndingSoonTitle = NSLocalizedString("sensorEndingSoonTitle", tableName: filename,
         value: "Sensor ending soon", comment: "Notification title")
     static let sensorEndingSoonBody = NSLocalizedString("sensorEndingSoonBody", tableName: filename,

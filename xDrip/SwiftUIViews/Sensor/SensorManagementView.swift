@@ -10,8 +10,9 @@ import SwiftUI
 import Combine
 
 private struct SensorExpiryReminderControls: View {
-    @AppStorage(SensorExpiryReminder.enabledKey) private var enabled = false
-    @AppStorage(SensorExpiryReminder.hoursKey) private var hours = 24
+    @AppStorage(SensorExpiryReminder.enabledKey) private var enabled = SensorExpiryReminder.enabledByDefault
+    @AppStorage(SensorExpiryReminder.hoursKey) private var hours = SensorExpiryReminder.defaultHours
+    let plan: (Int) -> SensorExpiryReminder.Plan?
     let update: () -> Void
 
     var body: some View {
@@ -20,6 +21,15 @@ private struct SensorExpiryReminderControls: View {
         if enabled {
             Stepper(String(format: Texts_HomeView.sensorExpiryLead, hours), value: $hours, in: 1...48)
                 .onChange(of: hours) { _ in update() }
+            if let current = plan(hours) {
+                Text(current.deadline > Date()
+                     ? String(format: Texts_HomeView.sensorExpiryPreview,
+                              current.deadline.formatted(date: .abbreviated, time: .shortened),
+                              current.expiry.formatted(date: .abbreviated, time: .shortened))
+                     : Texts_HomeView.sensorExpiryPassed)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -159,7 +169,9 @@ struct SensorManagementView: View {
 
                         if UserDefaults.standard.isMaster {
                             Section {
-                                SensorExpiryReminderControls {
+                                SensorExpiryReminderControls(plan: { hours in
+                                    SensorExpiryReminder.shared.plan(sensor: activeSensorProvider(), transmitter: transmitterProvider(), hours: hours)
+                                }) {
                                     SensorExpiryReminder.shared.refresh(sensor: activeSensorProvider(), transmitter: transmitterProvider())
                                 }
                             }
@@ -583,7 +595,13 @@ struct SensorManagementView: View {
             sensorDescription = Texts_HomeView.sensorManagementNoSensor
         }
         let startDate = activeSensor?.startDate
-        let maxSensorAgeInDays = UserDefaults.standard.activeSensorMaxSensorAgeInDays ?? transmitter?.maxSensorAgeInDays() ?? 0
+        let maxSensorAgeInDays: Double
+        if let transmitter, transmitterType == .Libre2 {
+            let days = SensorExpiryReminder.shared.reportedDays(for: transmitter) ?? 0
+            maxSensorAgeInDays = SensorExpiryReminder.Plan.wearDays(source: CGMTransmitterType.Libre2.rawValue, reportedDays: days)
+        } else {
+            maxSensorAgeInDays = UserDefaults.standard.activeSensorMaxSensorAgeInDays ?? transmitter?.maxSensorAgeInDays() ?? 0
+        }
 
         let sensorType = transmitterType?.sensorType()
         let dexcomConnectionMode: DexcomConnectionMode?
@@ -616,7 +634,7 @@ struct SensorManagementView: View {
 
         let elapsedMinutes = startDate.map { Double(Calendar.current.dateComponents([.minute], from: $0, to: Date()).minute ?? 0) }
         let remainingMinutes = (elapsedMinutes != nil && maxSensorAgeInDays > 0) ? ((maxSensorAgeInDays * 24 * 60) - (elapsedMinutes ?? 0)) : nil
-        let expiryDate = startDate.map { $0.addingTimeInterval(TimeInterval(days: maxSensorAgeInDays)) }
+        let expiryDate = maxSensorAgeInDays > 0 ? startDate.map { $0.addingTimeInterval(TimeInterval(days: maxSensorAgeInDays)) } : nil
 
         let warmupReadyTimeString: String?
         if let startDate = startDate, let warmupMinutes = warmupMinutes, let elapsedMinutes = elapsedMinutes, elapsedMinutes < warmupMinutes {

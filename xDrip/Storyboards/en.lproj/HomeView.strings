@@ -2,6 +2,8 @@
 "sensor" = "Sensor";
 "sensorExpiryToggle" = "Remind me before sensor expiry";
 "sensorExpiryLead" = "%d h before expiry";
+"sensorExpiryPreview" = "Reminder on %1$@ for a sensor change on %2$@.";
+"sensorExpiryPassed" = "The reminder time for this sensor has passed.";
 "sensorEndingSoonTitle" = "Sensor ending soon";
 "sensorEndingSoonBody" = "Your sensor is expected to expire on %@.";
 "calibrate" = "Calibrate";
