@@ -78,7 +78,12 @@ struct SensorHealthIssue: Codable, Equatable, Identifiable {
     let sensorSessionID: String
     let destination: SensorHealthDestination
 
-    var title: String {
+    static let testEpisodePrefix = "sensorHealth.test."
+    private var isProbe: Bool { sensorSessionID == "test" && id.hasPrefix(Self.testEpisodePrefix) }
+
+    var title: String { isProbe ? "TEST · " + issueTitle : issueTitle }
+
+    private var issueTitle: String {
         switch reason {
         case .persistentNoise:
             return Texts_HomeView.sensorHealthPersistentNoiseTitle
@@ -94,6 +99,7 @@ struct SensorHealthIssue: Codable, Equatable, Identifiable {
     }
 
     var guidance: String {
+        if isProbe { return "Simuleret sensorvarsel. Ingen handling nødvendig." }
         switch reason {
         case .persistentNoise:
             return Texts_HomeView.sensorHealthPersistentNoiseGuidance

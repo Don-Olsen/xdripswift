@@ -187,6 +187,7 @@ final class SensorHealthIssueManagerTests: XCTestCase {
         )
 
         XCTAssertEqual(manager.visibleIssue?.severity, .terminal)
+        XCTAssertEqual(manager.visibleIssue?.title, Texts_HomeView.sensorHealthSensorFailedTitle)
         XCTAssertEqual(alarm.issues.count, 1)
         XCTAssertEqual(
             notificationCenter.requests.count,
@@ -278,6 +279,8 @@ final class SensorHealthIssueManagerTests: XCTestCase {
             XCTAssertEqual(alarm.issues.count, 2)
             XCTAssertEqual(Set(alarm.issues.map(\.id)).count, 2)
             XCTAssertTrue(alarm.issues.allSatisfy { $0.sensorSessionID == "test" })
+            XCTAssertTrue(alarm.issues.allSatisfy { $0.title.hasPrefix("TEST · ") })
+            XCTAssertTrue(alarm.issues.allSatisfy { $0.guidance.contains("Ingen handling") })
             fired.fulfill()
         }
 
@@ -293,6 +296,7 @@ final class SensorHealthIssueManagerTests: XCTestCase {
 
         DispatchQueue.main.async {
             XCTAssertEqual(self.notificationCenter.requests.count, 1)
+            XCTAssertTrue(self.notificationCenter.requests[0].content.title.hasPrefix("TEST · "))
             XCTAssertEqual(self.notificationCenter.requests[0].content.title, manager.visibleIssue?.title)
             XCTAssertEqual(self.notificationCenter.requests[0].content.body, manager.visibleIssue?.guidance)
             XCTAssertEqual(manager.visibleIssue?.sensorSessionID, "test")

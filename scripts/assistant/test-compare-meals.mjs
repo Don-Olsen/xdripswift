@@ -9,6 +9,32 @@ const trial = (plate = 1, light = "day") => ({
   plate, light, referenceG: 20, items: 2, results: { A: outcome(), B: outcome() }
 });
 
+test("paired workflow comparison preserves errors and never rewards a faster wrong variant", () => {
+  const rows = Array.from({ length: 20 }, (_, i) => {
+    const row = trial(i + 1, i % 2 ? "day" : "dim");
+    row.results.A = { ...outcome(), wrongVariants: 0, extraPhotos: 1 };
+    row.results.B = { ...outcome(20, 800), wrongVariants: 0, extraPhotos: 0 };
+    return row;
+  });
+  assert.deepEqual(compareMeals(rows.slice(1)).best, []);
+  assert.deepEqual(compareMeals(rows).best, ["B"]);
+  rows[0].results.B.wrongVariants = 1;
+  assert.deepEqual(compareMeals(rows).best, []);
+  rows[0].results.B = { error: "empty", wrongVariants: 1, extraPhotos: 2 };
+  const report = compareMeals(rows);
+  assert.equal(report.paired, 19);
+  assert.equal(report.stats.B.wrongVariants, 1);
+  assert.equal(report.stats.B.extraPhotos, 2);
+  assert.equal(report.stats.A.extraPhotos, 20);
+  assert.equal(report.stats.B.errors, 1);
+  assert.deepEqual(report.best, []);
+  for (const bad of [{ extraPhotos: null }, { wrongVariants: 3 }, { extraPhotos: -1 }, { wrongVariants: 0.1 }]) {
+    assert.throws(() => compareMeals([{ ...rows[0], results: { A: rows[0].results.A, B: { ...rows[0].results.B, ...bad } } }]));
+  }
+  delete rows[0].results.B.extraPhotos;
+  assert.throws(() => compareMeals(rows));
+});
+
 test("twenty shared captures report absolute gram errors, totals, median and nearest-rank p90", () => {
   const rows = Array.from({ length: 20 }, (_, i) => {
     const row = trial(i + 1, i % 2 ? "day" : "dim");

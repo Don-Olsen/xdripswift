@@ -95,6 +95,9 @@ struct FollowerConnectionPresentation: Equatable {
                   components.host != nil else {
                 return .init(state: .notConfigured, message: Texts_SettingsView.followerNightscoutConfigurationRequired)
             }
+            if NightscoutConnectionStatus.lastAttemptFailed(defaults) {
+                return .init(state: .failed, message: Texts_SettingsView.followerLastAttemptFailed)
+            }
             return connectionAgePresentation(source: source, defaults: defaults, now: now)
 
         case .libreLinkUp, .libreLinkUpRussia:

@@ -9,6 +9,34 @@ import WidgetKit
 enum XDripWidget {}
 
 final class WidgetPresentationTests: XCTestCase {
+    func testStandByAgeAndContrastAcrossBothLayoutsAndReadingThresholds() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        var combinations = 0
+        for (hour, minute, night) in [(21, 59, false), (22, 0, true), (22, 59, true),
+                                       (23, 0, true), (7, 59, true), (8, 0, false)] {
+            let at = try XCTUnwrap(calendar.date(bySettingHour: hour, minute: minute, second: 0, of: date))
+            for age: TimeInterval in [419, 420, 1199, 1200] {
+                let reading = at.addingTimeInterval(-age)
+                for contrast in [false, true] {
+                    for big in [false, true] {
+                        let state = XDripWidget.Entry.WidgetState(bgReadingValues: [110], bgReadingDates: [reading],
+                            followerPatientName: nil, allowStandByHighContrast: contrast, forceStandByBigNumbers: big)
+                        let display = state.standBy(at: at, calendar: calendar)
+                        XCTAssertEqual(display.readingDate, reading)
+                        XCTAssertEqual(display.night, contrast && night)
+                        XCTAssertEqual(display.fresh, age < 420)
+                        XCTAssertEqual(display.highlight, contrast && night && age < 420)
+                        XCTAssertEqual(state.bgValueForDisplay(at: at), age < 1200 ? 110 : nil)
+                        combinations += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinations, 96)
+        XCTAssertNil(XDripWidget.Entry.WidgetState(followerPatientName: nil).standBy(at: date).readingDate)
+    }
+
     private let date = Date(timeIntervalSince1970: 1_800_000_000)
     private let bundleID = "WidgetPresentationTests.synthetic"
 

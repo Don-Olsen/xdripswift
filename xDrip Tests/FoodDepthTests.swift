@@ -191,3 +191,317 @@ final class FoodDepthTests: XCTestCase {
         })
     }
 }
+
+#if DEBUG
+import SwiftUI
+
+extension FoodDepthTests {
+    private func sample(_ grams: Int, name: String = "Gulerod", isolated: Bool = true) -> MealPhotoEntry {
+        .init(id: UUID(), food: .init(name: name, count: 1, isolatedOnFlatSurface: isolated,
+                                      imagePortion: .init(grams: grams, count: 1)), product: nil)
+    }
+
+    func testPairedCaptureUsesSamePhotoWithoutContaminatingOtherArmOrReference() throws {
+        let shot = [sample(125)]
+        let trial = try XCTUnwrap(FoodDepthTrial(label: .init(), entries: shot, depth: .init(moundML: 100, wholeFruitML: nil)))
+        XCTAssertEqual(trial.without.mass, 125)
+        XCTAssertEqual(trial.with.mass, 105)
+        XCTAssertEqual(trial.without.error(weighed: "101,5"), 23.5)
+        XCTAssertEqual(trial.with.error(weighed: "101.5"), 3.5)
+        XCTAssertTrue(trial.with.usesDepth)
+        XCTAssertFalse(trial.without.usesDepth)
+        XCTAssertEqual(shot[0].food?.imagePortion?.grams, 125)
+        for text in ["0", "", "inf", "1e2", "10 ml", "-1", "8001"] {
+            XCTAssertNil(trial.with.error(weighed: text))
+        }
+    }
+
+    func testTrialHasNegativeControlsForMixedAndMissingDepth() throws {
+        let single = [sample(125)]
+        let mixed = single + [sample(75, name: "Agurk")]
+        let depth = FoodDepthMeasurement(moundML: 100, wholeFruitML: nil)
+        for pair in [(single, nil), (mixed, depth), ([sample(125, isolated: false)], depth)] as [([MealPhotoEntry], FoodDepthMeasurement?)] {
+            let trial = try XCTUnwrap(FoodDepthTrial(label: .init(), entries: pair.0, depth: pair.1))
+            XCTAssertEqual(trial.with.mass, pair.0.count > 1 ? 200 : 125)
+            XCTAssertEqual(trial.without.mass, trial.with.mass)
+            XCTAssertEqual(trial.without.carbs, trial.with.carbs)
+            XCTAssertFalse(trial.with.usesDepth)
+        }
+        XCTAssertNil(FoodDepthTrial(label: .init(), entries: [], depth: depth))
+        XCTAssertNil(FoodDepthTrial(label: .init(), entries: [single[0], single[0]], depth: depth))
+    }
+
+    func testTrialDoesNotChooseOnDisagreementOrSumUnresolvedPlate() throws {
+        let depth = FoodDepthMeasurement(moundML: 100, wholeFruitML: nil)
+        let trial = try XCTUnwrap(FoodDepthTrial(label: .init(), entries: [sample(250)], depth: depth))
+        XCTAssertTrue(trial.with.conflict)
+        XCTAssertEqual(trial.without.mass, 250)
+        XCTAssertNil(trial.with.mass)
+        XCTAssertNil(trial.with.carbs)
+        XCTAssertNil(trial.with.error(weighed: "107"))
+        let mixed = [sample(125), MealPhotoEntry(id: UUID(), food: .init(name: "ukendt ret", needsIdentityChoice: true), product: nil)]
+        let notReady = try XCTUnwrap(FoodDepthTrial(label: .init(), entries: mixed, depth: depth))
+        XCTAssertNil(notReady.with.mass)
+        XCTAssertNil(notReady.without.carbs)
+    }
+
+    func testTrialOnlyAllowsExplicitTestHostWithCurrentV2ConsentAndNoVisibleReferenceWeight() throws {
+        let host = "trial.example.org"
+        let anonymous = try XCTUnwrap(MealAssistantRelay(host: host, pass: String(repeating: "a", count: 64)))
+        let allowed = anonymous.usingAutomaticPhotos(true)
+        XCTAssertTrue(FoodDepthTrial.canSend(allowed, current: allowed, testHost: host))
+        XCTAssertFalse(FoodDepthTrial.canSend(anonymous, current: anonymous, testHost: host))
+        XCTAssertFalse(FoodDepthTrial.canSend(allowed, current: anonymous, testHost: host))
+        XCTAssertFalse(FoodDepthTrial.canSend(allowed, current: nil, testHost: host))
+        XCTAssertFalse(FoodDepthTrial.canSend(allowed, current: allowed, testHost: nil))
+        XCTAssertFalse(FoodDepthTrial.canSend(allowed, current: allowed, testHost: "example.org"))
+        for label in [FoodLabelRead(hasProminentText: true), .init(scaleGrams: 92),
+                      .init(preventAutomaticSharing: true), .init(sharingBlock: "Privat"), .init(ambiguous: true)] {
+            XCTAssertFalse(FoodDepthTrial.canCompare(label))
+            XCTAssertNil(FoodDepthTrial(label: label, entries: [sample(90)], depth: nil))
+        }
+    }
+
+    func testStillDepthDiagnosticReportsOnlyTheFirstFailedGeometryCheck() {
+        func check(_ expected: FoodDepthIssue, fx: Double = 100, depth: (Int, Int) -> Double,
+                   file: StaticString = #filePath, line: UInt = #line) {
+            var issues: [FoodDepthIssue] = []
+            let value = FoodDepthVolume.measure(width: 120, height: 100, fx: fx, fy: 100,
+                                                onRejection: { issues.append($0) }, depth: depth)
+            XCTAssertNil(value, file: file, line: line)
+            XCTAssertEqual(issues, [expected], file: file, line: line)
+            #if DEBUG
+            XCTAssertFalse(expected.message.isEmpty, file: file, line: line)
+            #endif
+        }
+        check(.calibration, fx: 0) { _, _ in .nan }
+        check(.coverage) { _, _ in .nan }
+        check(.distance) { _, _ in 0.75 }
+        check(.angle) { x, _ in 0.4 / (1 + 0.4 * (Double(x) - 59.5) / 100) }
+        check(.height) { x, y in x == 60 && y == 50 ? 0.20 : 0.40 }
+        check(.centerHoles) { x, y in
+            (55..<65).contains(x) && (45..<55).contains(y) ? .nan : 0.40
+        }
+        check(.rim) { x, y in x < 10 && y < 40 ? 0.37 : 0.40 }
+        check(.behind) { x, y in (45..<75).contains(x) && (40..<60).contains(y) ? 0.42 : 0.40 }
+        check(.tooSmall) { _, _ in 0.40 }
+        check(.tooLarge) { x, y in (20..<100).contains(x) && (15..<85).contains(y) ? 0.38 : 0.40 }
+        check(.offCenter) { x, y in (20..<40).contains(x) && (40..<60).contains(y) ? 0.36 : 0.40 }
+        check(.edge) { x, y in (12..<75).contains(x) && (40..<60).contains(y) ? 0.36 : 0.40 }
+        check(.disconnected) { x, y in
+            if (80..<88).contains(x) && (20..<30).contains(y) { return 0.37 }
+            return (45..<75).contains(x) && (40..<60).contains(y) ? 0.36 : 0.40
+        }
+        check(.volume) { x, y in (30..<90).contains(x) && (30..<70).contains(y) ? 0.30 : 0.40 }
+    }
+
+    func testStillDepthSuccessAfterRejectionLeavesNoIssueAndPreservesVolume() throws {
+        var issues: [FoodDepthIssue] = []
+        let rejected = FoodDepthVolume.measure(width: 120, height: 100, fx: 100, fy: 100,
+                                               onRejection: { issues.append($0) }) { _, _ in .nan }
+        XCTAssertNil(rejected)
+        XCTAssertEqual(issues, [.coverage])
+        issues.removeAll()
+        let measured = FoodDepthVolume.measure(width: 120, height: 100, fx: 100, fy: 100,
+                                              onRejection: { issues.append($0) }) { x, y in
+            (45..<75).contains(x) && (40..<60).contains(y) ? 0.36 : 0.40
+        }
+        XCTAssertEqual(try XCTUnwrap(measured?.moundML), 346.88, accuracy: 0.01)
+        XCTAssertTrue(issues.isEmpty)
+    }
+
+    // Real adapter and relay output with an isolated model stub. Only random
+    // IDs are normalized. test-depth-trial.mjs checks these bytes for drift.
+    private func wire(_ key: String) throws -> Data {
+        let cases = [
+            "single": #"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","food":{"name":"Gulerod","visibleGrams":125,"pieces":1,"partial":false,"uncertain":false,"carbsPer100g":7}}],"isolated":true,"depthScene":"single"}"#,
+            "mound": #"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","food":{"name":"Kogte ris","visibleGrams":175,"pieces":null,"partial":false,"uncertain":false,"carbsPer100g":28}}],"isolated":false,"depthScene":"mound"}"#,
+            "pasta": #"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","food":{"name":"Kogt pasta","visibleGrams":155,"pieces":null,"partial":false,"uncertain":false,"carbsPer100g":25}}],"isolated":false,"depthScene":"mound"}"#,
+            "mixed": #"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","food":{"name":"Kogte ris","visibleGrams":175,"pieces":null,"partial":false,"uncertain":false,"carbsPer100g":28}},{"id":"10000000-0000-4000-8000-000000000001","food":{"name":"Gulerod","visibleGrams":125,"pieces":1,"partial":false,"uncertain":false,"carbsPer100g":7}}],"isolated":false,"depthScene":"mixed"}"#,
+            "vessel": #"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","food":{"name":"Kogte ris","visibleGrams":175,"pieces":null,"partial":false,"uncertain":false,"carbsPer100g":28}}],"isolated":false,"depthScene":"vessel"}"#,
+            "obstructed": #"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","food":{"name":"Kogte ris","visibleGrams":175,"pieces":null,"partial":false,"uncertain":false,"carbsPer100g":28}}],"isolated":false,"depthScene":"obstructed"}"#,
+            "unknown": #"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","food":{"name":"Kogte ris","visibleGrams":175,"pieces":null,"partial":false,"uncertain":false,"carbsPer100g":28}}],"isolated":false,"depthScene":"unknown"}"#,
+            "conflict": #"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","food":{"name":"Kogte ris","visibleGrams":175,"pieces":null,"partial":false,"uncertain":false,"carbsPer100g":28}}],"isolated":false,"depthScene":"unknown"}"#,
+        ]
+        return Data(try XCTUnwrap(cases[key]).utf8)
+    }
+
+    private func observed(_ key: String, ml: Double = 200) throws -> FoodDepthTrial {
+        let data = try wire(key)
+        return try XCTUnwrap(FoodDepthTrial(label: .init(), reply: data, depth: .init(moundML: ml, wholeFruitML: nil)))
+    }
+
+    func testCookedPortionFromSameSyntheticDepthMapAndWireReplyRejectsRaisedSupport() throws {
+        // The 12 mm layer alone can be mistaken for hundreds of mL of food.
+        func capture(raised: Bool, check: Bool, issue: inout FoodDepthIssue?) -> FoodDepthMeasurement? {
+            FoodDepthVolume.measure(width: 120, height: 100, fx: 100, fy: 100, checkSupport: check,
+                                    onRejection: { issue = $0 }) { x, y in
+                let base = raised && (30..<90).contains(x) && (25..<75).contains(y) ? 0.388 : 0.4
+                return (45..<75).contains(x) && (40..<60).contains(y) ? base - 0.03 : base
+            }
+        }
+        var issue: FoodDepthIssue?
+        let before = try XCTUnwrap(capture(raised: true, check: false, issue: &issue))
+        XCTAssertGreaterThan(before.moundML, 700)
+        let refused = capture(raised: true, check: true, issue: &issue)
+        XCTAssertNil(refused)
+        XCTAssertEqual(issue, .sensitiveBase)
+        let data = try wire("mound")
+        let safe = try XCTUnwrap(FoodDepthTrial(label: .init(), reply: data, depth: refused, issue: issue?.message))
+        XCTAssertEqual(safe.without.mass, 175)
+        XCTAssertNil(safe.lidar)
+        XCTAssertFalse(safe.with.usesDepth)
+        issue = nil
+        let actual = try XCTUnwrap(capture(raised: false, check: true, issue: &issue))
+        XCTAssertNil(issue)
+        XCTAssertEqual(actual.moundML, 266.94, accuracy: 0.01)
+        let trial = try XCTUnwrap(FoodDepthTrial(label: .init(), reply: data, depth: actual))
+        XCTAssertEqual(trial.without.mass, 175)
+        XCTAssertEqual(trial.lidar?.mass, 195)
+        XCTAssertEqual(trial.with.mass, 195)
+        XCTAssertTrue(trial.with.usesDepth)
+        let plate = try XCTUnwrap(FoodDepthTrial(label: .init(), reply: wire("mixed"), depth: actual))
+        XCTAssertNil(plate.lidar)
+        XCTAssertFalse(plate.with.usesDepth)
+    }
+
+    func testRealV2CookedMoundsDoNotChangeProductionIsolationOrUseGenericWeight() throws {
+        for (key, ai, depth, per100) in [("mound", 175.0, 145.0, 28.5), ("pasta", 155.0, 120.0, 26.9)] {
+            let entries = try MealAssistantRelay.recognition(wire(key)).entries
+            XCTAssertFalse(try XCTUnwrap(entries.first?.food).isolatedOnFlatSurface)
+            let normal = AutomaticMealPhoto.draft(label: .init(), meals: [], entries: entries,
+                                                  depth: .init(moundML: 200, wholeFruitML: nil))
+            XCTAssertEqual(normal.lines.first?.part?.quantity, ai)
+            XCTAssertNotEqual(normal.lines.first?.part?.source, .depth)
+            var inconsistent = try XCTUnwrap(entries.first?.food)
+            inconsistent.isolatedOnFlatSurface = true
+            let guarded = AutomaticMealPhoto.draft(label: .init(), meals: [], entries: [
+                .init(id: UUID(), food: inconsistent, product: nil)
+            ], depth: .init(moundML: 200, wholeFruitML: nil))
+            XCTAssertEqual(guarded.lines.first?.part?.quantity, ai)
+            XCTAssertNotEqual(guarded.lines.first?.part?.source, .depth)
+            let trial = try observed(key)
+            XCTAssertEqual(trial.without.mass, ai)
+            XCTAssertEqual(trial.without.carbs, ai * per100 / 100)
+            XCTAssertEqual(trial.lidar?.mass, depth)
+            XCTAssertEqual(trial.with.mass, depth)
+            XCTAssertEqual(trial.with.carbs, depth * per100 / 100)
+            XCTAssertTrue(trial.with.usesDepth)
+        }
+        let intact = try observed("single", ml: 100)
+        XCTAssertEqual(intact.with.mass, 105)
+        XCTAssertEqual(intact.without.mass, 125)
+    }
+
+    func testSameExposureCombinedResultIsFixedBeforeAnyWeighing() throws {
+        let trial = try observed("mound")
+        let ref = trial.compare(weight: "150,0", knownCarbs: "")
+        XCTAssertEqual(ref.mass, 150)
+        XCTAssertEqual(ref.carbs, 42.75)
+        XCTAssertTrue(ref.derived)
+        let ai = trial.without.differences(from: ref)
+        XCTAssertEqual(ai.food, 25)
+        XCTAssertEqual(ai.carbs, 7.125)
+        let depth = try XCTUnwrap(trial.lidar).differences(from: ref)
+        XCTAssertEqual(depth.food, -5)
+        XCTAssertEqual(try XCTUnwrap(depth.carbs), -1.425, accuracy: 1e-8)
+        let weighed = trial.compare(weight: "151", knownCarbs: "38,5")
+        XCTAssertFalse(weighed.derived)
+        XCTAssertEqual(weighed.carbs, 38.5)
+        XCTAssertEqual(trial.with.differences(from: weighed).food, -6)
+        XCTAssertEqual(trial.without.mass, 175)
+        XCTAssertEqual(trial.with.mass, 145)
+        XCTAssertEqual(trial.compare(weight: "151", knownCarbs: "0").carbs, 0)
+        for invalid in ["NaN", "1e2", "200", "-1", "3 ml"] {
+            XCTAssertNil(trial.compare(weight: "150", knownCarbs: invalid).carbs)
+        }
+        XCTAssertNil(trial.compare(weight: "", knownCarbs: "20").carbs)
+    }
+
+    func testNegativeTrialScenesDoNotInventLiDAROrCarbohydrateTruthForAMixedPlate() throws {
+        for key in ["mixed", "obstructed", "vessel", "unknown", "conflict"] {
+            let trial = try observed(key)
+            XCTAssertNil(trial.lidar)
+            XCTAssertFalse(trial.with.usesDepth)
+            XCTAssertEqual(trial.without.mass, trial.with.mass)
+            XCTAssertFalse(trial.reason.isEmpty)
+        }
+        let plate = try observed("mixed")
+        XCTAssertEqual(plate.without.mass, 300)
+        XCTAssertEqual(plate.without.carbs, 57.625)
+        XCTAssertNil(plate.compare(weight: "225", knownCarbs: "").carbs)
+        let delta = plate.without.differences(from: plate.compare(weight: "225", knownCarbs: "39"))
+        XCTAssertEqual(delta.food, 75)
+        XCTAssertEqual(delta.carbs, 18.625)
+    }
+
+    func testTrialRetainsBothEstimatesOnConflictAndNeverInventsMissingAI() throws {
+        let conflict = try observed("mound", ml: 75)
+        XCTAssertEqual(conflict.without.mass, 175)
+        XCTAssertEqual(conflict.lidar?.mass, 55)
+        XCTAssertTrue(conflict.with.conflict)
+        XCTAssertFalse(conflict.with.usesDepth)
+        XCTAssertNil(conflict.with.mass)
+        let noAI = MealPhotoEntry(id: UUID(), food: .init(name: "Kogte ris"), product: nil)
+        let depth = FoodDepthMeasurement(moundML: 200, wholeFruitML: nil)
+        let missing = try XCTUnwrap(FoodDepthTrial(label: .init(), entries: [noAI], depth: depth, scene: .mound))
+        XCTAssertNil(missing.without.mass)
+        XCTAssertNil(missing.with.mass)
+        XCTAssertEqual(missing.lidar?.mass, 145)
+        for name in ["Gulerod", "Ris, rå", "Pasta med sovs", "Ris", "Havregryn"] {
+            let item = MealPhotoEntry(id: UUID(), food: .init(name: name, imagePortion: .init(grams: 125, count: nil)), product: nil)
+            let trial = try XCTUnwrap(FoodDepthTrial(label: .init(), entries: [item], depth: depth, scene: .mound))
+            XCTAssertNil(trial.lidar, name)
+        }
+    }
+
+    func testDepthQualityFromThisFrameAndMissingServerEvidenceBothBlockDepth() throws {
+        let data = try wire("mound")
+        let refused = try XCTUnwrap(FoodDepthTrial(label: .init(), reply: data, depth: nil, issue: FoodDepthIssue.rim.message))
+        XCTAssertEqual(refused.reason, FoodDepthIssue.rim.message)
+        XCTAssertNil(refused.lidar)
+        XCTAssertEqual(refused.without.mass, 175)
+        for ml in [Double.nan, .infinity, -1, 0, 14, 1501] {
+            XCTAssertNil(try observed("mound", ml: ml).lidar)
+        }
+        let generic = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "depthScene", with: "other")
+        let old = try XCTUnwrap(FoodDepthTrial(label: .init(), reply: Data(generic.utf8),
+                                               depth: .init(moundML: 200, wholeFruitML: nil)))
+        XCTAssertNil(old.lidar)
+        XCTAssertEqual(old.without.mass, 175)
+    }
+
+
+    @MainActor func testDepthTrialLayoutUsesIsolatedFixtures() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let prior = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; window.rootViewController = nil; prior?.makeKey() }
+        for (size, width, height, mode) in [(DynamicTypeSize.large, 440, 956, "normal"),
+                                             (.accessibility3, 320, 680, "stor"),
+                                             (.large, 440, 956, "blandet"),
+                                             (.large, 440, 956, "uenig")] {
+            let trial = try observed(mode == "blandet" ? "mixed" : "mound", ml: mode == "uenig" ? 75 : 200)
+            let screen = FoodDepthTrialResult(result: trial, retry: { XCTFail() }, close: { XCTFail() },
+                                               reference: mode == "blandet" ? "225" : "150")
+            let host = UIHostingController(rootView: screen.environment(\.dynamicTypeSize, size)
+                .environment(\.locale, Locale(identifier: "da_DK")))
+            host.overrideUserInterfaceStyle = .dark
+            window.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(bounds: host.view.bounds, format: format).image { _ in
+                XCTAssertTrue(host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true))
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "Dybdeproeve-" + mode
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+}
+#endif

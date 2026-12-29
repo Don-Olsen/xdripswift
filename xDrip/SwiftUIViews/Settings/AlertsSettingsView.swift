@@ -11,6 +11,26 @@ import os
 import SwiftUI
 import UserNotifications
 
+/// Scheduling a local notification cannot confirm which device received it.
+enum AlertTestStatus: Equatable {
+    case idle, requesting, denied, failed
+    case submitted(quiet: Bool, lockedScreenDisabled: Bool)
+
+    var message: String {
+        switch self {
+        case .idle: return "Prøv et almindeligt varsel efter 15 sekunder. Testen ændrer ingen registreringer eller pauser."
+        case .requesting: return "Kontrollerer notifikationsindstillinger…"
+        case .denied: return "Slå advarsler til i notifikationsindstillingerne."
+        case .failed: return "Testen kunne ikke planlægges. Prøv igen."
+        case let .submitted(quiet, lockedScreenDisabled):
+            var text = "iOS har planlagt en test efter 15 sekunder. Kontrollér selv på iPhone eller ur."
+            if quiet { text += " Notifikationslyde er slået fra." }
+            if lockedScreenDisabled { text += " Visning på låseskærmen er slået fra." }
+            return text
+        }
+    }
+}
+
 /// One visible alarm section backed by the persisted entries for a single AlertKind.
 /// Keeping the kind with its rows avoids translating filtered UI positions back into enum raw values.
 struct AlertsSettingsSection: Identifiable {
@@ -141,8 +161,7 @@ struct AlertEntryEditRequest {
 }
 
 struct AlertsSettingsView: View {
-    @State private var testResult: String?
-    @State private var requestingTest = false
+    @State private var testResult = AlertTestStatus.idle
     @ObservedObject var viewModel: AlertsSettingsViewModel
     @AppStorage(HighSoonAdvisoryPolicy.enabledKey) private var highSoonAdvisoryEnabled = true
     @ObservedObject private var mealQuiet = MealQuietManager.shared
@@ -171,25 +190,25 @@ struct AlertsSettingsView: View {
                 Text("Direkte uralarmer kommer på uret. Apple fordeler telefonens varsler. Lydløs, haptik og Fokus kan påvirke leveringen.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button("Test nu") {
-                    requestingTest = true
+                    guard testResult != .requesting else { return }
+                    testResult = .requesting
                     Task {
-                        defer { requestingTest = false }
                         let center = UNUserNotificationCenter.current()
                         let settings = await center.notificationSettings()
                         guard settings.authorizationStatus == .authorized, settings.alertSetting == .enabled else {
-                            testResult = "Slå advarsler til i notifikationsindstillingerne."
+                            testResult = .denied
                             return
                         }
                         do {
                             try await center.add(ForecastAlertDeliveryTest.settingsRequest())
-                            testResult = "Test planlagt til \(Date().addingTimeInterval(15).formatted(date: .omitted, time: .standard)). Du kan låse telefonen nu."
-                        } catch { testResult = "Testen kunne ikke planlægges. Prøv igen." }
+                            testResult = .submitted(quiet: settings.soundSetting == .disabled,
+                                                    lockedScreenDisabled: settings.lockScreenSetting == .disabled)
+                        } catch { testResult = .failed }
                     }
                 }
-                .disabled(requestingTest)
-                Text(testResult ?? "Prøv et almindeligt varsel om 15 sekunder. Det ændrer ingen registreringer eller pauser.")
+                .disabled(testResult == .requesting)
+                Text(testResult.message)
                     .font(.footnote).foregroundStyle(.secondary)
-                    .accessibilityLabel(testResult ?? "Testen kommer efter 15 sekunder.")
             }
             Section("Pause for valgte alarmer") {
                 SettingsStaticRowView(title: "Varighed",

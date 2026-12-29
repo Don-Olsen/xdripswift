@@ -27,7 +27,7 @@ import UserNotifications
 /// behavior.
 final class SensorHealthIssueManager: ObservableObject {
     static let notificationIdentifierPrefix = "sensorHealth."
-    private static let testEpisodePrefix = "sensorHealth.test."
+    private static let testEpisodePrefix = SensorHealthIssue.testEpisodePrefix
     static let notificationIsTerminalUserInfoKey = "sensorHealthIsTerminal"
 
     @Published private(set) var visibleIssue: SensorHealthIssue?

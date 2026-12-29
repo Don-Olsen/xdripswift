@@ -26,12 +26,14 @@ virker lokalt.
   billedet også vise en næringsdeklaration eller stregkode. Tekst eller en lille
   produktstregkode i baggrunden stopper ikke i sig selv et madfoto.
   Kontrollen kan overse noget. Undgå altid private oplysninger i billedet.
-  Med vareopslag kan telefonen beskære en tydelig deklaration og sende
+  Med vareopslag kan telefonen beskære en tydelig deklaration. Hvis den
+  kun fylder lidt på det første foto, kan hele billedet sendes, så resten
+  af maden også kommer med. Telefonen kan sende
   op til 1.600 pixels på den lange led ved emballage og tydelig tekst,
   ellers op til 1.024 pixels. Den tidligere tilladelse har en grænse på 720.
-- **Emballage** kan fotograferes fra forsiden. Hvis én mærkevare og
-  variant er tydelig, kan serveren lave ét ekstra betalt opslag med
-  OpenAIs websøgning. Opslaget får kun det foreslåede varenavn og evt.
+- **Emballage** kan fotograferes fra forsiden. Når mærke og variant
+  er tydelige, kan serveren i version 2 slå op til to forskellige varer
+  op med OpenAIs betalte websøgning. Opslaget får kun det foreslåede varenavn og evt.
   pakningsstørrelse med enhed. Tryk på linket i kladden for at tjekke
   kilden. Modellen kan fejllæse en side eller finde en anden variant.
   Ved tvivl kan du vælge **Scan næringsdeklaration**. Dette foto
@@ -40,13 +42,27 @@ virker lokalt.
 - **Svar fra OpenAI** giver én kladde. OpenAI kan foreslå navne, antal
   og samlet spiselig vægt. Antallet ganges aldrig på den samlede vægt.
   Kulhydrat beregnes på telefonen fra en valgt vare, Frida eller en
-  kontrolleret produktværdi. Hvis en almindelig fødevare mangler et match,
-  kan du få et særskilt AI-skøn. Kontrollér både mængde og skøn, før du
-  vælger **Brug dette skøn**. Det markeres også i Bolus.
+  kontrolleret produktværdi. Mad og drikke kan indgå i samme svar, hvis
+  serveren understøtter Madfoto v2. Du kan få et særskilt AI-skøn ved
+  manglende match. Tjek både mængde og kulhydrat, før du godkender.
   LiDAR kan supplere vægten ved én afgrænset
   vare med kendt massefylde og god dybde. Ved tydelig uenighed kan
   du vælge mellem skønnene eller skrive vægten. Intet logges automatisk.
-- **Prøv igen** bruger billedet fra den åbne kladde. Ved udfald eller
+- **Rettelser** kan skrives eller dikteres med tastaturet. Enkle
+  mængder kan rettes lokalt. Ved en særskilt godkendelse sendes teksten
+  og varernes navne, enheder og id'er til din server. OpenAI får teksten
+  og varerne med rækkenumre og enheder. Der sendes intet foto med
+  rettelsen. Skriv kun om maden. Der kan være et gebyr pr. kald.
+  Du kan tjekke, hvilke funktioner serveren svarer på, med
+  **Tjek forbindelse uden foto**. En ældre server kan stadig svare på
+  madfotos, selvom den ikke kan modtage rettelser.
+- **Prøv opslag igen** gentager kun det afbrudte vareopslag én gang
+  via en midlertidig kode. Der sendes intet billede. En rettet variant
+  kan også få et nyt opslag med dit eksisterende samtykke til vareopslag.
+  Disse opslag kan koste API-forbrug. Websøgningen får kun det filtrerede
+  varenavn og eventuelt størrelse og enhed.
+- **Prøv igen** for selve fotogenkendelsen bruger billedet fra den
+  åbne kladde. Ved udfald eller
   manglende svar kan du også fortsætte selv. Ingen lokal model overtager.
   Et sent svar må ikke erstatte dine ændringer. Hvis du har tilføjet
   noget før et nyt forsøg, kan du godkende nye varer separat.

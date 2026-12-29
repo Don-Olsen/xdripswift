@@ -14,7 +14,7 @@ const decimal = value => Number(value.toFixed(9));
 export function compareMeals(rows) {
   if (!Array.isArray(rows) || !rows.length) throw new InvalidTrial("Der mangler forsøg.");
   const plates = new Map(), lights = new Set(), captures = new Set(), paired = [];
-  let models, priced;
+  let models, priced, workflow;
   for (const [i, row] of rows.entries()) {
     function check(ok, message) {
       if (!ok) throw new InvalidTrial("Række " + (i + 1) + " · " + message);
@@ -40,7 +40,11 @@ export function compareMeals(rows) {
     for (const model of models) {
       const result = results[model];
       check(object(result), "Angiv målinger eller en fejl for model " + model + ".");
-      const { costUSD, ...values } = result;
+      const { costUSD, wrongVariants, extraPhotos, ...values } = result;
+      workflow ??= wrongVariants !== undefined || extraPhotos !== undefined;
+      check(workflow ? count(wrongVariants) && wrongVariants <= items && count(extraPhotos)
+        : wrongVariants === undefined && extraPhotos === undefined,
+      "Angiv forkerte varianter og ekstra fotos for alle forsøg eller ingen.");
       priced ??= costUSD !== undefined;
       check(priced ? amount(costUSD) : costUSD === undefined, "Angiv pris på alle forsøg eller ingen.");
       if (keys(values) === "error") {
@@ -64,6 +68,10 @@ export function compareMeals(rows) {
     const ms = results.map(r => r.ms).sort((a, b) => a - b);
     stats[model] = {
       errors: all.filter(r => r.error).length,
+      ...(workflow ? {
+        wrongVariants: sum(all.map(r => r.wrongVariants)),
+        extraPhotos: sum(all.map(r => r.extraPhotos))
+      } : {}),
       maeG: n ? decimal(sum(paired.map(row => Math.abs(row.referenceG - row.results[model].estimateG))) / n) : null,
       missed: n ? sum(results.map(r => r.missed)) : null,
       corrections: n ? sum(results.map(r => r.corrections)) : null,
@@ -74,7 +82,12 @@ export function compareMeals(rows) {
   }
   // No tie-break by name, and no preference on incomplete or single-light data.
   let best = [];
-  if (n === rows.length && lights.size > 1) {
+  if (workflow && n === rows.length && lights.size > 1 && plates.size >= 20) {
+    // A faster review must not buy a better ranking by getting more items
+    // wrong. Leave trade-offs visible rather than picking a winner.
+    const measures = ["wrongVariants", "maeG", "missed", "corrections", "extraPhotos", "medianMs", "p90Ms"];
+    best = models.filter(a => models.every(b => measures.every(k => stats[a][k] <= stats[b][k])));
+  } else if (!workflow && n === rows.length && lights.size > 1) {
     best = models;
     for (const field of ["maeG", "missed", "corrections", "medianMs", "p90Ms", "costUSD"]) {
       if (field === "costUSD" && !priced) break;

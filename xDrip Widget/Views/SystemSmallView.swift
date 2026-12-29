@@ -60,17 +60,13 @@ extension XDripWidget.EntryView {
                 .padding(.top, 6)
                 
             } else {
-                // this is the simpler widget view to be used in StandBy mode - it has bigger fonts and less info
-                // if the time is at night (and the user has selected the relevant option), then we'll force a high
-                // contrast view which will render nicely in red with the StandBy Night Mode
-                
-                // we'll also check if the user is requesting the "big number view" in standby mode
+                let state = entry.widgetState.standBy(at: entry.date)
                 if !entry.widgetState.forceStandByBigNumbers {
                     // this is the standard standby view
                     HStack(alignment: .center) {
                         Text("\(entry.widgetState.bgValueStringInUserChosenUnit(at: entry.date))\(entry.widgetState.trendArrow(at: entry.date))")
                             .font(.largeTitle).fontWeight(.bold)
-                            .foregroundStyle(isAtNight() ? .white : entry.widgetState.bgTextColor(at: entry.date))
+                            .foregroundStyle(state.highlight ? .white : entry.widgetState.bgTextColor(at: entry.date))
                             .lineLimit(1)
                             .minimumScaleFactor(0.5)
                         
@@ -79,11 +75,11 @@ extension XDripWidget.EntryView {
                         if let deviceStatusIconImage = entry.widgetState.deviceStatusIconImage(), let deviceStatusColor = entry.widgetState.deviceStatusColor() {
                             deviceStatusIconImage
                                 .font(.title3).bold()
-                                .foregroundStyle(isAtNight() ? .white : deviceStatusColor)
+                                .foregroundStyle(state.night ? .white : deviceStatusColor)
                         } else {
                             Text(entry.widgetState.deltaChangeStringInUserChosenUnit(at: entry.date))
                                 .font(.title2).fontWeight(.bold)
-                                .foregroundStyle(isAtNight() ? .white : entry.widgetState.deltaChangeTextColor(at: entry.date))
+                                .foregroundStyle(state.highlight ? .white : entry.widgetState.deltaChangeTextColor(at: entry.date))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.5)
                         }
@@ -91,39 +87,55 @@ extension XDripWidget.EntryView {
                     .padding(.top, 0)
                     .padding(.bottom, 2)
                     
-                    GlucoseChartView(glucoseChartType: .widgetSystemSmallStandBy, bgReadingValues: entry.widgetState.bgReadingValues, bgReadingDates: entry.widgetState.bgReadingDates, explicitVisibleEndDate: entry.date, isMgDl: entry.widgetState.isMgDl, urgentLowLimitInMgDl: entry.widgetState.urgentLowLimitInMgDl, lowLimitInMgDl: entry.widgetState.lowLimitInMgDl, highLimitInMgDl: entry.widgetState.highLimitInMgDl, urgentHighLimitInMgDl: entry.widgetState.urgentHighLimitInMgDl, liveActivityType: nil, hoursToShowScalingHours: nil, glucoseCircleDiameterScalingHours: nil, overrideChartHeight: nil, overrideChartWidth: nil, highContrast: isAtNight())
+                    GlucoseChartView(glucoseChartType: .widgetSystemSmallStandBy, bgReadingValues: entry.widgetState.bgReadingValues, bgReadingDates: entry.widgetState.bgReadingDates, explicitVisibleEndDate: entry.date, isMgDl: entry.widgetState.isMgDl, urgentLowLimitInMgDl: entry.widgetState.urgentLowLimitInMgDl, lowLimitInMgDl: entry.widgetState.lowLimitInMgDl, highLimitInMgDl: entry.widgetState.highLimitInMgDl, urgentHighLimitInMgDl: entry.widgetState.urgentHighLimitInMgDl, liveActivityType: nil, hoursToShowScalingHours: nil, glucoseCircleDiameterScalingHours: nil, overrideChartHeight: nil, overrideChartWidth: nil, highContrast: state.night)
                     
                 } else {
                     // this is the "big number" standby view
                     VStack(alignment: .center, spacing: -10) {
                         Text(entry.widgetState.bgValueStringInUserChosenUnit(at: entry.date))
                             .font(.system(size: 200)).fontWeight(.bold)
-                            .foregroundStyle(isAtNight() ? .white : entry.widgetState.bgTextColor(at: entry.date))
+                            .foregroundStyle(state.highlight ? .white : entry.widgetState.bgTextColor(at: entry.date))
                             .lineLimit(1)
                             .minimumScaleFactor(0.2)
                         
                         HStack(alignment: .center) {
                             Text(entry.widgetState.trendArrow(at: entry.date))
                                 .font(.largeTitle).fontWeight(.bold)
-                                .foregroundStyle(isAtNight() ? .white : entry.widgetState.bgTextColor(at: entry.date))
+                                .foregroundStyle(state.highlight ? .white : entry.widgetState.bgTextColor(at: entry.date))
                             
                             Spacer()
                             
                             Text(entry.widgetState.deltaChangeStringInUserChosenUnit(at: entry.date))
                                 .font(.largeTitle).fontWeight(.bold)
-                                .foregroundStyle(isAtNight() ? .white : entry.widgetState.deltaChangeTextColor(at: entry.date))
+                                .foregroundStyle(state.highlight ? .white : entry.widgetState.deltaChangeTextColor(at: entry.date))
                             
                             if let deviceStatusIconImage = entry.widgetState.deviceStatusIconImage(), let deviceStatusColor = entry.widgetState.deviceStatusColor() {
                                 Spacer()
                                 
                                 deviceStatusIconImage
                                     .font(.title2).bold()
-                                    .foregroundStyle(isAtNight() ? .white : deviceStatusColor)
+                                    .foregroundStyle(state.night ? .white : deviceStatusColor)
                             }
                         }
                         .lineLimit(1)
                         .minimumScaleFactor(0.2)
                     }
+                }
+                if let reading = state.readingDate {
+                    HStack(spacing: 4) {
+                        Image(systemName: state.fresh ? "clock" : "clock.badge.exclamationmark")
+                            .accessibilityHidden(true)
+                        if !state.fresh { Text("Forældet").bold() }
+                        Text(reading, style: .relative)
+                            .accessibilityLabel("Målingens alder")
+                            .accessibilityValue(Text(reading, style: .relative))
+                    }
+                    .font(.caption.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .foregroundStyle(state.night ? Color.white : .colorSecondary)
+                    .layoutPriority(1)
+                    .accessibilityElement(children: .combine)
                 }
             }
         }

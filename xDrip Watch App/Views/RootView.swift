@@ -14,7 +14,18 @@ struct RootView: View {
     @ObservedObject var libreDirectCollector: LibreWatchDirectCollector
 
     // save the last selected tab on the Watch so re-opening the app returns to the same page
-    @AppStorage("watchAppSelectedPage") private var selectedPage = WatchAppPage.main.rawValue
+    @AppStorage("watchAppSelectedPage") private var preferredPage = WatchAppPage.main.rawValue
+    @State private var showTakeoverPage = false
+    private var selectedPage: Int {
+        WatchAppPage.visible(preferred: preferredPage, duringTakeover: showTakeoverPage).rawValue
+    }
+    private var pageSelection: Binding<Int> {
+        Binding(get: { selectedPage }, set: { choice in
+            guard choice != selectedPage, WatchAppPage(rawValue: choice) != nil else { return }
+            preferredPage = choice
+            showTakeoverPage = false
+        })
+    }
     @State private var showingBolusCalculator = false
     @State private var showingLibreControls = false
 
@@ -23,7 +34,7 @@ struct RootView: View {
     @State private var hoursToShowIndex = ConstantsAppleWatch.hoursToShowDefaultIndex
     
     var body: some View {
-        TabView(selection: $selectedPage) {
+        TabView(selection: pageSelection) {
             // normal main page
             MainView(isVisible: selectedPage == WatchAppPage.main.rawValue, hoursToShowIndex: $hoursToShowIndex)
                 .tag(WatchAppPage.main.rawValue)
@@ -56,12 +67,6 @@ struct RootView: View {
                 .environmentObject(watchState)
         }
         .onAppear {
-            if WatchAppPage(rawValue: selectedPage) == nil {
-                // Former Libre (3), treatments (4) and other unknown saved pages return to Main.
-                selectedPage = WatchAppPage.main.rawValue
-            } else if watchState.libreWatchOwnership == .watch {
-                selectedPage = WatchAppPage.bigNumber.rawValue
-            }
             if scenePhase == .active { watchState.refreshLocalAlarmPermission() }
             libreDirectCollector.applicationActivityDidChange(scenePhase.libreWatchApplicationState)
             updatePhoneRefreshVisibility()
@@ -72,21 +77,16 @@ struct RootView: View {
                 watchState.refreshLocalAlarmPermission()
                 watchState.retryPendingManualTreatments()
             }
-            if newPhase == .active, watchState.libreWatchOwnership == .watch {
-                selectedPage = WatchAppPage.bigNumber.rawValue
-            }
             updatePhoneRefreshVisibility()
         }
-        .onChange(of: watchState.libreWatchOwnership) { ownership in
-            if ownership == .watch {
-                selectedPage = WatchAppPage.bigNumber.rawValue
-            }
+        .onChange(of: watchState.libreWatchOwnership) { before, after in
+            // A fresh handoff reveals Big Number once. Waking or reconnecting
+            // must not change a page the user subsequently chose.
+            showTakeoverPage = WatchAppPage.showsTakeover(from: before, to: after, current: showTakeoverPage)
         }
         .onChange(of: watchState.libreWatchOwnership == .watch && libreDirectCollector.state.stage == .receiving) { connected in
             if connected {
-                // The Libre controls now cover the carousel. Reveal Big Number on connection;
-                // leave an open bolus calculator and its entered amounts untouched.
-                selectedPage = WatchAppPage.bigNumber.rawValue
+                // Leave an open calculator and its entered amounts untouched.
                 showingLibreControls = false
             }
         }
@@ -142,12 +142,6 @@ private extension ScenePhase {
         @unknown default: return .background
         }
     }
-}
-
-private enum WatchAppPage: Int {
-    case main = 0
-    case agp = 1
-    case bigNumber = 2
 }
 
 /// Independent of the meal draft. No prefilled amount and never any insulin.

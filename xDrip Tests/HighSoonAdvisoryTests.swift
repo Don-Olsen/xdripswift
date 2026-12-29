@@ -146,6 +146,24 @@ final class HighSoonAdvisoryTests: XCTestCase {
             .hasPrefix("Prognosen er over din højgrænse nu."))
     }
 
+    func testSettingsAlarmProbeOnlyReportsSchedulingAndRespectsKnownLimits() throws {
+        let request = ForecastAlertDeliveryTest.settingsRequest()
+        XCTAssertTrue(ForecastAlertDeliveryTest.isTest(request.identifier))
+        XCTAssertEqual((request.trigger as? UNTimeIntervalNotificationTrigger)?.timeInterval, 15)
+        XCTAssertTrue(request.content.userInfo.isEmpty)
+        XCTAssertTrue(request.content.categoryIdentifier.isEmpty)
+        let scheduled = AlertTestStatus.submitted(quiet: false, lockedScreenDisabled: false).message
+        XCTAssertTrue(scheduled.contains("planlagt"))
+        XCTAssertFalse(scheduled.contains("leveret"))
+        let quiet = AlertTestStatus.submitted(quiet: true, lockedScreenDisabled: true).message
+        XCTAssertTrue(quiet.contains("lyde er slået fra"))
+        XCTAssertTrue(quiet.contains("låseskærmen er slået fra"))
+        for state in [AlertTestStatus.idle, .requesting, .denied, .failed] {
+            XCTAssertFalse(state.message.contains("planlagt"))
+            XCTAssertFalse(state.message.contains("kommer"))
+        }
+    }
+
     func testExplicitLockScreenProbeCarriesNoClinicalActionOrAlarmIdentifier() throws {
         let suite = "ForecastAlertDeliveryTest." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

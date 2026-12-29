@@ -2,6 +2,22 @@ import Foundation
 import os
 import UIKit
 
+/// UI-only failure marker. Keep the last good connection date, and let any
+/// subsequent successful connection clear the warning without extra writes.
+enum NightscoutConnectionStatus {
+    static let failureKey = "nightscout.lastFailedCheck"
+
+    static func lastAttemptFailed(_ defaults: UserDefaults = .standard) -> Bool {
+        guard let failed = defaults.object(forKey: failureKey) as? Date else { return false }
+        return failed >= (defaults.timeStampOfLastFollowerConnection ?? .distantPast)
+    }
+
+    static func recordFailure(_ defaults: UserDefaults = .standard) {
+        guard !lastAttemptFailed(defaults) else { return }
+        defaults.set(Date(), forKey: failureKey)
+    }
+}
+
 /// instance of this class will do the follower functionality. Just make an instance, it will listen to the settings, do the regular download if needed - it could be deallocated when isMaster setting in Userdefaults changes, but that's not necessary to do
 class NightscoutFollowManager: NSObject {
     
@@ -221,7 +237,8 @@ class NightscoutFollowManager: NSObject {
                 
                 // get array of FollowGlucoseData from json
                 var followGlucoseDataArray = [FollowerBgReading]()
-                let responseWasSuccessful = self.processDownloadResponse(data: data, urlResponse: response, error: error, followGlucoseDataArray: &followGlucoseDataArray)
+                let responseWasSuccessful = Self.processDownloadResponse(data: data, urlResponse: response, error: error,
+                    followGlucoseDataArray: &followGlucoseDataArray, defaults: .standard, log: self.log)
                 
                 // Offer this typed success only so TroubleshootingLogStore can close a previously
                 // recorded Nightscout failure. Healthy 15-second downloads are discarded centrally.
@@ -332,16 +349,23 @@ class NightscoutFollowManager: NSObject {
     ///     - error : error as result from dataTask
     ///     - followGlucoseData : array input by caller, result will be in that array. Can be empty array. Array must be initialized to empty array by caller
     /// - returns: FollowGlucoseData , possibly empty - first entry is the youngest
-    private func processDownloadResponse(data:Data?, urlResponse:URLResponse?, error:Error?, followGlucoseDataArray:inout [FollowerBgReading] ) -> Bool {
+    static func processDownloadResponse(data: Data?, urlResponse: URLResponse?, error: Error?,
+                                        followGlucoseDataArray: inout [FollowerBgReading],
+                                        defaults: UserDefaults, log: OSLog = .default) -> Bool {
         
         // log info
-        trace("in processDownloadResponse", log: self.log, category: ConstantsLog.categoryNightscoutFollowManager, type: .info)
+        trace("in processDownloadResponse", log: log, category: ConstantsLog.categoryNightscoutFollowManager, type: .info)
         
         var responseWasValid = true
+        var succeeded = false
+        defer {
+            if succeeded { defaults.timeStampOfLastFollowerConnection = Date() }
+            else { NightscoutConnectionStatus.recordFailure(defaults) }
+        }
 
         // if error log an error
         if let error = error {
-            trace("    failed to download, error = %{public}@", log: self.log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error, troubleshooting: .standard(.follower(source: .nightscout, activity: .downloadFailed)), error.localizedDescription)
+            trace("    failed to download, error = %{public}@", log: log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error, troubleshooting: .standard(.follower(source: .nightscout, activity: .downloadFailed)), error.localizedDescription)
             return false
         }
         
@@ -351,9 +375,6 @@ class NightscoutFollowManager: NSObject {
             if let urlResponse = urlResponse as? HTTPURLResponse {
                 if urlResponse.statusCode == 200 {
                     
-                    // store the current timestamp as a successful server response
-                    UserDefaults.standard.timeStampOfLastFollowerConnection = Date()
-                        
                     // try json deserialization
                     if let json = try? JSONSerialization.jsonObject(with: data, options: []) {
                         
@@ -385,36 +406,38 @@ class NightscoutFollowManager: NSObject {
 
                                     } else {
                                         responseWasValid = false
-                                        trace("     failed to create glucoseData from a Nightscout entry", log: self.log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error)
+                                        trace("     failed to create glucoseData from a Nightscout entry", log: log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error)
                                     }
                                 } else {
                                     responseWasValid = false
-                                    trace("     Nightscout response contained an invalid entry", log: self.log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error)
+                                    trace("     Nightscout response contained an invalid entry", log: log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error)
                                 }
                             }
                             
                         } else {
-                            trace("     json deserialization failed, result is not a json array", log: self.log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error)
+                            trace("     json deserialization failed, result is not a json array", log: log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error)
                             return false
                         }
                         
                     } else {
-                        trace("     json deserialization failed", log: self.log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error)
+                        trace("     json deserialization failed", log: log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error)
                         return false
                     }
                     
                 } else {
-                    trace("     urlResponse.statusCode  is not 200 value = %{public}@", log: self.log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error, troubleshooting: .standard(.follower(source: .nightscout, activity: .downloadFailed)), urlResponse.statusCode.description)
+                    trace("     urlResponse.statusCode  is not 200 value = %{public}@", log: log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error, troubleshooting: .standard(.follower(source: .nightscout, activity: .downloadFailed)), urlResponse.statusCode.description)
                     return false
                 }
             } else {
-                trace("    data is nil", log: self.log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error)
+                trace("    urlResponse is not HTTPURLResponse", log: log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error)
                 return false
             }
         } else {
-            trace("    urlResponse is not HTTPURLResponse", log: self.log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error)
+            trace("    data is nil", log: log, category: ConstantsLog.categoryNightscoutFollowManager, type: .error)
             return false
         }
+        // An HTML login page or malformed JSON can also arrive with HTTP 200.
+        succeeded = responseWasValid
         return responseWasValid
     }
     

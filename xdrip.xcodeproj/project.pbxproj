@@ -303,6 +303,7 @@
 		E24B60F1BEBC7894E04A3AF8 /* FoodLabelReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85A8450C74F1220A9BC3E108 /* FoodLabelReader.swift */; };
 		97160799821B59AB27BADAF2 /* FoodPlateRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A0A21EFF5C22129506BD7BA /* FoodPlateRecognition.swift */; };
 		A29B36A8D7F682FB0D363EAE /* FoodCaptureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49FAC8660A2E7E71B4B57586 /* FoodCaptureView.swift */; };
+		CAF54CA01B49448E93D8C78B /* FoodDepthTrial.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86FD3269EB874A6ABF734B18 /* FoodDepthTrial.swift */; };
 		995D248EA88AA9D69FD70BD7 /* MealAssistant.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79AE5E7BA9610B92333CB98F /* MealAssistant.swift */; };
 		4C1000062F64000100000001 /* TreatmentsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1000072F64000100000001 /* TreatmentsViewModel.swift */; };
 		4C1000082F64000100000001 /* TreatmentEditorViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1000092F64000100000001 /* TreatmentEditorViewModel.swift */; };
@@ -1317,6 +1318,7 @@
 		85A8450C74F1220A9BC3E108 /* FoodLabelReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodLabelReader.swift; sourceTree = "<group>"; };
 		6A0A21EFF5C22129506BD7BA /* FoodPlateRecognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodPlateRecognition.swift; sourceTree = "<group>"; };
 		49FAC8660A2E7E71B4B57586 /* FoodCaptureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodCaptureView.swift; sourceTree = "<group>"; };
+		86FD3269EB874A6ABF734B18 /* FoodDepthTrial.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodDepthTrial.swift; sourceTree = "<group>"; };
 		79AE5E7BA9610B92333CB98F /* MealAssistant.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealAssistant.swift; sourceTree = "<group>"; };
 		4C1000072F64000100000001 /* TreatmentsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TreatmentsViewModel.swift; sourceTree = "<group>"; };
 		4C1000092F64000100000001 /* TreatmentEditorViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TreatmentEditorViewModel.swift; sourceTree = "<group>"; };
@@ -2764,6 +2766,7 @@
 				85A8450C74F1220A9BC3E108 /* FoodLabelReader.swift */,
 				6A0A21EFF5C22129506BD7BA /* FoodPlateRecognition.swift */,
 				49FAC8660A2E7E71B4B57586 /* FoodCaptureView.swift */,
+				86FD3269EB874A6ABF734B18 /* FoodDepthTrial.swift */,
 				79AE5E7BA9610B92333CB98F /* MealAssistant.swift */,
 				4C1000092F64000100000001 /* TreatmentEditorViewModel.swift */,
 				4C10000A2F64000100000001 /* MealPlanReminders.swift */,
@@ -5196,6 +5199,7 @@
 				E24B60F1BEBC7894E04A3AF8 /* FoodLabelReader.swift in Sources */,
 				97160799821B59AB27BADAF2 /* FoodPlateRecognition.swift in Sources */,
 				A29B36A8D7F682FB0D363EAE /* FoodCaptureView.swift in Sources */,
+				CAF54CA01B49448E93D8C78B /* FoodDepthTrial.swift in Sources */,
 				995D248EA88AA9D69FD70BD7 /* MealAssistant.swift in Sources */,
 				4C1000062F64000100000001 /* TreatmentsViewModel.swift in Sources */,
 				4C1000012F64000100000001 /* TreatmentsView.swift in Sources */,

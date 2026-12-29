@@ -25,6 +25,68 @@ final class FollowerSettingsTests: XCTestCase {
         super.tearDown()
     }
 
+    func testNightscoutDeniedOrUnusableResponseNeverShowsVerificationSuccess() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.invalid"))
+        func result(_ code: Int, _ mime: String = "application/json", body: String? = #"{"status":"ok"}"#,
+                    error: Error? = nil) -> NightscoutProbeResult {
+            NightscoutProbeResult(data: body.map { Data($0.utf8) }, response: HTTPURLResponse(url: url, statusCode: code,
+                httpVersion: nil, headerFields: ["Content-Type": mime]), error: error)
+        }
+        for response in [result(401), result(403), result(404), result(503), result(200, "text/html"),
+                         result(202), result(204, body: nil), result(200, body: nil), result(200, body: ""),
+                         result(200, body: "<html>"), result(200, body: "[]"), result(200, body: "{}"),
+                         result(200, body: #"{"status":"error"}"#), result(200, body: #"{"status":true}"#),
+                         result(200, error: URLError(.timedOut)), NightscoutProbeResult(data: nil, response: nil, error: nil)] {
+            XCTAssertEqual(response.title, TextsNightscout.verificationErrorAlertTitle)
+            XCTAssertNotEqual(response, .verified)
+        }
+        XCTAssertEqual(result(401), .denied)
+        XCTAssertEqual(result(200), .verified)
+        XCTAssertEqual(result(200, "application/json; charset=utf-8", body: #"{"status":"ok","extra":1}"#), .verified)
+    }
+
+    func testNightscoutSettingsIndicatorUsesFailureEvenAfterRecentSuccessAndRecovers() {
+        let now = Date()
+        defaults.nightscoutEnabled = true
+        XCTAssertNil(NightscoutConnectionStatus.settingsIndicator(defaults, now: now))
+        defaults.timeStampOfLastFollowerConnection = now.addingTimeInterval(-5)
+        XCTAssertEqual(NightscoutConnectionStatus.settingsIndicator(defaults, now: now)?.color, ConstantsAppColors.normal)
+        defaults.set(now.addingTimeInterval(-2), forKey: NightscoutConnectionStatus.failureKey)
+        XCTAssertEqual(NightscoutConnectionStatus.settingsIndicator(defaults, now: now)?.color, ConstantsAppColors.urgent)
+        defaults.timeStampOfLastFollowerConnection = now
+        XCTAssertEqual(NightscoutConnectionStatus.settingsIndicator(defaults, now: now)?.color, ConstantsAppColors.normal)
+        defaults.nightscoutEnabled = false
+        XCTAssertNil(NightscoutConnectionStatus.settingsIndicator(defaults, now: now))
+    }
+
+    func testNightscoutMalformedDownloadDoesNotAdvanceLastGoodConnection() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.invalid"))
+        func currentStatus() -> FollowerConnectionState {
+            FollowerConnectionPresentation.resolve(source: .nightscout, defaults: defaults).state
+        }
+        let old = Date().addingTimeInterval(-5)
+        defaults.nightscoutEnabled = true
+        defaults.nightscoutUrl = url.absoluteString
+        defaults.timeStampOfLastFollowerConnection = old
+        XCTAssertFalse(BackupService.isPortableSetting(NightscoutConnectionStatus.failureKey))
+        XCTAssertEqual(currentStatus(), .connected)
+        func parse(_ body: String, status: Int = 200) -> Bool {
+            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)
+            var readings: [FollowerBgReading] = []
+            return NightscoutFollowManager.processDownloadResponse(data: Data(body.utf8), urlResponse: response,
+                error: nil, followGlucoseDataArray: &readings, defaults: defaults)
+        }
+        XCTAssertFalse(parse("[]", status: 401))
+        for value in ["<html>", "{}", "[null]", "[{}]"] {
+            XCTAssertFalse(parse(value))
+            XCTAssertEqual(defaults.timeStampOfLastFollowerConnection, old)
+            XCTAssertEqual(currentStatus(), .failed)
+        }
+        XCTAssertTrue(parse("[]"))
+        XCTAssertEqual(currentStatus(), .connected)
+        XCTAssertGreaterThan(try XCTUnwrap(defaults.timeStampOfLastFollowerConnection), old)
+    }
+
     func testRootSearchFindsFamiliarDanishTermsAcrossLanguages() {
         let row = SettingsRow(id: "alertsAndNotifications.alerts", title: "Alerts")
         XCTAssertTrue(SettingsRootSearch.matches(row, sectionTitle: nil, terms: ["LYD"]))

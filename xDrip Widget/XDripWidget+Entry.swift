@@ -74,6 +74,25 @@ extension XDripWidget.Entry {
             self.bgUnitString = self.isMgDl ? Texts_Common.mgdl : Texts_Common.mmol
         }
         
+        /// One presentation for both StandBy layouts. Use the timeline date for
+        /// thresholds and the actual sample timestamp for WidgetKit's running age.
+        struct StandBy {
+            let readingDate: Date?
+            let night: Bool
+            let fresh: Bool
+            var highlight: Bool { night && fresh }
+        }
+
+        func standBy(at date: Date, calendar: Calendar = .current) -> StandBy {
+            let hour = calendar.component(.hour, from: date)
+            let night = allowStandByHighContrast && (hour >= ConstantsWidgetExtension.nightModeFromHour ||
+                hour < ConstantsWidgetExtension.nightModeUntilHour)
+            guard let reading = bgReadingDate, reading <= date, bgValueInMgDl != nil else {
+                return StandBy(readingDate: nil, night: night, fresh: false)
+            }
+            return StandBy(readingDate: reading, night: night, fresh: hasFreshGlucose(at: date))
+        }
+
         func hasFreshGlucose(at date: Date) -> Bool {
             guard let bgReadingDate, bgValueInMgDl != nil else { return false }
             return bgReadingDate > date.addingTimeInterval(-ConstantsWidgetExtension.bgReadingDateStaleInMinutes)

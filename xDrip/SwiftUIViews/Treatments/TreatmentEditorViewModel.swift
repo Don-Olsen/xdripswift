@@ -2066,12 +2066,17 @@ struct PenDoseScenarioForecast {
             issue = "Indtast et gyldigt antal gram i Bolus for at lægge til."
             return nil
         }
-        guard grams + incoming.grams <= 500 else {
+        let name = currentMealName ?? "Manuelt indtastet"
+        let existing = editableMeal ?? PenFavoriteMeal(name: name, grams: grams, kind: mealKind)
+        func contribution(_ food: FoodPortion?, selected: Double) -> Double {
+            guard let food, food.calculatedGrams == selected, let raw = food.unroundedGrams else { return selected }
+            return raw
+        }
+        let sum = contribution(existing.food, selected: grams) + contribution(incoming.food, selected: incoming.grams)
+        guard sum <= 500 else {
             issue = "Summen overstiger 500 g kulhydrat."
             return nil
         }
-        let name = currentMealName ?? "Manuelt indtastet"
-        let existing = editableMeal ?? PenFavoriteMeal(name: name, grams: grams, kind: mealKind)
         var base = existing
         if base.food == nil {
             // A typed carbohydrate amount is one serving, never a food weight.
@@ -2096,7 +2101,7 @@ struct PenDoseScenarioForecast {
         }
         review.title = name + " + " + incoming.name
         guard var combined = review.reviewedMeal(forCalculator: true),
-              abs(combined.grams - (grams + incoming.grams)) < 0.000001 else {
+              combined.grams == FoodPortion.roundedGrams(sum) else {
             issue = "Kontrollér summen af ingredienserne, før du lægger til."
             return nil
         }
@@ -3948,6 +3953,16 @@ extension PenDoseCalculatorViewModel {
             return meal
         }
         if suggestions != suggestedMeals { suggestedMeals = suggestions }
+    }
+
+    /// Home shows one already loaded, validated shortcut. Include yesterday
+    /// in the ranking so both it and alternatives benefit from repeated meals.
+    func rankedHomeMeal(at now: Date) -> YesterdayMealShortcut? {
+        guard let cache = suggestionCache,
+              let choice = MealSuggestionRanking.suggestions(from: cache.rows, at: now,
+                  calendar: cache.key.calendar, excluding: nil).first else { return nil }
+        if yesterdayMeal?.objectID == choice.objectID { return yesterdayMeal }
+        return suggestedMeals.first { $0.objectID == choice.objectID }
     }
 
     private func mealSuggestionRows(at now: Date, key: MealShortcutRefreshKey) -> [YesterdayMealShortcut]? {

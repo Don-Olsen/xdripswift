@@ -1,5 +1,22 @@
 import Foundation
 
+/// The automatic takeover page is temporary. Only a swipe changes the
+/// saved tab. Old Libre (3) and treatments (4) selections open on Main.
+enum WatchAppPage: Int {
+    case main = 0, agp = 1, bigNumber = 2
+
+    static func visible(preferred: Int, duringTakeover: Bool) -> Self {
+        duringTakeover ? .bigNumber : (Self(rawValue: preferred) ?? .main)
+    }
+
+    static func showsTakeover(from previous: LibreWatchOwnership,
+                              to next: LibreWatchOwnership, current: Bool) -> Bool {
+        if next == .iphone { return false }
+        if next == .watch, previous == .releasingToWatch || previous == .iphone { return true }
+        return current
+    }
+}
+
 enum LibreWatchDirectStage: String, Equatable {
     case unavailable
     case ready

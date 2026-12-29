@@ -542,8 +542,8 @@ struct MealRepeatRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: portion.mealDisplayTitle)
                         .font(.headline)
-                    if meal.food?.parts.contains(where: { $0.aiNutrition == true }) == true {
-                        Text("Indeholder AI-skøn").font(.footnote.weight(.medium)).foregroundStyle(.orange)
+                    if let estimate = meal.food?.estimateLabel {
+                        Text(verbatim: estimate).font(.footnote.weight(.medium)).foregroundStyle(.orange)
                     }
                     if showPortion, let summary = portion.portionSummary {
                         Text(verbatim: summary).font(.subheadline)
@@ -572,7 +572,7 @@ struct MealRepeatRow: View {
     @ViewBuilder private var repeatAction: some View {
         MealCarbBadge(grams: PenDoseDisplayFormatter.carbs(meal.grams))
             .frame(maxWidth: .infinity, alignment: .leading)
-        Label("Brug igen", systemImage: "arrow.uturn.forward")
+        Label(meal.food?.estimateLabel == nil ? "Brug igen" : "Godkend skøn", systemImage: "arrow.uturn.forward")
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(Color.accentColor)
     }

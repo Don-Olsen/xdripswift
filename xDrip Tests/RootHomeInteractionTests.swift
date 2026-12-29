@@ -14,6 +14,810 @@ import XCTest
 @testable import xdrip
 
 final class RootHomeInteractionTests: XCTestCase {
+    // The local HTTP adapter and relay produced these synthetic replies.
+    // node scripts/assistant/check-meal-contract.mjs --swift verifies the wire contract.
+    private func wirePhoto(_ scenario: String) -> Data {
+        switch scenario {
+        case "fallback": return Data(#"{"foods":[],"isolated":false,"portionVersion":1,"product":{"name":"Barebells Chocolate Milkshake","amount":330,"unit":"ml","carbsPer100":null,"sourceURL":null,"lookupReason":"noSource"}}"#.utf8)
+        case "bottle": return Data(#"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","product":{"name":"Barebells Chocolate Milkshake","amount":330,"unit":"ml","carbsPer100":null,"sourceURL":"https://barebells.dk/products/milkshake-chocolate","sourceKind":"manufacturer","sourceMarket":"DK","sourceName":"Barebells Milkshake Chokolade No Added Sugar","sourceColumn":"pr. 330 ml","carbohydrateRow":"Kulhydrat 12 g","basis":{"amount":330,"carbs":12,"unit":"ml"},"panel":"absent","estimatedCarbsPer100":null,"consumedAmount":null}}],"isolated":false}"#.utf8)
+        case "noSize": return Data(#"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","product":{"name":"Barebells Chocolate Milkshake","amount":330,"unit":"ml","carbsPer100":null,"sourceURL":"https://barebells.dk/products/milkshake-chocolate","sourceKind":"manufacturer","sourceMarket":"DK","sourceName":"Barebells Milkshake Chokolade No Added Sugar","sourceColumn":"pr. 330 ml","carbohydrateRow":"Kulhydrat 12 g","basis":{"amount":330,"carbs":12,"unit":"ml"},"lookupReason":"sizeMissing","panel":"absent","estimatedCarbsPer100":null,"consumedAmount":null}}],"isolated":false}"#.utf8)
+        case "vanilla": return Data(#"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","product":{"name":"Barebells Vanilla Milkshake","amount":330,"unit":"ml","carbsPer100":null,"sourceURL":"https://barebells.dk/produkt/synthetic","sourceKind":"manufacturer","sourceMarket":"DK","sourceName":"Barebells Milkshake Vanilje No Added Sugar","sourceColumn":"pr. 330 ml","carbohydrateRow":"Kulhydrat 12 g","basis":{"amount":330,"carbs":12,"unit":"ml"},"panel":"absent","estimatedCarbsPer100":null,"consumedAmount":null}}],"isolated":false}"#.utf8)
+        case "wrongFlavor": return Data(#"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","product":{"name":"Barebells Chocolate Milkshake","amount":330,"unit":"ml","carbsPer100":null,"sourceURL":null,"lookupReason":"variantConflict","panel":"absent","estimatedCarbsPer100":null,"consumedAmount":null}}],"isolated":false}"#.utf8)
+        case "mixed": return Data(#"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","food":{"name":"rundstykke","partial":true,"uncertain":false,"visibleGrams":32,"pieces":null,"carbsPer100g":50}},{"id":"10000000-0000-4000-8000-000000000001","product":{"name":"Barebells Chocolate Milkshake","amount":330,"unit":"ml","carbsPer100":null,"sourceURL":"https://barebells.dk/products/milkshake-chocolate","sourceKind":"manufacturer","sourceMarket":"DK","sourceName":"Barebells Milkshake Chokolade No Added Sugar","sourceColumn":"pr. 330 ml","carbohydrateRow":"Kulhydrat 12 g","basis":{"amount":330,"carbs":12,"unit":"ml"},"panel":"absent","estimatedCarbsPer100":null,"consumedAmount":null}}],"isolated":false}"#.utf8)
+        case "double": return Data(#"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","product":{"name":"Barebells Chocolate Milkshake","amount":330,"unit":"ml","carbsPer100":null,"sourceURL":"https://barebells.dk/products/milkshake-chocolate","sourceKind":"manufacturer","sourceMarket":"DK","sourceName":"Barebells Milkshake Chokolade No Added Sugar","sourceColumn":"pr. 330 ml","carbohydrateRow":"Kulhydrat 12 g","basis":{"amount":330,"carbs":12,"unit":"ml"},"panel":"absent","estimatedCarbsPer100":null,"consumedAmount":null}},{"id":"10000000-0000-4000-8000-000000000001","product":{"name":"Barebells Chocolate Milkshake","amount":330,"unit":"ml","carbsPer100":null,"sourceURL":"https://barebells.dk/products/milkshake-chocolate","sourceKind":"manufacturer","sourceMarket":"DK","sourceName":"Barebells Milkshake Chokolade No Added Sugar","sourceColumn":"pr. 330 ml","carbohydrateRow":"Kulhydrat 12 g","basis":{"amount":330,"carbs":12,"unit":"ml"},"panel":"absent","estimatedCarbsPer100":null,"consumedAmount":null}}],"isolated":false}"#.utf8)
+        case "latte": return Data(#"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","food":{"name":"café latte","partial":false,"uncertain":false,"visibleGrams":150,"pieces":null,"carbsPer100g":4}}],"isolated":false}"#.utf8)
+        case "zero": return Data(#"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","product":{"name":"Barebells Chocolate Milkshake","amount":330,"unit":"ml","carbsPer100":null,"sourceURL":"https://barebells.dk/produkt/synthetic","sourceKind":"manufacturer","sourceMarket":"DK","sourceName":"Barebells Milkshake Chokolade No Added Sugar","sourceColumn":"pr. 330 ml","carbohydrateRow":"Kulhydrat 0 g","basis":{"amount":330,"carbs":0,"unit":"ml"},"panel":"absent","estimatedCarbsPer100":null,"consumedAmount":null}}],"isolated":false}"#.utf8)
+        case "timeout": return Data(#"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","product":{"name":"Barebells Chocolate Milkshake","amount":330,"unit":"ml","carbsPer100":null,"sourceURL":null,"lookupReason":"technical","lookupToken":"0000000000000000000000000000000000000000000000000000000000000000","panel":"absent","estimatedCarbsPer100":null,"consumedAmount":null}}],"isolated":false}"#.utf8)
+        default: preconditionFailure("Unknown scenario")
+        }
+    }
+
+    func testDanishManufacturerWithTwoBrandWordsRequiresBothAndLocale() {
+        func product(_ title: String, _ path: String) -> FoodPackageProduct {
+            FoodPackageProduct(name: title, amount: nil, unit: .ml, carbsPer100: 0,
+                sourceURL: URL(string: "https://www.fjord-dal.com" + path),
+                sourceKind: .manufacturer, sourceName: title, panel: "absent", sourceMarket: "DK",
+                sourceColumn: "pr. 100 ml", carbohydrateRow: "Kulhydrat 0 g")
+        }
+        XCTAssertTrue(product("Fjord Dal Appelsin Sukkerfri", "/dk/da/drikke").valid)
+        XCTAssertTrue(product("Fjord-Dal Appelsin Sukkerfri", "/dk/da/drikke").valid)
+        XCTAssertFalse(product("Fjord Appelsin Sukkerfri", "/dk/da/drikke").valid)
+        XCTAssertFalse(product("Fjord-Dal Appelsin Sukkerfri", "/se/sv/drikke").valid)
+    }
+
+    @MainActor func testOnlyUserPortionsCarryAcrossPhotosOfTheSamePackage() throws {
+        var product = try productReply("bottle")
+        product.serving = .init(kind: .multiple, amount: 110)
+        let label = FoodLabelRead().combining(product)
+        let first = try XCTUnwrap(FoodFrontChoice(front: label, meals: []))
+        let guess = try XCTUnwrap(first.meal(quantity: 110, panelConfirmed: false, checking: []))
+        let edit = try XCTUnwrap(first.meal(quantity: 145, panelConfirmed: false, checking: []))
+        let entry = MealPhotoEntry(id: UUID(), food: nil, product: product)
+        let food = MealPhotoEntry(id: UUID(), food: FoodPlateItem(name: "Broccoli", imagePortion: .init(grams: 100, count: nil)), product: nil)
+        let mixed = FoodReview(label: .init(), meals: [edit], entries: [food,entry], depth: nil)
+        XCTAssertEqual(mixed.lines.last?.quantity, "145")
+        XCTAssertEqual(mixed.lines.last?.portionSource, .previous)
+        var noAdvice = product
+        noAdvice.serving = .init(kind: .unclear, amount: nil)
+        let ask = MealPhotoEntry(id: UUID(), food: nil, product: noAdvice)
+        let unclear = FoodReview(label: .init(), meals: [edit], entries: [food,ask], depth: nil)
+        XCTAssertNotEqual(unclear.lines.last?.portionSource, .previous)
+        let unresolved = try XCTUnwrap(FoodFrontChoice(front: FoodLabelRead().combining(noAdvice), meals: [edit]))
+        XCTAssertNil(unresolved.displayedAmount)
+        var corrected = edit
+        corrected.food?.correctedGrams = 25
+        let changed = FoodReview(label: .init(), meals: [corrected], entries: [food,entry], depth: nil)
+        XCTAssertNotEqual(changed.lines.last?.portionSource, .previous)
+        XCTAssertNil(FoodFrontChoice(front: label, meals: [corrected])?.previousAmount)
+        let prior = try XCTUnwrap(FoodFrontChoice(front: label, meals: [edit]))
+        XCTAssertEqual(prior.previousAmount, 145)
+        XCTAssertEqual(prior.displayedAmount, 145)
+        XCTAssertNil(prior.meal(quantity: 145, panelConfirmed: false, checking: [guess]))
+        product.serving = .init(kind: .multiple, amount: 130)
+        let latest = try XCTUnwrap(FoodFrontChoice(front: FoodLabelRead().combining(product), meals: [guess]))
+        XCTAssertNil(latest.previousAmount)
+        XCTAssertEqual(latest.displayedAmount, 130)
+        XCTAssertTrue(latest.isEstimated(130))
+        let carrot = FoodPlateItem(name: "Gulerodsstave", isolatedOnFlatSurface: true)
+        var plate = FoodReview(label: .init(), meals: [], items: [carrot])
+        plate.lines[0].quantity = "145"
+        var dish = try XCTUnwrap(plate.reviewedMeal())
+        XCTAssertEqual(FoodReview(label: .init(), meals: [dish], items: [carrot]).lines[0].proposal?.source, .previous)
+        dish.food?.parts[0].source = .vision
+        dish.name = "Min snack"
+        let stale = FoodReview(label: .init(), meals: [dish], items: [carrot])
+        XCTAssertNotEqual(stale.lines[0].proposal?.source, .previous)
+        XCTAssertFalse(stale.lines[0].comparisonIsPrior)
+        XCTAssertEqual(stale.title, dish.name)
+    }
+
+    @MainActor func testBarcodeAndSavedFrontDoNotTurnAStoredServingIntoAWholeContainer() throws {
+        var product = FoodPackageProduct(name: "Fjord Dressing", amount: 240, unit: .g, carbsPer100: 10,
+            sourceURL: URL(string: "https://fjord.dk/mad"), sourceKind: .manufacturer, sourceName: "Fjord Dressing",
+            panel: "absent", sourceMarket: "DK", sourceColumn: "pr. 100 g", carbohydrateRow: "Kulhydrat 10 g")
+        product.serving = .init(kind: .dispense, amount: 15)
+        let label = FoodLabelRead().combining(product)
+        let first = try XCTUnwrap(FoodFrontChoice(front: label, meals: []))
+        var saved = try XCTUnwrap(first.meal(quantity: 20, panelConfirmed: false, checking: []))
+        let code = "4006381333931"
+        saved.food?.barcode = code
+        let codeOnly = FoodLabelRead(barcode: code)
+        let quick = try XCTUnwrap(ConfirmedPackageDraft(label: codeOnly, meals: [saved], imageBlock: nil, followUp: false))
+        XCTAssertEqual(quick.servingOrder, [.previous])
+        XCTAssertEqual(quick.meal(for: .previous, checking: [saved])?.grams, 2)
+        XCTAssertNil(quick.meal(for: .whole, checking: [saved]))
+        XCTAssertNil(quick.meal(for: .half, checking: [saved]))
+        let nameOnly = FoodLabelRead(savedFrontName: product.name)
+        let offer = try XCTUnwrap(FoodFrontChoice(front: nameOnly, meals: [saved]))
+        XCTAssertTrue(offer.usesServing)
+        XCTAssertEqual(offer.quickAmount, 20)
+        XCTAssertEqual(offer.meal(quantity: 18, panelConfirmed: false, checking: [saved])?.grams, 1.8)
+        let diary = try XCTUnwrap(MealDiaryDetails(food: saved.food).snapshot(for: 2))
+        saved.food = diary.food
+        XCTAssertTrue(try XCTUnwrap(FoodFrontChoice(front: nameOnly, meals: [saved])).usesServing)
+        let separate = MealPhotoEntry(id: UUID(), food: nil, product: product)
+        let duplicate = MealPhotoEntry(id: UUID(), food: nil, product: product)
+        let both = FoodReview(label: .init(), meals: [saved], entries: [separate,duplicate], depth: nil)
+        XCTAssertEqual(both.lines.map(\.quantity), ["15","15"])
+        XCTAssertTrue(both.lines.allSatisfy(\.isMealEstimate))
+    }
+
+    @MainActor func testSharedPackagePresentsOneServingAndKeepsEstimateOrigin() throws {
+        let json = #"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","product":{"name":"Fjord Tomatsauce","amount":480,"unit":"g","carbsPer100":20,"panel":"readable","serving":{"kind":"dispense","amount":15}}}],"isolated":false}"#
+        let read = try MealAssistantRelay.recognition(Data(json.utf8))
+        let choice = try XCTUnwrap(FoodFrontChoice(front: FoodLabelRead().combining(read.product), meals: []))
+        XCTAssertEqual(choice.size, 480)
+        XCTAssertEqual(choice.quickAmount, 15)
+        XCTAssertTrue(choice.spokenPortion("Forslag", quantity: 15).contains("AI-skøn"))
+        let accepted = try XCTUnwrap(choice.meal(quantity: 15, panelConfirmed: false, checking: []))
+        XCTAssertEqual(accepted.grams, 3)
+        XCTAssertEqual(accepted.food?.parts.first?.source, .vision)
+        XCTAssertEqual(accepted.food?.packageAmount, 480)
+        XCTAssertNotEqual(accepted.food?.parts.first?.aiNutrition, true)
+        let plate = FoodReview(label: .init(), meals: [], entries: read.entries, depth: nil)
+        XCTAssertEqual(plate.lines.first?.quantity, "15")
+        // A contradictory observed amount must not bypass the serving check
+        // in a mixed meal, including when a previous relay sent it unchanged.
+        for (observed, expected) in [(480, ""), (320, ""), (18, "18")] {
+            let other = json.replacingOccurrences(of: #""serving":"#, with: "\"consumedAmount\":\(observed),\"serving\":")
+            let parsed = try MealAssistantRelay.recognition(Data(other.utf8))
+            let review = FoodReview(label: .init(), meals: [], entries: parsed.entries, depth: nil)
+            XCTAssertEqual(review.lines.first?.quantity, expected)
+            if expected.isEmpty { XCTAssertNil(review.reviewedMeal(forCalculator: true)) }
+        }
+        for amount in ["null", "480", "999"] {
+            let other = json.replacingOccurrences(of: #""amount":15"#, with: #""amount":"# + amount)
+            let parsed = try MealAssistantRelay.recognition(Data(other.utf8))
+            let front = try XCTUnwrap(FoodFrontChoice(front: FoodLabelRead().combining(parsed.product), meals: []))
+            XCTAssertNil(front.quickAmount)
+            var review = FoodReview(label: .init(), meals: [], entries: parsed.entries, depth: nil)
+            XCTAssertEqual(review.lines.first?.quantity, "")
+            XCTAssertNil(review.reviewedMeal(forCalculator: true))
+            let id = try XCTUnwrap(review.lines.first?.id)
+            let half = MealPhotoChange(id: id, action: "scale", value: 0.5, unit: nil, name: nil)
+            XCTAssertFalse(review.applyMealChange(half))
+            XCTAssertTrue(review.applyMealChange(.init(id: id, action: "set", value: 18, unit: .g, name: nil)))
+            XCTAssertTrue(review.applyMealChange(half))
+            XCTAssertEqual(review.lines.first?.quantity, "9")
+        }
+    }
+
+    @MainActor func testManufacturerPieceProposalAndUnclearPanelRequireCorrectIdentityAndUnit() throws {
+        let json = #"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","product":{"name":"Fjord Fuldkorns Kerneboller","amount":450,"unit":"g","carbsPer100":40,"panel":"absent","sourceKind":"manufacturer","sourceURL":"https://fjord.dk/vare/1","sourceName":"Fjord Fuldkorns Kerne boller","sourceMarket":"DK","sourceColumn":"pr. 100 g","carbohydrateRow":"Kulhydrat 40 g","serving":{"kind":"multiple","amount":75,"packageCount":6}}}],"isolated":false}"#
+        let read = try MealAssistantRelay.recognition(Data(json.utf8))
+        let choice = try XCTUnwrap(FoodFrontChoice(front: FoodLabelRead().combining(read.product), meals: []))
+        XCTAssertEqual(choice.quickAmount, 75)
+        XCTAssertTrue(choice.spokenPortion("Forslag", quantity: 75).contains("styk"))
+        XCTAssertFalse(choice.spokenPortion("Forslag", quantity: 75).contains("AI-skøn"))
+        let accepted = try XCTUnwrap(choice.meal(quantity: 75, panelConfirmed: false, checking: []))
+        XCTAssertEqual(accepted.grams, 30)
+        XCTAssertEqual(accepted.food?.parts.first?.source, .standard)
+        XCTAssertEqual(accepted.food?.packageAmount, 450)
+        for count in ["0","5","7","100"] {
+            let altered = json.replacingOccurrences(of: #""packageCount":6"#, with: #""packageCount":"# + count)
+            let parsed = try MealAssistantRelay.recognition(Data(altered.utf8))
+            let front = try XCTUnwrap(FoodFrontChoice(front: FoodLabelRead().combining(parsed.product), meals: []))
+            XCTAssertNil(front.quickAmount)
+        }
+        XCTAssertTrue(FoodPackageProduct.compatibleName("Fjord Skyr Skovbær 0,2 % fedt Ikke tilsat sukker",
+                                                       "Fjord Skyr skovbær 0.2%"))
+        XCTAssertFalse(FoodPackageProduct.compatibleName("Fjord Skyr Skovbær 1,2% fedt", "Fjord Skyr skovbær 0,2%"))
+        XCTAssertTrue(FoodPackageProduct.compatibleName("Fjord Smoothie Mango Solbær", "Fjord Smoothie Mango & Solbær"))
+        XCTAssertFalse(FoodPackageProduct.compatibleName("Fjord Mango Regular", "Fjord Mango Sugar Free"))
+    }
+
+    @MainActor func testPhotoFarOutsideRepeatedWeighingsNeedsAnExplicitPortion() throws {
+        let rice = try XCTUnwrap(FoodReference.lookup("Kogte ris"))
+        func review(_ weights: [Double], pieces: Int? = 1, scale: Int? = nil) -> FoodReview {
+            let samples = weights.map { FoodWeighing(foodID: rice.foodID, count: 1, grams: $0, estimate: 200) }
+            let usual = PenFavoriteMeal(name: "Tidligere måltid", grams: 20, kind: .normal, weighings: samples)
+            let item = FoodPlateItem(name: rice.name, imagePortion: .init(grams: 210, count: pieces))
+            return FoodReview(label: .init(scaleGrams: scale), meals: [usual], items: [item])
+        }
+        var result = review([80, 84])
+        XCTAssertEqual(result.lines[0].history?.typical, 82)
+        XCTAssertEqual(result.lines[0].proposal?.fullGrams, 210)
+        XCTAssertTrue(result.lines[0].weightConflict)
+        XCTAssertEqual(result.lines[0].reviewQuestion, "Hvilken portion passer?")
+        XCTAssertNil(result.reviewedMeal(forCalculator: true))
+        var asPhotographed = result
+        asPhotographed.lines[0].chooseFraction(1)
+        XCTAssertEqual(asPhotographed.reviewedMeal(forCalculator: true)?.food?.parts.first?.quantity, 210)
+        result.lines[0].useTypicalPortion()
+        let accepted = try XCTUnwrap(result.reviewedMeal(forCalculator: true))
+        XCTAssertEqual(accepted.food?.parts.first?.quantity, 82)
+        XCTAssertEqual(result.lines[0].portionCarbs(82), "Ca. " + PenDoseDisplayFormatter.carbs(accepted.grams) + " g kulhydrat")
+        let photo = try XCTUnwrap(asPhotographed.reviewedMeal(forCalculator: true))
+        XCTAssertEqual(asPhotographed.lines[0].portionCarbs(210), "Ca. " + PenDoseDisplayFormatter.carbs(photo.grams) + " g kulhydrat")
+        XCTAssertTrue(result.lines[0].isEstimatedPortion)
+        XCTAssertNil(result.lines[0].weighing)
+        XCTAssertFalse(review([80]).lines[0].weightConflict)
+        XCTAssertFalse(review([80, 200]).lines[0].weightConflict)
+        XCTAssertFalse(review([80, 84], pieces: 2).lines[0].weightConflict)
+        XCTAssertFalse(review([80, 84], pieces: nil).lines[0].weightConflict)
+        XCTAssertFalse(review([196, 198]).lines[0].weightConflict)
+        XCTAssertTrue(review([80, 84], scale: 1001).lines[0].weightConflict)
+        var weighed = review([80, 84], scale: 217)
+        XCTAssertEqual(weighed.lines[0].reviewQuestion, "Viser vægten kun maden?")
+        weighed.lines[0].confirmScaleWeight()
+        XCTAssertEqual(weighed.reviewedMeal()?.food?.parts.first?.quantity, 217)
+        XCTAssertTrue(weighed.lines[0].confirmedWeight)
+    }
+
+    @MainActor func testSelectedDepthEstimateUsesTheSameWeighedHistoryCheckAsVision() throws {
+        let solid = try XCTUnwrap(FoodReference.lookup("Gulerod"))
+        // A single solid has an eligible density. An isolated bulk serving is trial-only.
+        XCTAssertFalse(solid.cookedBulk)
+        let volume = 210.0 / (try XCTUnwrap(solid.gramsPerMilliliter))
+        func review(_ weights: [Double], vision: Int?, scale: Int? = nil) -> FoodReview {
+            let samples = weights.map { FoodWeighing(foodID: solid.foodID, count: 1, grams: $0, estimate: nil) }
+            let meal = PenFavoriteMeal(name: "Tidligere måltid", grams: 20, kind: .normal, weighings: samples)
+            let item = FoodPlateItem(name: solid.name, isolatedOnFlatSurface: true,
+                                     imagePortion: .init(grams: vision, count: 1))
+            return FoodReview(label: .init(scaleGrams: scale), meals: [meal], items: [item], volumeML: volume)
+        }
+        // The depth estimate (210 g) is selected even if the image also supplies a weight.
+        // Neither the presence nor the absence of an AI estimate should bypass this check.
+        for vision in [210, 135, nil] as [Int?] {
+            var result = review([98, 102], vision: vision)
+            XCTAssertEqual(result.lines[0].proposal?.source, .depth)
+            XCTAssertEqual(result.lines[0].proposal?.fullGrams, 210)
+            XCTAssertTrue(result.lines[0].weightConflict)
+            XCTAssertNil(result.reviewedMeal(forCalculator: true))
+            result.lines[0].useTypicalPortion()
+            XCTAssertEqual(result.reviewedMeal(forCalculator: true)?.food?.parts.first?.quantity, 100)
+            XCTAssertTrue(result.lines[0].isEstimatedPortion)
+            XCTAssertNil(result.lines[0].weighing)
+        }
+        let usual = review([198, 206], vision: 210)
+        XCTAssertFalse(usual.lines[0].weightConflict)
+        XCTAssertEqual(usual.reviewedMeal(forCalculator: true)?.food?.parts.first?.quantity, 210)
+        XCTAssertFalse(review([98, 102], vision: 210, scale: 215).lines[0].weightConflict)
+    }
+
+    @MainActor func testUnidentifiedPackageAsksOneQuestionAndRetainsNoNumbers() throws {
+        let product = FoodPackageProduct(name: "Ukendt variant", amount: nil, unit: nil, carbsPer100: nil,
+            sourceURL: nil, lookupReason: .unknownVariant, panel: "unknownVariant")
+        let entry = MealPhotoEntry(id: UUID(), food: nil, product: product)
+        var draft = AutomaticMealPhoto.draft(label: .init(), meals: [], entries: [entry], depth: nil)
+        let line = try XCTUnwrap(draft.lines.first)
+        XCTAssertTrue(line.needsVariant)
+        XCTAssertEqual(line.reviewQuestion, "Hvilken variant er det?")
+        XCTAssertNil(draft.reviewedMeal(forCalculator: true))
+        XCTAssertTrue(draft.applyMealChange(.init(id: line.id, action: "variant", value: nil,
+                                                   unit: nil, name: "Fjord Milkshake Vanilje")))
+        XCTAssertNil(draft.reviewedMeal(forCalculator: true))
+        XCTAssertNil(draft.lines.first?.productSize)
+        XCTAssertNil(draft.lines.first?.declaration)
+        XCTAssertTrue(draft.lines.first?.revisedProduct == true)
+    }
+
+    @MainActor func testOneSpecificMessageWhenPackAndProductDisagree() throws {
+        let item = FoodPackageProduct(name: "Fjord Dressing", amount: 450, unit: .g, carbsPer100: nil,
+            sourceURL: nil, lookupReason: .sizeConflict, panel: "absent")
+        let label = FoodLabelRead().combining(item)
+        let draft = FoodReview(label: label, meals: [])
+        XCTAssertTrue(label.productConflict)
+        XCTAssertEqual(draft.frontNotice, FoodPackageProduct.LookupReason.sizeConflict.explanation)
+        XCTAssertNil(draft.reviewedMeal(forCalculator: true))
+        XCTAssertNil(FoodFrontChoice(front: label, meals: []))
+    }
+
+    @MainActor func testRetryKeepsServingAndRechecksEstimatesWithoutReusingOldApproval() throws {
+        var old = FoodPackageProduct(name: "Fjord Dressing", amount: 240, unit: .g, carbsPer100: nil,
+            sourceURL: nil, lookupReason: .technical, lookupToken: String(repeating: "a", count: 64),
+            panel: "absent", estimatedCarbsPer100: 25)
+        old.serving = .init(kind: .dispense, amount: 15)
+        let fresh = FoodPackageProduct(name: old.name, amount: 240, unit: .g, carbsPer100: 10,
+            sourceURL: URL(string: "https://fjord.dk/mad"), sourceKind: .manufacturer, sourceName: old.name,
+            panel: "absent", sourceMarket: "DK", sourceColumn: "pr. 100 g", carbohydrateRow: "Kulhydrat 10 g")
+        let retried = FoodLabelRead().combining(old).afterRetry(fresh)
+        let choice = try XCTUnwrap(FoodFrontChoice(front: retried, meals: []))
+        XCTAssertEqual(choice.quickAmount, 15)
+        XCTAssertNil(choice.meal(quantity: 15, panelConfirmed: false, checking: []))
+        XCTAssertEqual(choice.meal(quantity: 15, panelConfirmed: true, checking: [])?.grams, 1.5)
+        let entry = MealPhotoEntry(id: UUID(), food: nil, product: old)
+        var draft = FoodReview(label: .init(), meals: [], entries: [entry], depth: nil)
+        XCTAssertTrue(draft.resolveLookup(id: entry.id, product: fresh, meals: []))
+        XCTAssertNil(draft.portion)
+        XCTAssertTrue(draft.prefersServing)
+        draft.confirmNutrition(try XCTUnwrap(draft.pendingNutrition))
+        XCTAssertEqual(draft.portion?.calculatedGrams, 1.5)
+        XCTAssertFalse(draft.resolveLookup(id: entry.id, product: fresh, meals: []))
+    }
+
+    @MainActor func testVerifiedServingWithoutNetNeedsNewIdentityAndNeverBecomesAPackSize() throws {
+        let item = FoodPackageProduct(name: "Fjord Mango", amount: nil, unit: .ml, carbsPer100: 9,
+            sourceURL: URL(string: "https://fjord.dk/drik"), lookupReason: .sizeMissing,
+            sourceKind: .manufacturer, sourceName: "Fjord Mango", panel: "absent", sourceMarket: "DK",
+            sourceColumn: "pr. 100 ml", carbohydrateRow: "Kulhydrat 9 g")
+        let label = FoodLabelRead().combining(item)
+        let first = try XCTUnwrap(FoodFrontChoice(front: label, meals: []))
+        XCTAssertNil(first.quickAmount)
+        let meal = try XCTUnwrap(first.meal(quantity: 175, panelConfirmed: false, checking: []))
+        XCTAssertNil(meal.food?.packageAmount)
+        let reused = try XCTUnwrap(FoodFrontChoice(front: label, meals: [meal]))
+        XCTAssertTrue(reused.usesServing)
+        XCTAssertEqual(reused.previousAmount, 175)
+        XCTAssertEqual(reused.quickAmount, 175)
+        XCTAssertNil(reused.size)
+        XCTAssertNil(reused.meal(quantity: 175, panelConfirmed: false, checking: []))
+        let accepted = try XCTUnwrap(reused.meal(quantity: 175, panelConfirmed: false, checking: [meal]))
+        XCTAssertEqual(accepted.grams, 15.75)
+        XCTAssertNil(accepted.food?.packageAmount)
+        XCTAssertNil(FoodLabelRead(savedFrontName: item.name).savedFrontMatch(in: [meal]))
+        var renamed = meal
+        renamed.food?.parts[0].name = "Fjord Ananas"
+        XCTAssertNil(label.savedFrontMatch(in: [renamed]))
+        let changed = FoodPackageProduct(name: item.name, amount: nil, unit: .ml, carbsPer100: 15,
+            sourceURL: item.sourceURL, lookupReason: .sizeMissing, sourceKind: .manufacturer,
+            sourceName: item.name, panel: "absent", sourceMarket: "DK",
+            sourceColumn: "pr. 100 ml", carbohydrateRow: "Kulhydrat 15 g")
+        XCTAssertNil(FoodLabelRead().combining(changed).savedFrontMatch(in: [meal]))
+        var guessed = meal
+        guessed.food?.parts[0].source = .vision
+        XCTAssertNil(FoodFrontChoice(front: label, meals: [guessed])?.quickAmount)
+        XCTAssertNil(FoodFrontChoice(front: label, meals: [meal, meal])?.quickAmount)
+    }
+
+    func testRetailMarketClaimCannotOverrideAnUnrelatedLocale() {
+        for domain in ["fjord.com", "fjord.eu", "fjord.dk"] {
+            for path in ["/fr/fr/dressing", "/products/dressing", "/dk/da/dressing"] {
+                let product = FoodPackageProduct(name: "Fjord Dressing", amount: 240, unit: .g, carbsPer100: 10,
+                    sourceURL: URL(string: "https://" + domain + path), sourceKind: .manufacturer, sourceName: "Fjord Dressing",
+                    panel: "absent", sourceMarket: "DK", sourceColumn: "pr. 100 g", carbohydrateRow: "Kulhydrat 10 g")
+                XCTAssertEqual(product.valid, path.hasPrefix("/dk/da/") ||
+                               (domain == "fjord.dk" && path.hasPrefix("/products/")), domain + path)
+            }
+        }
+    }
+
+    @MainActor func testMaterialDisagreementCannotBypassCheckByAddingAnotherItem() throws {
+        let json = String(decoding: wirePhoto("bottle"), as: UTF8.self)
+            .replacingOccurrences(of: #""panel":"absent""#, with: #""panel":"absent","checkNutrition":true"#)
+        let read = try MealAssistantRelay.recognition(Data(json.utf8))
+        let choice = try XCTUnwrap(FoodFrontChoice(front: FoodLabelRead().combining(read.product), meals: []))
+        XCTAssertTrue(choice.checkPanel)
+        XCTAssertNil(choice.meal(quantity: 330, panelConfirmed: false, checking: []))
+        XCTAssertEqual(choice.meal(quantity: 330, panelConfirmed: true, checking: [])?.grams, 12)
+        var detailed = choice.draft
+        detailed.lines[0].quantity = "330"
+        let detailCheck = try XCTUnwrap(detailed.pendingNutrition)
+        var extra = FoodLine(name: "Anden vare", basis: .init(carbs: 20, amount: 100, unit: .g))
+        extra.quantity = "50"
+        detailed.addIngredient(extra)
+        XCTAssertEqual(detailed.lines.count, 2)
+        XCTAssertEqual(detailed.pendingNutrition, detailCheck)
+        XCTAssertNil(detailed.reviewedMeal(forCalculator: true))
+        detailed.confirmNutrition(detailCheck)
+        XCTAssertEqual(detailed.reviewedMeal(forCalculator: true)?.grams, 22)
+        var checked = choice.draft
+        checked.lines[0].quantity = "330"
+        checked.confirmNutrition(detailCheck)
+        checked.addIngredient(extra)
+        XCTAssertNil(checked.pendingNutrition)
+        XCTAssertEqual(checked.reviewedMeal(forCalculator: true)?.grams, 22)
+        var mixed = FoodReview(label: .init(), meals: [], entries: read.entries, depth: nil)
+        mixed.lines.append(FoodLine(name: "Anden vare", basis: .init(carbs: 20, amount: 100, unit: .g)))
+        mixed.lines[1].quantity = "50"
+        XCTAssertNil(mixed.portion)
+        XCTAssertNil(mixed.reviewedMeal(forCalculator: true))
+        let pending = try XCTUnwrap(mixed.pendingNutrition)
+        XCTAssertNil(mixed.separateProduct(pending.id, excluding: []))
+        mixed.confirmNutrition(pending)
+        XCTAssertEqual(mixed.separateProduct(pending.id, excluding: [])?.food?.sourceKind, .manufacturer)
+        XCTAssertNil(mixed.pendingNutrition)
+        XCTAssertEqual(mixed.reviewedMeal(forCalculator: true)?.grams, 22)
+        let next = try MealAssistantRelay.recognition(Data(json.replacingOccurrences(
+            of: "10000000-0000-4000-8000-000000000000", with: "20000000-0000-4000-8000-000000000000").utf8))
+        var newDraft = FoodReview(label: .init(), meals: [], entries: next.entries, depth: nil)
+        newDraft.confirmNutrition(pending)
+        XCTAssertNil(newDraft.reviewedMeal(forCalculator: true))
+    }
+
+    @MainActor func testAWholeStockItemCannotBecomeAnAutomaticPortion() throws {
+        let data = Data(#"{"mealVersion":2,"items":[{"id":"10000000-0000-4000-8000-000000000000","food":{"name":"rugbrød","stock":true,"partial":false,"uncertain":false,"visibleGrams":900,"pieces":1,"carbsPer100g":42}}],"isolated":true}"#.utf8)
+        let read = try MealAssistantRelay.recognition(data)
+        XCTAssertFalse(try XCTUnwrap(read.items.first).isolatedOnFlatSurface)
+        let review = FoodReview(label: .init(), meals: [], entries: read.entries, depth: nil)
+        XCTAssertEqual(review.lines.first?.quantity, "")
+        XCTAssertNil(review.reviewedMeal(forCalculator: true))
+        XCTAssertTrue(FoodPackageProduct.compatibleName("Fjord Muesli Fruit & Nuts", "Fjord Mysli Frugt og Nødder"))
+        XCTAssertFalse(FoodPackageProduct.compatibleName("Fjord Muesli Fruit & Nuts", "Fjord Mysli Frugt og Mandler"))
+    }
+
+    private func productReply(_ scenario: String) throws -> FoodPackageProduct {
+        let reply = try MealAssistantRelay.recognition(wirePhoto(scenario))
+        return try XCTUnwrap(reply.product)
+    }
+
+    @MainActor func testPhotoAmountAndDictationStayInTheDraftUntilExplicitWeighing() throws {
+        let item = FoodPlateItem(name: "Appelsin", imagePortion: .init(grams: 135, count: 1))
+        var draft = AutomaticMealPhoto.draft(label: .init(), meals: [], entries: [
+            .init(id: UUID(), food: item, product: nil)
+        ], depth: nil)
+        let baseline = draft
+        let photo = try XCTUnwrap(draft.lines.first)
+        XCTAssertEqual(photo.photoAmountText, "Ca. 135 g uden skræl")
+        XCTAssertTrue(photo.canEditPhotoWeight)
+        XCTAssertNil(photo.weighing)
+        XCTAssertTrue(draft.correctFood("Den vejer 205 gram."))
+        XCTAssertEqual(draft.lines.first?.photoAmountText, "205 g uden skræl")
+        XCTAssertEqual(draft.reviewedMeal(forCalculator: true)?.grams, 16.81)
+        XCTAssertNil(draft.lines.first?.weighing)
+        draft.lines[0].confirmTypedWeight()
+        XCTAssertEqual(draft.lines[0].weighing?.grams, 205)
+        XCTAssertEqual(draft.lines[0].weighing?.estimate, 135)
+        XCTAssertFalse(draft.correctFood("95g"))
+        for text in ["205g", "205 g", "den vejer 205g", "Den vejer 205,0 gram"] {
+            var copy = baseline
+            XCTAssertTrue(copy.correctFood(text), text)
+            XCTAssertEqual(copy.reviewedMeal(forCalculator: true)?.grams, 16.81, text)
+            XCTAssertNil(copy.lines.first?.weighing)
+        }
+        for text in ["205ml", "den vejer 205 ml", "den vejer 0 g", "den vejer halvdelen", "200g plus 5g"] {
+            var copy = baseline
+            XCTAssertFalse(copy.correctFood(text), text)
+            XCTAssertEqual(copy.lines, baseline.lines)
+        }
+    }
+
+    @MainActor func testTwoFoodsCannotShareOneCorrectionOrOneDepthReading() throws {
+        let entries = [FoodPlateItem(name: "Gulerod", imagePortion: .init(grams: 90, count: 1)),
+                       FoodPlateItem(name: "Appelsin", imagePortion: .init(grams: 135, count: 1))]
+            .map { MealPhotoEntry(id: UUID(), food: $0, product: nil) }
+        var draft = AutomaticMealPhoto.draft(label: .init(), meals: [], entries: entries,
+                                              depth: .init(moundML: 310, wholeFruitML: nil))
+        XCTAssertEqual(draft.lines.map(\.quantity), ["90", "135"])
+        XCTAssertTrue(draft.lines.allSatisfy { $0.portionSource == .vision && $0.weighing == nil })
+        XCTAssertFalse(draft.correctFood("Den vejer 205 gram"))
+        XCTAssertFalse(draft.correctFood("205g"))
+        XCTAssertTrue(draft.correctFood("205g appelsin"))
+        XCTAssertEqual(draft.lines.map(\.quantity), ["90", "205"])
+        XCTAssertEqual(draft.reviewedMeal(forCalculator: true)?.grams, 22.39)
+        XCTAssertTrue(draft.lines[0].isMealEstimate)
+    }
+
+    @MainActor func testEnteredPackageServingMatchesDisplayedCarbsAndTransfer() throws {
+        let front = FoodLabelRead().combining(try productReply("bottle"))
+        let choice = try XCTUnwrap(FoodFrontChoice(front: front, meals: []))
+        for (text, carbs) in [("330", 12.0), ("165", 6.0), ("200", 7.27), ("82,5", 3.0)] {
+            let quantity = try XCTUnwrap(choice.customAmount(text))
+            XCTAssertEqual(choice.portionGrams(quantity), carbs)
+            let accepted = try XCTUnwrap(choice.meal(quantity: quantity, panelConfirmed: false, checking: []))
+            XCTAssertEqual(accepted.grams, carbs)
+            XCTAssertEqual(accepted.food?.packageAmount, 330)
+        }
+        for text in ["", "0", "0,001", "331", "-20", "12 g", "nan"] { XCTAssertNil(choice.customAmount(text)) }
+    }
+
+    @MainActor func testServingButtonsDoNotInventAPackageFromTableOnly() throws {
+        let wire = String(decoding: wirePhoto("noSize"), as: UTF8.self)
+            .replacingOccurrences(of: #""amount":330,"unit":"ml","carbsPer100":null"#,
+                                  with: #""amount":null,"unit":"ml","carbsPer100":null"#)
+        let result = try MealAssistantRelay.recognition(Data(wire.utf8))
+        let choice = try XCTUnwrap(FoodFrontChoice(front: FoodLabelRead().combining(result.product), meals: []))
+        XCTAssertNil(choice.size)
+        XCTAssertFalse(choice.suggestedSize)
+        XCTAssertEqual(choice.quickAmount, 330)
+        let selected = try XCTUnwrap(choice.meal(quantity: 165, panelConfirmed: false, checking: []))
+        XCTAssertEqual(selected.grams, 6)
+        XCTAssertNil(selected.food?.packageAmount)
+        XCTAssertEqual(choice.meal(quantity: 330, panelConfirmed: false, checking: [])?.grams, 12)
+        XCTAssertTrue(choice.spokenPortion("Brug", quantity: 165).contains("165 milliliter, 6 gram kulhydrat"))
+    }
+
+    @MainActor func testActualBottleRepliesThroughOCRSelectionTransferAndDiary() async throws {
+        let harness = try HostedHomeCalculatorHarness(attachRootImmediately: false)
+        defer { harness.finish() }
+        let picture = syntheticFront(["Barebells", "Milkshake", "Chocolate", "No added sugar", "330 ml"])
+        let read = try await FoodLabelReader.read(picture)
+        XCTAssertNil(read.sharingBlock)
+        let model = PenDoseCalculatorViewModel(coreDataManager: harness.core, profileProvider: { .prefilledUnconfirmed },
+                                                offerMealDose: true, foodOnly: true)
+        let front = read.combining(try productReply("bottle"))
+        let choice = try XCTUnwrap(FoodFrontChoice(front: front, meals: []))
+        XCTAssertEqual(choice.sourceTitle, "Fra producenten")
+        XCTAssertEqual(choice.basis, FoodBasis(carbs: 12, amount: 330, unit: .ml))
+        XCTAssertFalse(choice.suggestedSize)
+        XCTAssertTrue(choice.spokenPortion("Halv", quantity: 165).contains("165 milliliter, 6 gram kulhydrat"))
+        XCTAssertNil(choice.meal(quantity: 331, panelConfirmed: false, checking: []))
+        let half = try XCTUnwrap(choice.meal(quantity: 165, panelConfirmed: false, checking: []))
+        XCTAssertEqual(half.grams, 6)
+        let transfer = try XCTUnwrap(model.prepareMealTransfer(half, original: nil, photo: true))
+        XCTAssertTrue(model.applyMealTransfer(transfer, choice: .replace))
+        XCTAssertEqual(FoodLine.number(model.carbohydratesText), 6)
+        XCTAssertTrue(model.insulinToLogText.isEmpty)
+        XCTAssertFalse(model.didLogFromReview)
+        var again = half
+        again.food = MealDiaryDetails(food: half.food).snapshot(for: 6)?.food
+        XCTAssertEqual(again.food?.sourceKind, .manufacturer)
+        var edit = try XCTUnwrap(FoodReview(editing: again, original: nil))
+        XCTAssertEqual(edit.package, 330)
+        XCTAssertTrue(edit.correctFood("330 ml"))
+        XCTAssertEqual(edit.reviewedMeal()?.grams, 12)
+        XCTAssertTrue(edit.correctFood("kun halvdelen"))
+        XCTAssertEqual(edit.reviewedMeal()?.grams, 6)
+        XCTAssertTrue(edit.correctFood("200 ml"))
+        XCTAssertEqual(edit.reviewedMeal()?.grams, 7.27)
+        XCTAssertTrue(edit.correctFood("det er vanilje"))
+        XCTAssertNil(edit.reviewedMeal())
+        XCTAssertNil(edit.lines.first?.mealSourceURL)
+        let id = try XCTUnwrap(edit.lines.first?.id)
+        XCTAssertFalse(edit.resolveLookup(id: id, product: try productReply("bottle"), meals: []))
+        XCTAssertTrue(edit.resolveLookup(id: id, product: try productReply("vanilla"), meals: []))
+        XCTAssertEqual(edit.reviewedMeal()?.grams, 12)
+        XCTAssertFalse(edit.resolveLookup(id: id, product: try productReply("vanilla"), meals: []))
+    }
+
+    func testMealNamesKeepBothFlavoursWhenThePackageUsesASlash() throws {
+        let name = FoodPackageProduct.cleanName("Fjord  Yoghurt  æble / hindbær")
+        XCTAssertEqual(name, "Fjord Yoghurt æble hindbær")
+        XCTAssertTrue(FoodPackageProduct.compatibleName(name, "Fjord Yoghurt hindbær og æble"))
+        XCTAssertFalse(FoodPackageProduct.compatibleName(name, "Fjord Yoghurt hindbær og lime"))
+        for invalid in ["Fjord 1/2", "Fjord mango//lime", "https://example.dk/juice", "Fjord mg/dl"] {
+            XCTAssertFalse(FoodPackageProduct.validName(FoodPackageProduct.cleanName(invalid)))
+        }
+    }
+
+    @MainActor func testServerFixturesKeepUnresolvedItemsAndSeparatePackages() throws {
+        for key in ["fallback", "wrongFlavor", "timeout", "zero"] {
+            let read = FoodLabelRead().combining(try productReply(key))
+            XCTAssertNil(FoodFrontChoice(front: read, meals: []))
+            let draft = FoodReview(label: read, meals: [])
+            XCTAssertNil(draft.reviewedMeal())
+            XCTAssertEqual(draft.confirmedZeroPackage, key == "zero")
+            XCTAssertEqual(read.retryToken != nil, key == "timeout")
+        }
+        // A producer zero with an outstanding conflict is not confirmed.
+        var flagged = try productReply("zero")
+        flagged.checkNutrition = true
+        var disputed = FoodReview(label: FoodLabelRead().combining(flagged), meals: [])
+        let check = try XCTUnwrap(disputed.pendingNutrition)
+        XCTAssertFalse(disputed.confirmedZeroPackage)
+        disputed.lines[0].quantity = "330"
+        XCTAssertFalse(disputed.hasOnlyZeroValues)
+        disputed.confirmNutrition(check)
+        XCTAssertTrue(disputed.confirmedZeroPackage)
+        XCTAssertNil(disputed.reviewedMeal(forCalculator: true))
+        let noSize = FoodLabelRead().combining(try productReply("noSize"))
+        XCTAssertTrue(try XCTUnwrap(FoodFrontChoice(front: noSize, meals: [])).suggestedSize)
+        let reply = try MealAssistantRelay.recognition(wirePhoto("double"))
+        let pair = AutomaticMealPhoto.draft(label: .init(), meals: [], entries: reply.entries, depth: nil)
+        XCTAssertEqual(Set(pair.lines.map(\.id)).count, 2)
+        XCTAssertEqual(pair.reviewedMeal()?.grams, 24)
+        let latte = try MealAssistantRelay.recognition(wirePhoto("latte"))
+        XCTAssertEqual(latte.items.count, 1)
+        let mixed = try MealAssistantRelay.recognition(wirePhoto("mixed"))
+        var draft = AutomaticMealPhoto.draft(label: .init(), meals: [], entries: mixed.entries, depth: nil)
+        XCTAssertEqual(draft.lines.count, 2)
+        let roll = try XCTUnwrap(draft.lines.first)
+        XCTAssertTrue(draft.correctFood("200 ml"))
+        XCTAssertEqual(draft.lines.first, roll)
+        XCTAssertTrue(draft.correctFood("det er vanilje"))
+        XCTAssertEqual(draft.lines.first, roll)
+        XCTAssertNil(draft.reviewedMeal())
+        let last = try XCTUnwrap(draft.lines.last)
+        draft.removeIngredient(last.id)
+        XCTAssertEqual(draft.lines, [roll])
+        // The model explicitly flags the roll as cut off by the frame. Removing
+        // a different row must not confirm the visible weight for the user.
+        XCTAssertNil(draft.reviewedMeal())
+        XCTAssertEqual(roll.proposal?.fullGrams, 32)
+        draft.lines[0].chooseFraction(1)
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 16.48)
+    }
+
+    @MainActor func testEstimatedPackageKeepsEstimateAndProtectsUnknown() throws {
+        var item = FoodPackageProduct(name: "Drik Kakao", amount: 300, unit: .ml, carbsPer100: nil, sourceURL: nil,
+                                      lookupReason: .noSource, panel: "absent", estimatedCarbsPer100: 6.5)
+        let choice = try XCTUnwrap(FoodFrontChoice(front: .init().combining(item), meals: []))
+        XCTAssertTrue(choice.isEstimate)
+        XCTAssertTrue(choice.spokenPortion("Halv", quantity: 150).contains("Godkend AI-skøn"))
+        let meal = try XCTUnwrap(choice.meal(quantity: 150, panelConfirmed: false, checking: []))
+        XCTAssertEqual(meal.grams, 9.75)
+        let diary = MealDiaryDetails(food: meal.food).snapshot(for: meal.grams)
+        XCTAssertTrue(diary?.food?.parts.first?.aiNutrition == true)
+        XCTAssertEqual(diary?.food?.packageSource, .estimate)
+        item.estimatedCarbsPer100 = nil
+        XCTAssertNil(FoodFrontChoice(front: .init().combining(item), meals: []))
+    }
+
+    private let exampleMilkshake = "Barebells Milkshake Chocolate"
+
+    private func scan(_ texts: [String]) -> FoodLabelRead {
+        let fragments = texts.enumerated().map { pair -> FoodLabelReader.Fragment in
+            let y = 0.77 - 0.11 * CGFloat(pair.offset)
+            return .init(text: pair.element, box: .init(x: 0.29, y: y, width: 0.42, height: 0.048))
+        }
+        let front = FoodLabelReader.analyze(fragments: fragments, barcodes: [], savedNames: [])
+        let suggested = FoodPackageProduct(name: exampleMilkshake, amount: 330, unit: .ml,
+                                          carbsPer100: nil, sourceURL: nil)
+        return front.combining(suggested)
+    }
+
+    func testMissingMarketingClaimAloneDoesNotProveVariantConflict() {
+        let main = ["BAREBELLS", "MILKSHAKE", "CHOCOLATE FLAVOUR"]
+        for claim in ["NO ADDED SUGAR", "UDEN TILSAT SUKKER"] {
+            let read = scan(main + [claim, "330 ml"])
+            XCTAssertNotEqual(read.frontConflict, .variantConflict)
+            XCTAssertTrue(read.packMarks.contains(.init(amount: 330, unit: .ml)))
+            // A candidate name is never enough to supply a nutrition value.
+            XCTAssertNil(read.basis)
+            XCTAssertNil(FoodFrontChoice(front: read, meals: []))
+        }
+    }
+
+    func testRealFlavourConflictIsNotLostInTranslation() {
+        for word in ["STRAWBERRY", "JORDBÆR", "VANILLA", "VANILJE"] {
+            let read = scan(["BAREBELLS", "MILKSHAKE", word, "330 ml"])
+            XCTAssertEqual(read.frontConflict, .variantConflict, word)
+            XCTAssertNil(read.basis)
+            XCTAssertNil(FoodFrontChoice(front: read, meals: []))
+        }
+    }
+
+    func testLocalMathUsesExplicitSourceQuantity() throws {
+        let direct = FoodBasis(carbs: 12, amount: 330, unit: .ml)
+        XCTAssertEqual(try XCTUnwrap(direct.grams(for: 330)), 12, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(direct.grams(for: 165)), 6, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(direct.grams(for: 110)), 4, accuracy: 0.000001)
+    }
+
+    func testDiaryCopyPreservesPackageSizeAndSourceButNoBarcodeOrLearning() throws {
+        let basis = FoodBasis(carbs: 12, amount: 330, unit: .ml)
+        let part = FoodPortion.Part(name: exampleMilkshake, basis: basis, quantity: 165)
+        let food = FoodPortion(packageAmount: 330, parts: [part], packageSource: .product)
+        let copy = try XCTUnwrap(MealDiaryDetails(food: food).snapshot(for: 6)?.food)
+        XCTAssertEqual(copy.packageAmount, 330)
+        XCTAssertEqual(copy.packageSource, .product)
+        XCTAssertEqual(copy.parts.first?.quantity, 165)
+        XCTAssertEqual(copy.calculatedGrams, 6)
+        XCTAssertNil(copy.barcode)
+        XCTAssertNil(copy.photoCorrections)
+    }
+    @MainActor func testAddingTwoRoundedPackagesUsesWholeMealSum() throws {
+        let harness = try HostedHomeCalculatorHarness(attachRootImmediately: false)
+        defer { harness.finish() }
+        let model = PenDoseCalculatorViewModel(coreDataManager: harness.core, profileProvider: { .prefilledUnconfirmed },
+                                                offerMealDose: true, foodOnly: true)
+        func bottle(_ name: String, _ density: Double) throws -> PenFavoriteMeal {
+            let food = FoodPortion(packageAmount: 250, parts: [
+                .init(name: name, basis: .init(carbs: density, amount: 100, unit: .ml), quantity: 125)
+            ], packageSource: .panel)
+            return PenFavoriteMeal(name: name, grams: try XCTUnwrap(food.calculatedGrams), kind: .normal, food: food)
+        }
+        let first = try bottle("Juice Appelsin", 7.3)
+        let second = try bottle("Kakao", 11.5)
+        let start = try XCTUnwrap(model.prepareMealTransfer(first, original: nil, photo: true))
+        XCTAssertTrue(model.applyMealTransfer(start, choice: .replace))
+        let addition = try XCTUnwrap(model.prepareMealTransfer(second, original: nil, photo: true))
+        XCTAssertEqual(addition.combined?.grams, 23.50)
+        XCTAssertTrue(model.applyMealTransfer(addition, choice: .add))
+        XCTAssertEqual(FoodLine.number(model.carbohydratesText), 23.50)
+        XCTAssertFalse(model.applyMealTransfer(addition, choice: .add))
+        XCTAssertTrue(model.undoMealTransfer())
+        XCTAssertEqual(FoodLine.number(model.carbohydratesText), first.grams)
+        XCTAssertEqual(model.insulinToLogText, "")
+        XCTAssertFalse(model.didLogFromReview)
+    }
+
+
+
+    @MainActor private func mealAnswer() -> FoodReview {
+        let bread = FoodPlateItem(name: "Et halvt rundstykke", imagePortion: .init(grams: 32, count: nil), aiCarbsPer100g: 50)
+        let drink = FoodPackageProduct(name: "Rynkeby Æblejuice", amount: 200, unit: .ml, carbsPer100: 10,
+            sourceURL: URL(string: "https://rynkeby.dk/produkter/juice"), sourceKind: .manufacturer, panel: "absent")
+        return AutomaticMealPhoto.draft(label: .init(), meals: [], entries: [
+            .init(id: UUID(), food: bread, product: nil), .init(id: UUID(), food: nil, product: drink)
+        ], depth: nil)
+    }
+
+    @MainActor func testMixedPhotoApprovedTransferOrCancelWithAnExistingBolusDraft() throws {
+        let harness = try HostedHomeCalculatorHarness(attachRootImmediately: false)
+        defer { harness.finish() }
+        var review = mealAnswer()
+        XCTAssertTrue(review.correctFood("Jeg drikker kun halvdelen af juicen."))
+        let approved = try XCTUnwrap(review.reviewedMeal(forCalculator: true))
+        let model = PenDoseCalculatorViewModel(coreDataManager: harness.core, profileProvider: { .prefilledUnconfirmed },
+                                                offerMealDose: true, foodOnly: true)
+        model.carbohydratesText = "14"
+        let cancelled = try XCTUnwrap(model.prepareMealTransfer(approved, original: nil, photo: true))
+        XCTAssertEqual(cancelled.combined?.grams, 40)
+        XCTAssertEqual(model.carbohydratesText, "14")
+        XCTAssertFalse(model.didLogFromReview)
+        model.carbohydratesText = "15"
+        XCTAssertFalse(model.applyMealTransfer(cancelled, choice: .replace))
+        let addition = try XCTUnwrap(model.prepareMealTransfer(approved, original: nil, photo: true))
+        XCTAssertTrue(model.applyMealTransfer(addition, choice: .add))
+        XCTAssertEqual(FoodLine.number(model.carbohydratesText), 41)
+        XCTAssertFalse(model.applyMealTransfer(addition, choice: .add))
+        let replacement = try XCTUnwrap(model.prepareMealTransfer(approved, original: nil, photo: true))
+        XCTAssertNil(replacement.combined)
+        XCTAssertTrue(model.applyMealTransfer(replacement, choice: .replace))
+        XCTAssertEqual(FoodLine.number(model.carbohydratesText), 26)
+        XCTAssertTrue(model.canUndoMealTransfer)
+        XCTAssertEqual(model.insulinToLogText, "")
+        XCTAssertFalse(model.didLogFromReview)
+    }
+
+    @MainActor func testLateCorrectionCannotReplaceEditedMealOrApplyTwice() throws {
+        var draft = mealAnswer()
+        let text = "Jeg drikker halvdelen"
+        let request = MealEditRequest(text: text, review: draft)
+        let target = try XCTUnwrap(request.items.last)
+        let change = MealPhotoChange(id: target.id, action: "scale", value: 0.5, unit: nil, name: nil)
+        let updated = try XCTUnwrap(request.applying(change, to: draft, text: text, active: request.id))
+        XCTAssertEqual(updated.reviewedMeal()?.grams, 26)
+        XCTAssertNil(request.applying(change, to: updated, text: text, active: request.id))
+        XCTAssertNil(request.applying(change, to: draft, text: text, active: nil))
+        XCTAssertNil(request.applying(change, to: draft, text: text, active: UUID()))
+        XCTAssertNil(request.applying(change, to: draft, text: "Lad det stå", active: request.id))
+        draft.lines[0].quantity = "40"
+        XCTAssertNil(request.applying(change, to: draft, text: text, active: request.id))
+        XCTAssertEqual(draft.lines.last?.quantity, "200")
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 40)
+    }
+
+    @MainActor func testMealCorrectionTimeoutKeepsDraftAndDoesNotRetry() async throws {
+        let draft = mealAnswer()
+        let request = MealEditRequest(text: "Halv juice", review: draft)
+        var sends = 0
+        do {
+            _ = try await request.fetch { text, items in
+                sends += 1
+                XCTAssertEqual(text, request.text)
+                XCTAssertEqual(items.count, 2)
+                throw URLError(.timedOut)
+            }
+            XCTFail("Timeout cannot resolve an edit")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }
+        XCTAssertEqual(sends, 1)
+        XCTAssertTrue(request.current(draft, text: request.text))
+        XCTAssertEqual(draft.reviewedMeal()?.grams, 36)
+    }
+
+    @MainActor func testSmallLabelKeepsOtherFoodsOnlyWhenAllowedAndNotRetaking() {
+        var label = FoodLabelRead(basis: .init(carbs: 10, amount: 100, unit: .ml), evidence: "Kulhydrat",
+                                  panelCrop: CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.5))
+        XCTAssertFalse(AutomaticMealPhoto.keepMealFrame(label, allowsLabels: false))
+        XCTAssertTrue(AutomaticMealPhoto.keepMealFrame(label, allowsLabels: true))
+        label.isDeclarationRetake = true
+        XCTAssertFalse(AutomaticMealPhoto.keepMealFrame(label, allowsLabels: true))
+        label.isDeclarationRetake = false
+        label.sharingBlock = "Uklart billede"
+        XCTAssertFalse(AutomaticMealPhoto.keepMealFrame(label, allowsLabels: true))
+    }
+
+    @MainActor func testMixedPhotoZeroRequiresItsOwnDecisionBeforeReview() throws {
+        func draft(_ food: FoodPlateItem) -> FoodReview {
+            let other = FoodPlateItem(name: "prøveret", imagePortion: .init(grams: 100, count: nil), aiCarbsPer100g: 10)
+            return FoodReview(label: .init(), meals: [], entries: [
+                .init(id: UUID(), food: other, product: nil), .init(id: UUID(), food: food, product: nil)
+            ], depth: nil)
+        }
+        let item = FoodPlateItem(name: "prøvetilbehør", imagePortion: .init(grams: 90, count: nil), aiCarbsPer100g: 0)
+        var review = draft(item)
+        XCTAssertNil(review.lines[1].declaration)
+        XCTAssertNil(review.reviewedMeal(forCalculator: true))
+        XCTAssertEqual(review.lines[1].aiProposal?.carbs, 0)
+        XCTAssertEqual(review.lines[1].mealSourceTitle, "AI-skøn · Afventer bekræftelse")
+        var corrected = review
+        corrected.lines[1].editName("noget andet")
+        corrected.lines[1].acceptAIProposal()
+        XCTAssertNil(corrected.reviewedMeal(forCalculator: true))
+        review.lines[1].acceptAIProposal()
+        let meal = try XCTUnwrap(review.reviewedMeal(forCalculator: true))
+        XCTAssertEqual(meal.grams, 10)
+        XCTAssertEqual(meal.food?.parts.last?.aiNutrition, true)
+        XCTAssertEqual(meal.food?.parts.last?.quantity, 90)
+        XCTAssertEqual(meal.food?.parts.last?.basis.carbs, 0)
+        for modify: (inout FoodPlateItem) -> Void in [
+            { $0.aiCarbsPer100g = nil }, { $0.needsIdentityChoice = true }, { $0.isSharedStock = true },
+            { $0.possibleExtra = true }, { $0.alternativeNames = ["alternativ"] },
+            { $0.portionDisagreement = true }, { $0.imagePortion = nil }, { $0.isPartialFruit = true }
+        ] {
+            var uncertain = item
+            modify(&uncertain)
+            var pending = draft(uncertain)
+            XCTAssertNil(pending.lines[1].aiProposal)
+            pending.lines[1].acceptAIProposal()
+            XCTAssertNil(pending.reviewedMeal(forCalculator: true))
+        }
+    }
+
+    @MainActor func testOnlyExplicitZeroCanBeDisplayedAndNeverTransferredOnItsOwn() {
+        for value in [Double?.none, 0] {
+            let drink = FoodPackageProduct(name: "Drik Light", amount: 250, unit: .ml, carbsPer100: nil,
+                sourceURL: nil, lookupReason: .noSource, panel: "absent", estimatedCarbsPer100: value)
+            let draft = AutomaticMealPhoto.draft(label: .init(), meals: [], entries: [
+                .init(id: UUID(), food: nil, product: drink)
+            ], depth: nil)
+            XCTAssertEqual(draft.hasOnlyZeroValues, value != nil)
+            XCTAssertFalse(draft.confirmedZeroPackage)
+            XCTAssertNil(draft.reviewedMeal(forCalculator: true))
+        }
+    }
 
     @MainActor private func syntheticEANImage() -> Data {
         // EAN-13 fixture 4006381333931, no photo library or camera needed.
@@ -82,13 +886,31 @@ final class RootHomeInteractionTests: XCTestCase {
         }
     }
 
-    @MainActor private func syntheticFront() -> Data {
+    @MainActor func testPlainWaterFrontVisionWithoutADeclaration() async throws {
+        let generic = FoodPackageProduct(name: "Danskvand", amount: nil, unit: nil, carbsPer100: nil,
+                                         sourceURL: nil, lookupReason: .unknownVariant)
+        let unidentified = FoodReview(label: FoodLabelRead().combining(generic), meals: [])
+        XCTAssertEqual(unidentified.title, "Danskvand")
+        XCTAssertEqual(unidentified.waterFront, .unspecified)
+        XCTAssertEqual(unidentified.waterFront?.needsConfirmation, true)
+        XCTAssertNil(unidentified.reviewedMeal(forCalculator: true))
+        let label = try await FoodLabelReader.read(syntheticFront(["EGEKILDE", "MED BRUS"]))
+        XCTAssertEqual(label.waterMark, .sparkling)
+        let draft = AutomaticMealPhoto.draft(label: label, meals: [], items: [], depth: nil)
+        XCTAssertEqual(draft.waterFront, .sparkling)
+        XCTAssertNil(draft.reviewedMeal(forCalculator: true))
+        let juice = try await FoodLabelReader.read(syntheticFront(["EGEKILDE", "JUICY"]))
+        let brand = FoodPackageProduct(name: "Egekilde", amount: nil, unit: .ml, carbsPer100: nil, sourceURL: nil)
+        XCTAssertNil(FoodReview(label: juice.combining(brand), meals: []).waterFront)
+    }
+
+    @MainActor private func syntheticFront(_ rows: [String] = ["Arla", "Protein", "Food To Go", "Chocolate Caramel"]) -> Data {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         return UIGraphicsImageRenderer(size: .init(width: 940, height: 900), format: format).pngData { context in
             UIColor.white.setFill()
             context.fill(.init(x: 0, y: 0, width: 940, height: 900))
-            for (i, row) in ["Arla", "Protein", "Food To Go", "Chocolate Caramel"].enumerated() {
+            for (i, row) in rows.enumerated() {
                 (row as NSString).draw(at: CGPoint(x: 175, y: 195 + i * 120), withAttributes: [
                     .font: UIFont.systemFont(ofSize: 56, weight: .medium), .foregroundColor: UIColor.black])
             }
@@ -163,6 +985,14 @@ final class RootHomeInteractionTests: XCTestCase {
             ConfirmedPackageDraft(label: reading, meals: entries, imageBlock: nil, followUp: false)
         }
         XCTAssertEqual(quick(label, [saved])?.whole.grams, 25)
+        XCTAssertEqual(quick(label, [saved])?.meal(for: .previous, checking: [saved])?.grams, 7.5)
+        var renamed = try XCTUnwrap(quick(label, [saved])?.review)
+        renamed.editPackageName("En anden variant")
+        XCTAssertNil(renamed.original)
+        XCTAssertNil(renamed.label.barcode)
+        XCTAssertNil(renamed.lines.first?.declaration)
+        XCTAssertNil(renamed.previousPackagePortion)
+        XCTAssertNil(renamed.reviewedMeal())
         XCTAssertNil(quick(label, [saved, saved]))
         XCTAssertNil(quick(.init(), [saved]))
         XCTAssertNil(ConfirmedPackageDraft(label: label, meals: [saved], imageBlock: "Private", followUp: false))
@@ -226,7 +1056,7 @@ final class RootHomeInteractionTests: XCTestCase {
             attachment.name = "Synthetic known package \(size)"
             attachment.lifetime = .keepAlways
             add(attachment)
-            let label = FoodLabelRead(savedFrontName: "Arla Protein Food To Go Chocolate Caramel")
+            let label = FoodLabelRead().combining(try productReply("bottle"))
             let choice = try XCTUnwrap(FoodFrontChoice(front: label, meals: []))
             let front = FoodFrontChoices(choice: choice, cancel: {}, reject: {}, scanPanel: {}, edit: {}, choose: { _, _ in })
                 .environment(\.dynamicTypeSize, size)
@@ -242,6 +1072,47 @@ final class RootHomeInteractionTests: XCTestCase {
             sample.name = "Synthetic front \(size)"
             sample.lifetime = .keepAlways
             add(sample)
+            let brand = FoodPackageProduct(name: "Egekilde", amount: nil, unit: nil, carbsPer100: nil, sourceURL: nil)
+            let review = FoodReview(label: FoodLabelRead().combining(brand), meals: [])
+            let result = FoodZeroResult(review: review, close: {}, edit: {}, scanPanel: {}, newPhoto: {})
+                .environment(\.dynamicTypeSize, size)
+            let water = UIHostingController(rootView: result)
+            water.overrideUserInterfaceStyle = .dark
+            window.rootViewController = water
+            try await Task.sleep(nanoseconds: 200_000_000)
+            water.view.layoutIfNeeded()
+            let rendered = UIGraphicsImageRenderer(bounds: water.view.bounds).image { _ in
+                XCTAssertTrue(water.view.drawHierarchy(in: water.view.bounds, afterScreenUpdates: true))
+            }
+            let waterShot = XCTAttachment(image: rendered)
+            waterShot.name = "Synthetic water \(size)"
+            waterShot.lifetime = .keepAlways
+            add(waterShot)
+
+            var answer = mealAnswer()
+            XCTAssertTrue(answer.correctFood("Jeg drikker kun halvdelen af juicen."))
+            let single = AutomaticMealPhoto.draft(label: .init(), meals: [], entries: [
+                .init(id: UUID(), food: FoodPlateItem(name: "Appelsin", imagePortion: .init(grams: 135, count: 1)), product: nil)
+            ], depth: nil)
+            for (label, draft) in [("mixed", answer), ("single", single)] {
+                let meal = FoodReviewView(review: draft, dishes: [],
+                    logFoodOnly: { _, _ in XCTFail("Opening a draft cannot log it"); return false },
+                    cancel: {}, retake: { _ in XCTFail("A correction does not require another photo") },
+                    select: { _, _ in XCTFail("Opening a draft cannot transfer it") })
+                    .environment(\.dynamicTypeSize, size)
+                let hosted = UIHostingController(rootView: meal)
+                hosted.overrideUserInterfaceStyle = .dark
+                window.rootViewController = hosted
+                try await Task.sleep(nanoseconds: 300_000_000)
+                hosted.view.layoutIfNeeded()
+                let mealImage = UIGraphicsImageRenderer(bounds: hosted.view.bounds).image { _ in
+                    XCTAssertTrue(hosted.view.drawHierarchy(in: hosted.view.bounds, afterScreenUpdates: true))
+                }
+                let attachment = XCTAttachment(image: mealImage)
+                attachment.name = "Synthetic \(label) \(size)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
         }
     }
 

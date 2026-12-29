@@ -46,6 +46,60 @@ enum NightscoutSettingsRowGroup {
     case uploadSchedule
 }
 
+extension NightscoutConnectionStatus {
+    /// The overview and test row must agree even just after a failed check.
+    static func settingsIndicator(_ defaults: UserDefaults = .standard, now: Date = Date()) -> SettingsIndicator? {
+        guard defaults.nightscoutEnabled else { return nil }
+        if lastAttemptFailed(defaults) { return SettingsIndicator(color: ConstantsAppColors.urgent) }
+        guard let last = defaults.timeStampOfLastFollowerConnection else { return nil }
+        let threshold = now.addingTimeInterval(-Double(ConstantsFollower.secondsUntilFollowerDisconnectWarningNightscout))
+        return SettingsIndicator(color: last > threshold ? ConstantsAppColors.normal : ConstantsAppColors.urgent)
+    }
+}
+
+/// A response from a server is not proof of an authorized Nightscout connection.
+/// Do not display or log response bodies, which can include private data.
+enum NightscoutProbeResult: Equatable {
+    case verified
+    case denied
+    case failed(Int?)
+
+    private struct Reply: Decodable { let status: String }
+
+    init(data: Data?, response: URLResponse?, error: Error?) {
+        guard error == nil, let http = response as? HTTPURLResponse else {
+            self = .failed(nil)
+            return
+        }
+        switch http.statusCode {
+        case 200:
+            // Nightscout GET /api/v1/experiments/test returns {"status":"ok"}.
+            guard http.mimeType?.lowercased() == "application/json", let data,
+                  let reply = try? JSONDecoder().decode(Reply.self, from: data), reply.status == "ok" else {
+                self = .failed(http.statusCode)
+                return
+            }
+            self = .verified
+        case 401, 403: self = .denied
+        default: self = .failed(http.statusCode)
+        }
+    }
+
+    var title: String {
+        self == .verified ? TextsNightscout.verificationSuccessfulAlertTitle : TextsNightscout.verificationErrorAlertTitle
+    }
+
+    var message: String {
+        switch self {
+        case .verified: return TextsNightscout.verificationSuccessfulAlertBody
+        case .denied: return "Nightscout afviste adgangen. Kontrollér API_SECRET eller token."
+        case .failed(let code):
+            if let code { return "Uventet svar fra Nightscout (HTTP \(code)). Kontrollér adressen." }
+            return "Ingen forbindelse til Nightscout. Kontrollér adressen og internetforbindelsen."
+        }
+    }
+}
+
 class SettingsViewNightscoutSettingsViewModel {
     
     // MARK: - properties
@@ -65,6 +119,8 @@ class SettingsViewNightscoutSettingsViewModel {
 
     /// refreshes the relative connection timestamp while the Nightscout actions section is visible
     private var connectionTimestampRefreshTimer: Timer?
+    private var activeProbe: UUID?
+    private var latestCheckFailed: Bool { NightscoutConnectionStatus.lastAttemptFailed() }
     
     /// path to test API Secret
     private let nightscoutAuthTestPath = "/api/v1/experiments/test"
@@ -161,10 +217,7 @@ class SettingsViewNightscoutSettingsViewModel {
                     isVisible: nightscoutEnabled,
                     isAvailable: UserDefaults.standard.nightscoutUrl != nil
                 ),
-                // The Test Connection row also shows the last known good Nightscout
-                // connection. This is deliberately based on the stored timestamp,
-                // not the latest failed check, so the user can see when the last
-                // working connection happened and when it has become stale.
+                // Keep the last successful timestamp, but flag a later failed test.
                 actionRow(
                     id: "nightscout.testUrlAndAPIKey",
                     index: Setting.testUrlAndAPIKey.rawValue,
@@ -172,7 +225,7 @@ class SettingsViewNightscoutSettingsViewModel {
                     symbolName: "link.icloud",
                     isVisible: nightscoutEnabled,
                     detail: nightscoutLastConnectionText,
-                    detailIndicator: nightscoutLastConnectionIndicator
+                    detailIndicator: NightscoutConnectionStatus.settingsIndicator()
                 )
             ]
         case .uploadSchedule:
@@ -215,6 +268,7 @@ class SettingsViewNightscoutSettingsViewModel {
     /// the same timestamp as the root-view follower connection indicator. The
     /// current formatter is minute-based, so very recent checks appear as 0m ago.
     private var nightscoutLastConnectionText: String? {
+        if latestCheckFailed { return "Test mislykkedes" }
         guard let lastConnection = UserDefaults.standard.timeStampOfLastFollowerConnection else {
             return nil
         }
@@ -226,166 +280,57 @@ class SettingsViewNightscoutSettingsViewModel {
         return lastConnection.daysAndHoursAgo(appendAgo: true)
     }
 
-    /// Matches the root-view connection logic: green while the last Nightscout
-    /// connection is recent, red once it is older than the warning interval.
-    private var nightscoutLastConnectionIndicator: SettingsIndicator? {
-        guard let lastConnection = UserDefaults.standard.timeStampOfLastFollowerConnection else {
-            return nil
-        }
-
-        guard lastConnection > .distantPast else {
-            return SettingsIndicator(color: ConstantsAppColors.urgent)
-        }
-
-        let connectionIsRecent = lastConnection > Date().addingTimeInterval(-Double(ConstantsFollower.secondsUntilFollowerDisconnectWarningNightscout))
-        return SettingsIndicator(color: connectionIsRecent ? ConstantsAppColors.normal : ConstantsAppColors.urgent)
-    }
-
     // MARK: - private functions
-    
-    /// test the nightscout url and api key and send result to messageHandler
-    private func testNightscoutCredentials() {
-        
-        // unwrap siteUrl and apiKey
-        guard var siteUrl = UserDefaults.standard.nightscoutUrl else {return}
-        
-        // add port number if it exists
-        if UserDefaults.standard.nightscoutPort != 0 {
-            siteUrl += ":" + UserDefaults.standard.nightscoutPort.description
-        }
-                
-        if let url = URL(string: siteUrl) {
-            
-            let testURL = url.appendingPathComponent(nightscoutAuthTestPath)
-            
-            var request = URLRequest(url: testURL)
-            request.setValue("application/json", forHTTPHeaderField:"Content-Type")
-            request.setValue("application/json", forHTTPHeaderField:"Accept")
-            
-            // if the API_SECRET is present, then hash it and pass it via http header. If it's missing but there is a token, then send this as plain text to allow the authentication check.
-            if let apiKey = UserDefaults.standard.nightscoutAPIKey {
-                
-                request.setValue(apiKey.sha1(), forHTTPHeaderField:"api-secret")
-                
-            } else if let token = UserDefaults.standard.nightscoutToken {
-                
-                request.setValue(token, forHTTPHeaderField:"api-secret")
-                
-            }
-            
-            let task = URLSession.shared.dataTask(with: request, completionHandler: { (data, response, error) in
-                
-                trace("in testNightscoutCredentials, finished task", log: self.log, category: ConstantsLog.categoryNightscoutSettingsViewModel, type: .info)
-                
-                if let error = error {
-                    
-                    if error.localizedDescription.hasPrefix("A server with the specified hostname could not be found") {
-                    
-                        print("in testNightscoutCredentials, error = URL/Hostname not found!")
-                        
-                        trace("in testNightscoutCredentials, error = %{public}@", log: self.log, category: ConstantsLog.categoryNightscoutSettingsViewModel, type: .info, error.localizedDescription)
-                        
-                        self.callMessageHandlerInMainThread(title: "URL/Hostname not found!", message: error.localizedDescription)
-                        
-                        return
-                        
-                    } else {
-                        
-                        trace("in testNightscoutCredentials, error = %{public}@", log: self.log, category: ConstantsLog.categoryNightscoutSettingsViewModel, type: .info, error.localizedDescription)
-                        
-                        self.callMessageHandlerInMainThread(title: TextsNightscout.verificationErrorAlertTitle, message: error.localizedDescription)
-                        
-                        return
-                        
-                    }
-                }
-                
-                if let httpResponse = response as? HTTPURLResponse, let data = data {
-                    
-                    let errorMessage = String(data: data, encoding: .utf8)
-                        ?? HTTPURLResponse.localizedString(forStatusCode: httpResponse.statusCode)
-                    
-                    switch httpResponse.statusCode {
-                        
-                    case (200...299):
-                        
-                        trace("in testNightscoutCredentials, successful", log: self.log, category: ConstantsLog.categoryNightscoutSettingsViewModel, type: .info)
 
-                        // A successful manual check proves that the current
-                        // Nightscout URL/authentication settings are valid, so
-                        // we can use the shared follower connection timestamp as
-                        // the row's last-known-good connection value.
-                        UserDefaults.standard.timeStampOfLastFollowerConnection = Date()
-                        self.callSectionReloadClosureInMainThread()
-                        
-                        self.callMessageHandlerInMainThread(title: TextsNightscout.verificationSuccessfulAlertTitle, message: TextsNightscout.verificationSuccessfulAlertBody)
-                        
-                    case (400):
-                        
-                        trace("in testNightscoutCredentials, error = %{public}@", log: self.log, category: ConstantsLog.categoryNightscoutSettingsViewModel, type: .info, errorMessage)
-                        
-                        self.callMessageHandlerInMainThread(title: "400: Bad Request", message: errorMessage)
-                        
-                    case (401):
-                        
-                        if UserDefaults.standard.nightscoutAPIKey != nil {
-                            
-                            trace("in testNightscoutCredentials, API_SECRET is not valid, error = %{public}@", log: self.log, category: ConstantsLog.categoryNightscoutSettingsViewModel, type: .info, errorMessage)
-                            
-                            self.callMessageHandlerInMainThread(title: "API_SECRET is not valid", message: errorMessage)
-                            
-                        } else if UserDefaults.standard.nightscoutAPIKey == nil && UserDefaults.standard.nightscoutToken != nil {
-                            
-                            trace("in testNightscoutCredentials, Token is not valid, error = %{public}@", log: self.log, category: ConstantsLog.categoryNightscoutSettingsViewModel, type: .info, errorMessage)
-                            
-                            self.callMessageHandlerInMainThread(title: "Token is not valid", message: errorMessage)
-                            
-                        } else {
-                            
-                            trace("in testNightscoutCredentials, URL responds OK but authentication method is missing and cannot be checked", log: self.log, category: ConstantsLog.categoryNightscoutSettingsViewModel, type: .info)
-                            
-                            self.callMessageHandlerInMainThread(title: TextsNightscout.verificationSuccessfulAlertTitle, message: "URL responds OK but authentication method is missing and cannot be checked!")
-                            
-                        }
-                    
-                    case (403):
-                        
-                        trace("in testNightscoutCredentials, error = %{public}@", log: self.log, category: ConstantsLog.categoryNightscoutSettingsViewModel, type: .info, errorMessage)
-                        
-                        self.callMessageHandlerInMainThread(title: "403: Forbidden Request", message: errorMessage)
-                        
-                    case (404):
-                        
-                        trace("in testNightscoutCredentials, error = %{public}@", log: self.log, category: ConstantsLog.categoryNightscoutSettingsViewModel, type: .info, errorMessage)
-                        
-                        self.callMessageHandlerInMainThread(title: "404: Page Not Found", message: errorMessage)
-                        
-                    default:
-                        
-                        trace("in testNightscoutCredentials, error = %{public}@", log: self.log, category: ConstantsLog.categoryNightscoutSettingsViewModel, type: .info, errorMessage)
-                        
-                        self.callMessageHandlerInMainThread(title: TextsNightscout.verificationErrorAlertTitle, message: errorMessage)
-                        
-                    }
-                    
-                }
-                
-            })
-            
-            trace("in testNightscoutCredentials, calling task.resume", log: log, category: ConstantsLog.categoryNightscoutSettingsViewModel, type: .info)
-            task.resume()
+    private func probeRequest() -> URLRequest? {
+        let defaults = UserDefaults.standard
+        guard let site = defaults.nightscoutUrl,
+              var components = URLComponents(string: site),
+              ["https", "http"].contains(components.scheme?.lowercased() ?? ""),
+              components.host?.isEmpty == false else { return nil }
+        if defaults.nightscoutPort != 0 {
+            guard (1...65535).contains(defaults.nightscoutPort) else { return nil }
+            components.port = defaults.nightscoutPort
         }
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url.appendingPathComponent(nightscoutAuthTestPath),
+                                 cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let key = defaults.nightscoutAPIKey {
+            request.setValue(key.sha1(), forHTTPHeaderField: "api-secret")
+        } else if let token = defaults.nightscoutToken {
+            request.setValue(token, forHTTPHeaderField: "api-secret")
+        }
+        return request
     }
-    
-    private func callMessageHandlerInMainThread(title: String, message: String) {
-        
-        // unwrap messageHandler
-        guard let messageHandler = messageHandler else {return}
-        
-        DispatchQueue.main.async {
-            messageHandler(title, message)
+
+    private func testNightscoutCredentials() {
+        let id = UUID()
+        activeProbe = id
+        guard let request = probeRequest() else {
+            NightscoutConnectionStatus.recordFailure()
+            sectionReloadClosure?()
+            messageHandler?(TextsNightscout.verificationErrorAlertTitle, TextsNightscout.warningAPIKeyOrURLIsnil)
+            return
         }
-        
+        messageHandler?(TextsNightscout.nightscoutAPIKeyAndURLStartedTitle,
+                        TextsNightscout.nightscoutAPIKeyAndURLStartedBody)
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            let result = NightscoutProbeResult(data: data, response: response, error: error)
+            DispatchQueue.main.async {
+                guard let self, self.activeProbe == id, let current = self.probeRequest(),
+                      current.url == request.url, current.allHTTPHeaderFields == request.allHTTPHeaderFields else { return }
+                self.activeProbe = nil
+                if result == .verified {
+                    UserDefaults.standard.timeStampOfLastFollowerConnection = .now
+                } else {
+                    NightscoutConnectionStatus.recordFailure()
+                }
+                self.sectionReloadClosure?()
+                self.messageHandler?(result.title, result.message)
+            }
+        }.resume()
     }
 
     private func callSectionReloadClosureInMainThread() {
@@ -413,6 +358,8 @@ class SettingsViewNightscoutSettingsViewModel {
     /// settings change, because the previous success no longer proves that the
     /// new URL, secret, token, port or enabled state can connect.
     private func resetLastConnectionTimestamp() {
+        activeProbe = nil
+        UserDefaults.standard.removeObject(forKey: NightscoutConnectionStatus.failureKey)
         UserDefaults.standard.timeStampOfLastFollowerConnection = .distantPast
         callSectionReloadClosureInMainThread()
     }
@@ -579,11 +526,6 @@ extension SettingsViewNightscoutSettingsViewModel: SettingsViewModelProtocol {
         case .testUrlAndAPIKey:
             return .callFunction { [weak self] in
                 guard let self else { return }
-
-                // show info that test is started, through the messageHandler
-                if let messageHandler = self.messageHandler {
-                    messageHandler(TextsNightscout.nightscoutAPIKeyAndURLStartedTitle, TextsNightscout.nightscoutAPIKeyAndURLStartedBody)
-                }
 
                 self.testNightscoutCredentials()
             }

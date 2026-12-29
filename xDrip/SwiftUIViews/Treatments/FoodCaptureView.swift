@@ -31,6 +31,9 @@ import UIKit
     private enum CameraState { case checking, ready, denied, unavailable }
     @Environment(\.scenePhase) private var scenePhase
     @Binding var photoServer: MealAssistantRelay?
+    #if DEBUG
+    var onDepthIssue: ((String?) -> Void)? = nil
+    #endif
     @State private var showRecognitionSetup = false
     @State private var state = CameraState.checking
     @State private var lidar: FoodDepthCamera?
@@ -89,6 +92,11 @@ import UIKit
                         ? "Automatisk madgenkendelse med OpenAI. Indstillinger"
                         : (photoServer?.recognizesAutomatically == true ? "Aktivér vareopslag og etiketter" : "Indstil madgenkendelse"))
                     .disabled(takingPhoto || selection != nil)
+                    #if DEBUG
+                    .disabled(FoodDepthTrial.enabled)
+                    .opacity(FoodDepthTrial.enabled ? 0 : 1)
+                    .accessibilityHidden(FoodDepthTrial.enabled)
+                    #endif
                     Spacer()
                     photoPicker
                         .labelStyle(.iconOnly)
@@ -96,7 +104,18 @@ import UIKit
                         .background(.black.opacity(0.65), in: Circle())
                         .opacity(state == .ready ? 1 : 0)
                         .disabled(state != .ready)
+                        #if DEBUG
+                        .disabled(FoodDepthTrial.enabled)
+                        .opacity(FoodDepthTrial.enabled ? 0 : 1)
+                        .accessibilityHidden(FoodDepthTrial.enabled)
+                        #endif
                 }
+                #if DEBUG
+                if FoodDepthTrial.enabled {
+                    Text("Måleprøve · OpenAI · ingen log\nPlant underlag uden vægt i billedet.")
+                        .font(.subheadline).padding(6).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 12))
+                }
+                #endif
                 Spacer()
                 switch state {
                 case .checking:
@@ -112,14 +131,14 @@ import UIKit
                         shutterTime = Date()
                         if let lidar {
                             takingPhoto = true
-                            lidar.capture { data, volume in
+                            lidar.capture { data, volume, issue in
                                 guard !finished, self.lidar === lidar else { return }
                                 if data == nil {
                                     takingPhoto = false
                                     retake = true
                                     recoverDepth()
                                 } else {
-                                    receive(data, volume: volume)
+                                    receive(data, volume: volume, issue: issue)
                                 }
                             }
                         } else if let camera = shutter.camera {
@@ -138,6 +157,11 @@ import UIKit
                     Text(state == .denied ? "Kameraadgang er slået fra" : "Kameraet er ikke tilgængeligt")
                         .font(.headline)
                     photoPicker.buttonStyle(.borderedProminent).controlSize(.large)
+                        #if DEBUG
+                        .disabled(FoodDepthTrial.enabled)
+                        .opacity(FoodDepthTrial.enabled ? 0 : 1)
+                        .accessibilityHidden(FoodDepthTrial.enabled)
+                        #endif
                     Spacer()
                 }
             }
@@ -230,7 +254,7 @@ import UIKit
         onCancel()
     }
 
-    private func receive(_ data: Data?, volume: FoodDepthMeasurement? = nil) {
+    private func receive(_ data: Data?, volume: FoodDepthMeasurement? = nil, issue: FoodDepthIssue? = nil) {
         guard !finished else { return }
         guard let data, !data.isEmpty else {
             takingPhoto = false
@@ -240,6 +264,20 @@ import UIKit
         }
         finished = true
         lidar?.stop()
+        #if DEBUG
+        if FoodDepthTrial.enabled, let onDepthIssue {
+            // Report only after the accepted image has passed all cancellation
+            // and camera identity checks. No measurement state outlives this shot.
+            if let issue {
+                onDepthIssue(issue.message)
+            } else if volume == nil {
+                let available = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) != nil
+                onDepthIssue(available ? "Det almindelige kamera blev brugt uden dybde." : "Intet LiDAR-kamera tilgængeligt.")
+            } else {
+                onDepthIssue(nil)
+            }
+        }
+        #endif
         onCapture(data, volume, shutterTime)
     }
 }
@@ -380,8 +418,8 @@ final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureD
     private var hints = FoodCameraGuide.Stability()
     private var nextGuideTime = 0.0
     private let queue = DispatchQueue(label: "xDrip.food.depth", qos: .userInitiated)
-    private var completion: (@MainActor (Data?, FoodDepthMeasurement?) -> Void)?
-    private var result: (Data?, FoodDepthMeasurement?) = (nil, nil)
+    private var completion: (@MainActor (Data?, FoodDepthMeasurement?, FoodDepthIssue?) -> Void)?
+    private var result: (Data?, FoodDepthMeasurement?, FoodDepthIssue?) = (nil, nil, nil)
 
     private var stopped = false
 
@@ -478,10 +516,14 @@ final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureD
     }
 
     func capture(_ receive: @escaping @MainActor (Data?, FoodDepthMeasurement?) -> Void) {
+        capture { data, volume, _ in receive(data, volume) }
+    }
+
+    func capture(_ receive: @escaping @MainActor (Data?, FoodDepthMeasurement?, FoodDepthIssue?) -> Void) {
         queue.async { [self] in
             guard !stopped, session.isRunning, !session.isInterrupted, output.isDepthDataDeliveryEnabled,
                   let connection = output.connection(with: .video), connection.isActive else {
-                DispatchQueue.main.async { receive(nil, nil) }
+                DispatchQueue.main.async { receive(nil, nil, nil) }
                 return
             }
             completion = receive
@@ -496,7 +538,13 @@ final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureD
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         queue.async { [self] in
             guard completion != nil, error == nil, let data = photo.fileDataRepresentation() else { return }
-            result = (data, photo.depthData.flatMap(FoodDepthVolume.measure))
+            guard let depth = photo.depthData else {
+                result = (data, nil, .missingPhotoDepth)
+                return
+            }
+            var issue: FoodDepthIssue?
+            let volume = FoodDepthVolume.measure(depth, onRejection: { issue = $0 })
+            result = (data, volume, issue)
         }
     }
 
@@ -504,10 +552,10 @@ final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureD
                      error: Error?) {
         queue.async { [self] in
             guard let receive = completion else { return }
-            let (data, volume) = result
-            result = (nil, nil)
+            let (data, volume, issue) = result
+            result = (nil, nil, nil)
             completion = nil
-            DispatchQueue.main.async { receive(error == nil ? data : nil, volume) }
+            DispatchQueue.main.async { receive(error == nil ? data : nil, volume, issue) }
         }
     }
 
@@ -518,7 +566,7 @@ final class FoodDepthCamera: NSObject, AVCapturePhotoCaptureDelegate, AVCaptureD
             if onGuide != nil { previewDepth.setDelegate(nil, callbackQueue: nil) }
             onGuide = nil
             completion = nil
-            result = (nil, nil)
+            result = (nil, nil, nil)
             session.stopRunning()
         }
     }
@@ -557,37 +605,80 @@ struct FoodDepthMeasurement: Equatable, Sendable {
     let wholeFruitML: Double?
 }
 
+/// First failed check for a single still image. No pixel values or images.
+enum FoodDepthIssue: Sendable {
+    case missingPhotoDepth, relativeDepth, quality, calibration, unreadable
+    case coverage, plane, distance, angle, height, centerHoles, rim, behind
+    case tooSmall, tooLarge, offCenter, edge, disconnected, volume
+
+    #if DEBUG
+    case sensitiveBase
+    var message: String {
+        switch self {
+        case .sensitiveBase: return "Målingen afhænger for meget af underlaget. Brug en samlet portion på en plan flade."
+        case .missingPhotoDepth: return "Fotoet mangler dybdedata."
+        case .relativeDepth: return "Fotoet mangler absolutte afstande."
+        case .quality: return "Dybdekvaliteten er for lav."
+        case .calibration: return "Kalibreringen mangler eller passer ikke til dybdekortet."
+        case .unreadable: return "Dybdekortet kunne ikke læses."
+        case .coverage: return "Under 98 % af dybdepunkterne er brugbare."
+        case .plane: return "Underlaget kan ikke bestemmes ved kanten."
+        case .distance: return "Afstanden til underlaget er uden for 24–70 cm."
+        case .angle: return "Kameraet er vinklet for skråt mod underlaget."
+        case .height: return "En målt højde er mindst 16 cm."
+        case .centerHoles: return "Der mangler for mange dybdepunkter i midten."
+        case .rim: return "Underlaget er for ujævnt langs kanten."
+        case .behind: return "For mange punkter ligger under det beregnede plan."
+        case .tooSmall: return "Højder over 1 cm fylder under 2 % af billedet."
+        case .tooLarge: return "Det hævede område fylder over 40 % af billedet."
+        case .offCenter: return "Det hævede område ligger for langt fra midten."
+        case .edge: return "Det hævede område når ud til kantzonen."
+        case .disconnected: return "De hævede områder hænger ikke tilstrækkeligt sammen."
+        case .volume: return "Det målte rumfang er uden for 15–1.500 ml."
+        }
+    }
+    #endif
+}
+
 /// A geometric estimate of the space above a flat support, never weight or nutrition.
 /// Only one centered, isolated mound is eligible. Bowls, multiple items, holes,
 /// steep camera angles and scenes without a visible flat margin should fall back.
 enum FoodDepthVolume {
-    static func measure(_ depth: AVDepthData) -> FoodDepthMeasurement? {
-        guard depth.depthDataAccuracy == .absolute, depth.depthDataQuality == .high,
-              let calibration = depth.cameraCalibrationData else { return nil }
+    static func measure(_ depth: AVDepthData, onRejection: (FoodDepthIssue) -> Void = { _ in }) -> FoodDepthMeasurement? {
+        guard depth.depthDataAccuracy == .absolute else { onRejection(.relativeDepth); return nil }
+        guard depth.depthDataQuality == .high else { onRejection(.quality); return nil }
+        guard let calibration = depth.cameraCalibrationData else { onRejection(.calibration); return nil }
         let map = depth.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32).depthDataMap
         let width = CVPixelBufferGetWidth(map), height = CVPixelBufferGetHeight(map)
         let size = calibration.intrinsicMatrixReferenceDimensions
         guard size.width > 0, size.height > 0,
-              abs(Double(width) / Double(height) - size.width / size.height) < 0.02,
-              CVPixelBufferLockBaseAddress(map, .readOnly) == kCVReturnSuccess else { return nil }
+              abs(Double(width) / Double(height) - size.width / size.height) < 0.02 else { onRejection(.calibration); return nil }
+        guard CVPixelBufferLockBaseAddress(map, .readOnly) == kCVReturnSuccess else { onRejection(.unreadable); return nil }
         defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(map) else { return nil }
+        guard let base = CVPixelBufferGetBaseAddress(map) else { onRejection(.unreadable); return nil }
         let matrix = calibration.intrinsicMatrix
         let fx = Double(matrix[0][0]) * Double(width) / size.width
         let fy = Double(matrix[1][1]) * Double(height) / size.height
         let stride = CVPixelBufferGetBytesPerRow(map)
         // Subsample the original calibrated axes equally for bounded work on large depth maps.
         let step = max(1, (max(width, height) + 319) / 320)
-        return measure(width: width / step, height: height / step, fx: fx / Double(step), fy: fy / Double(step)) { x, y in
+        #if DEBUG
+        let checkSupport = FoodDepthTrial.enabled
+        #else
+        let checkSupport = false
+        #endif
+        return measure(width: width / step, height: height / step, fx: fx / Double(step), fy: fy / Double(step),
+                       checkSupport: checkSupport, onRejection: onRejection) { x, y in
             Double(base.advanced(by: y * step * stride).assumingMemoryBound(to: Float.self)[x * step])
         }
     }
 
     static func measure(width w: Int, height h: Int, fx: Double, fy: Double,
+                        checkSupport: Bool = false, onRejection: (FoodDepthIssue) -> Void = { _ in },
                         depth: (Int, Int) -> Double) -> FoodDepthMeasurement? {
         guard (40...320).contains(w), (40...320).contains(h),
               (0.45...2.5).contains(fx / Double(w)), (0.45...2.5).contains(fy / Double(h)),
-              (0.95...1.05).contains(fx / fy) else { return nil }
+              (0.95...1.05).contains(fx / fy) else { onRejection(.calibration); return nil }
         let total = w * h
         func ray(_ x: Int, _ y: Int) -> SIMD3<Double> {
             SIMD3((Double(x) + 0.5 - Double(w) / 2) / fx, (Double(y) + 0.5 - Double(h) / 2) / fy, 1)
@@ -611,9 +702,11 @@ enum FoodDepthVolume {
                 rim += 1
             }
         }
-        guard valid * 100 >= 98 * total, rim > total / 4, matrix.determinant > 0 else { return nil }
+        guard valid * 100 >= 98 * total else { onRejection(.coverage); return nil }
+        guard rim > total / 4, matrix.determinant > 0 else { onRejection(.plane); return nil }
         let plane = matrix.inverse * rhs
-        guard (0.24...0.70).contains(1 / plane.z), hypot(plane.x, plane.y) < plane.z * 0.28 else { return nil }
+        guard (0.24...0.70).contains(1 / plane.z) else { onRejection(.distance); return nil }
+        guard hypot(plane.x, plane.y) < plane.z * 0.28 else { onRejection(.angle); return nil }
         var heights = [Double](repeating: 0, count: total)
         var count = 0, badRim = 0, behind = 0, centerHoles = 0
         var seed = 0, closest = 1.0
@@ -635,21 +728,28 @@ enum FoodDepthVolume {
                 }
                 if height < -0.008 { behind += 1 }
                 guard height > 0.010 else { continue }
-                guard height < 0.16 else { return nil }
+                guard height < 0.16 else { onRejection(.height); return nil }
                 let index = y * w + x
                 heights[index] = height
                 count += 1
                 if distance < closest { closest = distance; seed = index }
             }
         }
-        guard centerHoles * 500 <= total, badRim * 100 <= rim * 2, behind * 100 <= total,
-              count * 100 >= total * 2, count * 100 <= total * 40, closest < 0.06 else { return nil }
+        guard centerHoles * 500 <= total else { onRejection(.centerHoles); return nil }
+        guard badRim * 100 <= rim * 2 else { onRejection(.rim); return nil }
+        guard behind * 100 <= total else { onRejection(.behind); return nil }
+        guard count * 100 >= total * 2 else { onRejection(.tooSmall); return nil }
+        guard count * 100 <= total * 40 else { onRejection(.tooLarge); return nil }
+        guard closest < 0.06 else { onRejection(.offCenter); return nil }
         var pending = [seed], volume = 0.0, connected = 0
         var silhouette = FruitSilhouette()
         heights[seed] = -heights[seed]
         while let index = pending.popLast() {
             let x = index % w, y = index / w
-            guard !border(x - 1, y), !border(x + 1, y), !border(x, y - 1), !border(x, y + 1) else { return nil }
+            guard !border(x - 1, y), !border(x + 1, y), !border(x, y - 1), !border(x, y + 1) else {
+                onRejection(.edge)
+                return nil
+            }
             let objectHeight = -heights[index]
             let base = 1 / simd_dot(plane, ray(x, y))
             let z = base - objectHeight
@@ -662,7 +762,37 @@ enum FoodDepthVolume {
                 pending.append(neighbour)
             }
         }
-        guard connected * 100 >= 97 * count, (15...1500).contains(volume) else { return nil }
+        guard connected * 100 >= 97 * count else { onRejection(.disconnected); return nil }
+        guard (15...1500).contains(volume) else { onRejection(.volume); return nil }
+        #if DEBUG
+        // Trial-only sensitivity test. A low layer or a second support can
+        // dominate the integral. Revisit only the connected foreground of
+        // this same exposure, never a later preview frame. Neither integral
+        // below is used as a replacement measurement. Vary the normal
+        // 10 mm cutoff by ±7 mm. Withhold a depth estimate if this changes
+        // the volume by over one third. Experimental, not a sensor spec.
+        if checkSupport {
+            var low = 0.0, high = 0.0
+            var seen = [Bool](repeating: false, count: total)
+            pending.append(seed)
+            seen[seed] = true
+            while let index = pending.popLast() {
+                let x = index % w, y = index / w
+                if border(x, y) { continue }
+                let base = 1 / simd_dot(plane, ray(x, y))
+                let z = depth(x, y)
+                guard (0.15...0.85).contains(z), base - z > 0.003 else { continue }
+                let v = base * base * base - z * z * z
+                low += v
+                if base - z > 0.017 { high += v }
+                for n in [index - w, index + w, index - 1, index + 1] where !seen[n] {
+                    seen[n] = true
+                    pending.append(n)
+                }
+            }
+            guard low > 0, high * 3 >= low * 2 else { onRejection(.sensitiveBase); return nil }
+        }
+        #endif
         var wholeFruit: Double?
         if connected == count && hypot(plane.x, plane.y) < plane.z * 0.12 {
             let centerX = (silhouette.left + silhouette.right) / 2

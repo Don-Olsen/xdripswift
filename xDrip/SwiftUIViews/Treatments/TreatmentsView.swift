@@ -755,7 +755,8 @@ private struct DiaryMealRow: View {
                 layout {
                     if item.canReuse {
                         Button(action: onRepeat) {
-                            Label("Brug igen", systemImage: "arrow.uturn.forward")
+                            Label(item.food?.estimateLabel == nil ? "Brug igen" : "Godkend skøn",
+                                  systemImage: "arrow.uturn.forward")
                                 .padding(.horizontal, 12).frame(minHeight: 44)
                                 .background(Color.accentColor.opacity(0.13), in: Capsule())
                                 .contentShape(Rectangle())
@@ -796,6 +797,9 @@ private struct DiaryMealRow: View {
                     if let preview, name != nil, !showsDetails {
                         Text(verbatim: preview).font(.subheadline).foregroundStyle(.secondary)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    }
+                    if let estimate = item.food?.estimateLabel {
+                        Text(verbatim: estimate).font(.footnote.weight(.medium)).foregroundStyle(.orange)
                     }
                     if item.isOriginalPortion {
                         Label("Kulhydrat rettet. Detaljer viser den oprindelige portion.", systemImage: "pencil")

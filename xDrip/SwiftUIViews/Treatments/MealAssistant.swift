@@ -5,6 +5,27 @@ import CryptoKit
 import SwiftUI
 import UIKit
 
+struct MealPhotoEntry: Equatable, Sendable {
+    let id: UUID
+    let food: FoodPlateItem?
+    let product: FoodPackageProduct?
+}
+
+/// The only context sent with a correction. No servings, history, photo or health data.
+struct MealCorrectionItem: Equatable, Sendable {
+    let id: UUID
+    let name: String
+    let unit: FoodBasis.Unit
+}
+
+struct MealPhotoChange: Equatable, Sendable {
+    let id: UUID
+    let action: String
+    let value: Double?
+    let unit: FoodBasis.Unit?
+    let name: String?
+}
+
 /// A personal, narrowly scoped relay. An OpenAI secret is never accepted on the phone.
 struct MealAssistantRelay: Codable, Equatable, Sendable {
     let host: String
@@ -104,32 +125,87 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
     enum Input {
         case photo(Data)
         case retryLookup(String)
+        case productLookup(name: String, amount: Double?, unit: FoodBasis.Unit?, consent: Bool)
         case question(String)
+        case correction(String, items: [MealCorrectionItem], consent: Bool)
+
+        var requiresV2: Bool {
+            switch self {
+            case .correction, .productLookup: return true
+            default: return false
+            }
+        }
+    }
+
+    private static func safeCorrectionText(_ text: String, name: Bool = false) -> Bool {
+        guard !text.isEmpty, text.utf8.count <= 300, !FoodLabelReader.containsPrivateText([text]) else { return false }
+        if name {
+            guard FoodPackageProduct.validName(text), text.trimmingCharacters(in: .whitespaces) == text,
+                  text.range(of: #"\d{4}"#, options: .regularExpression) == nil else { return false }
+        } else if text.range(of: #"[^\p{L}0-9 ½¼¾.,!?'’()%+/-]"#, options: .regularExpression) != nil { return false }
+        let sensitive = #"\d{5}|\.\p{L}|https?|www|insulin|bolus|dos[ei]|medicin|diabet|blodsukker|patient|glucose|glukose|mgdl|mmol|ignore|prompt|instructions?|search|system|message|password|token|address|email|telephone|cpr|[0-9]\s*(?:IE|IU|E|units?)\b"#
+        return text.range(of: sensitive, options: [.regularExpression, .caseInsensitive]) == nil
+    }
+
+    private static func correctionBody(_ text: String, items: [MealCorrectionItem]) throws -> Data {
+        struct Item: Encodable {
+            let id: String
+            let name: String
+            let unit: FoodBasis.Unit
+        }
+        struct Body: Encodable {
+            let correction: String
+            let items: [Item]
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard safeCorrectionText(trimmed), (1...8).contains(items.count), Set(items.map(\.id)).count == items.count,
+              items.allSatisfy({ safeCorrectionText($0.name, name: true) })
+        else { throw ConnectionError.invalidCorrection }
+        let context = items.map { Item(id: $0.id.uuidString.lowercased(), name: $0.name, unit: $0.unit) }
+        return try JSONEncoder().encode(Body(correction: trimmed, items: context))
     }
 
     func request(_ input: Input, reference: UUID? = nil, declarationOnly: Bool = false,
                  explicitLookup: Bool = false) throws -> URLRequest {
         guard let url = URL(string: "https://\(host)/v1/assist") else { throw URLError(.badURL) }
-        var body: [String: String]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let body: Data
         switch input {
+        case .productLookup(let name, let amount, let unit, let consent):
+            guard consent, includesLabels, !declarationOnly else { throw URLError(.userAuthenticationRequired) }
+            struct Product: Encodable {
+                let name: String
+                let amount: Double?
+                let unit: FoodBasis.Unit?
+            }
+            // Only a product identity. In particular no correction sentence,
+            // prior record, serving, photograph, barcode or request identifier.
+            let productName = FoodPackageProduct.cleanName(name)
+            guard Self.safeCorrectionText(productName, name: true),
+                  productName.split(separator: " ").count >= 2, unit != .portion,
+                  amount.map({ unit != nil && (1...5000).contains($0) && $0.rounded() == $0 }) ?? true
+            else { throw ConnectionError.invalidCorrection }
+            body = try encoder.encode(["productLookup": Product(name: productName, amount: amount, unit: unit)])
+        case .correction(let text, let items, let consent):
+            guard consent, includesLabels, !declarationOnly else { throw URLError(.userAuthenticationRequired) }
+            body = try Self.correctionBody(text, items: items)
         case .retryLookup(let token):
             guard includesLabels, !declarationOnly, token.utf8.count == 64,
                   token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
             else { throw URLError(.badURL) }
-            body = ["lookupToken": token]
+            body = try encoder.encode(["lookupToken": token])
         case .photo(let data):
             guard data.starts(with: [255, 216, 255]), data.count <= 750_000 else { throw URLError(.cannotDecodeContentData) }
-            body = ["image": data.base64EncodedString()]
+            body = try encoder.encode(["image": data.base64EncodedString()])
         case .question(let text):
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   text.utf8.count <= 300 else { throw URLError(.badURL) }
-            body = ["question": text]
+            body = try encoder.encode(["question": text])
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30)
         req.httpMethod = "POST"
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .withoutEscapingSlashes
-        req.httpBody = try encoder.encode(body)
+        req.httpBody = body
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if case .photo = input {
             req.setValue("1", forHTTPHeaderField: "X-Meal-Portions")
@@ -138,6 +214,8 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
                 req.setValue(declarationOnly ? "label" : "1", forHTTPHeaderField: "X-Meal-Products")
             }
             req.setValue((reference ?? UUID()).uuidString, forHTTPHeaderField: "X-Meal-Request-ID")
+        } else if input.requiresV2 {
+            req.setValue("1", forHTTPHeaderField: "X-Meal-Products")
         } else if case .retryLookup = input {
             req.setValue("1", forHTTPHeaderField: "X-Meal-Portions")
             req.setValue("1", forHTTPHeaderField: "X-Meal-Products")
@@ -147,6 +225,11 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         }
         if req.value(forHTTPHeaderField: "X-Meal-Products") == "1" {
             req.setValue("1", forHTTPHeaderField: "X-Meal-Lookup")
+            switch input {
+            case .photo, .question("ping"), .correction, .productLookup, .retryLookup:
+                req.setValue("2", forHTTPHeaderField: "X-Meal-Version")
+            default: break
+            }
         }
         req.setValue("Bearer \(pass)", forHTTPHeaderField: "Authorization")
         return req
@@ -166,36 +249,52 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
             guard case .photo = input, recognizesAutomatically else { throw URLError(.userAuthenticationRequired) }
         }
         guard Self.read() == self else { throw URLError(.userAuthenticationRequired) }
-        return try await perform(input, timeout: 30, reference: reference, declarationOnly: declarationOnly,
-                                 explicitLookup: !automaticPhoto && explicitLookup).data
+        if input.requiresV2 {
+            // Validate consent and privacy before even the local capability probe.
+            _ = try request(input, declarationOnly: declarationOnly)
+            let capabilities = try await checkConnection()
+            guard capabilities.mealV2 else { throw ConnectionError.correctionsUnavailable }
+            guard Self.read() == self else { throw URLError(.userAuthenticationRequired) }
+        }
+        let response = try await perform(input, timeout: 30, reference: reference, declarationOnly: declarationOnly,
+                                         explicitLookup: !automaticPhoto && explicitLookup)
+        // A pending photograph or one-shot retry may finish after consent
+        // or destination changes. Discard its reply without sending again.
+        try Task.checkCancellation()
+        guard Self.read() == self else { throw URLError(.userAuthenticationRequired) }
+        return response.data
     }
 
     // Verify the exact destination and credential before the first automatic photo.
     // The relay handles this fixed probe locally, without forwarding it to a model.
-    enum ConnectionError: Error { case productsUnavailable }
+    enum ConnectionError: Error { case productsUnavailable, invalidCorrection, correctionsUnavailable }
 
     struct Capabilities: Equatable {
         let products: Bool
         let estimates: Bool
         let lookupDetails: Bool
+        let mealV2: Bool
         var message: String {
             let estimate = estimates ? "Skøn bekræftet" : "Skøn ikke bekræftet af denne server"
             let lookup = lookupDetails ? "Vareopslag med mulighed for at prøve igen. " : "Almindeligt vareopslag. "
-            return (products ? lookup : "") + estimate + ". Intet foto sendt."
+            let version = mealV2 ? "Hele måltider og rettelser understøttes (v2). " : "V2 er ikke bekræftet. "
+            return (products ? lookup + version : "") + estimate + ". Intet foto sendt."
         }
     }
 
     /// Older servers don't advertise estimates. An absent header is unknown,
     /// never a reason to block a previously supported, consented request.
     static func validateProbe(_ data: Data, productsRequired: Bool,
-                              products: String?, estimates: String?, lookup: String? = nil) throws -> Capabilities {
+                              products: String?, estimates: String?, lookup: String? = nil,
+                              version: String? = nil) throws -> Capabilities {
         struct Probe: Decodable { let minutes: Int }
         guard try JSONDecoder().decode(Probe.self, from: data).minutes == 0 else {
             throw URLError(.badServerResponse)
         }
         if productsRequired && products != "1" { throw ConnectionError.productsUnavailable }
+        let extended = products == "1" && lookup == "1"
         return Capabilities(products: products == "1", estimates: estimates == "1",
-                            lookupDetails: products == "1" && lookup == "1")
+                            lookupDetails: extended, mealV2: extended && version == "2")
     }
 
     @discardableResult func checkConnection() async throws -> Capabilities {
@@ -203,11 +302,57 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         return try Self.validateProbe(data, productsRequired: includesLabels,
             products: response.value(forHTTPHeaderField: "X-Meal-Products"),
             estimates: response.value(forHTTPHeaderField: "X-Meal-Estimates"),
-            lookup: response.value(forHTTPHeaderField: "X-Meal-Lookup"))
+            lookup: response.value(forHTTPHeaderField: "X-Meal-Lookup"),
+            version: response.value(forHTTPHeaderField: "X-Meal-Version"))
     }
 
+    /// Old relays must never receive a correction as an unrelated forecast question.
+    func correct(_ text: String, items: [MealCorrectionItem], consent: Bool) async throws -> MealPhotoChange {
+        let data = try await send(.correction(text, items: items, consent: consent))
+        try Task.checkCancellation()
+        return try Self.change(data, items: items)
+    }
+
+    func lookup(name: String, amount: Double?, unit: FoodBasis.Unit?, consent: Bool) async throws -> FoodPackageProduct {
+        let data = try await send(.productLookup(name: name, amount: amount, unit: unit, consent: consent))
+        try Task.checkCancellation()
+        return try Self.lookupResult(data, name: name, amount: amount, unit: unit)
+    }
+
+    static func lookupResult(_ data: Data, name: String, amount: Double?, unit: FoodBasis.Unit?) throws -> FoodPackageProduct {
+        let result = try recognition(data)
+        guard result.entries.count == 1, let product = result.product, product.panel == "absent",
+              product.consumedAmount == nil, product.estimatedCarbsPer100 == nil,
+              FoodPackageProduct.compatibleName(name, product.name),
+              product.amount == nil || amount == nil || amount == product.amount,
+              product.unit == nil || unit == nil || unit == product.unit
+        else { throw ConnectionError.invalidCorrection }
+        return product
+    }
+
+    #if DEBUG
+    /// Require the isolated trial protocol on the ping *before* sending an image.
+    /// No retry, history, scale reading or local depth enters this request.
+    func depthTrialPhoto(_ jpeg: Data, reference: UUID, testHost: String?) async throws -> Data {
+        guard FoodDepthTrial.enabled, FoodDepthTrial.canSend(self, current: Self.read(), testHost: testHost)
+        else { throw URLError(.userAuthenticationRequired) }
+        let probe = try await perform(.question("ping"), timeout: 8, depthTrial: true)
+        let capabilities = try Self.validateProbe(probe.data, productsRequired: true,
+            products: probe.response.value(forHTTPHeaderField: "X-Meal-Products"),
+            estimates: probe.response.value(forHTTPHeaderField: "X-Meal-Estimates"),
+            lookup: probe.response.value(forHTTPHeaderField: "X-Meal-Lookup"),
+            version: probe.response.value(forHTTPHeaderField: "X-Meal-Version"))
+        guard capabilities.mealV2, Self.read() == self else { throw URLError(.userAuthenticationRequired) }
+        let reply = try await perform(.photo(jpeg), timeout: 30, reference: reference, depthTrial: true)
+        try Task.checkCancellation()
+        guard Self.read() == self else { throw URLError(.userAuthenticationRequired) }
+        return reply.data
+    }
+    #endif
+
     private func perform(_ input: Input, timeout: TimeInterval, reference: UUID? = nil,
-                         declarationOnly: Bool = false, explicitLookup: Bool = false) async throws -> (data: Data, response: HTTPURLResponse) {
+                         declarationOnly: Bool = false, explicitLookup: Bool = false,
+                         depthTrial: Bool = false) async throws -> (data: Data, response: HTTPURLResponse) {
         try Task.checkCancellation()
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
@@ -216,7 +361,10 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         config.timeoutIntervalForResource = timeout
         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let req = try request(input, reference: reference, declarationOnly: declarationOnly, explicitLookup: explicitLookup)
+        var req = try request(input, reference: reference, declarationOnly: declarationOnly, explicitLookup: explicitLookup)
+        #if DEBUG
+        if depthTrial { req.setValue("1", forHTTPHeaderField: "X-Meal-Depth-Trial") }
+        #endif
         let (bytes, response) = try await session.bytes(for: req)
         if let http = response as? HTTPURLResponse {
             if http.statusCode == 401 { throw URLError(.userAuthenticationRequired) }
@@ -224,12 +372,31 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               http.mimeType == "application/json" else { throw URLError(.badServerResponse) }
+        let v2 = req.value(forHTTPHeaderField: "X-Meal-Version") == "2" &&
+            http.value(forHTTPHeaderField: "X-Meal-Version") == "2" &&
+            http.value(forHTTPHeaderField: "X-Meal-Products") == "1" &&
+            http.value(forHTTPHeaderField: "X-Meal-Lookup") == "1"
+        #if DEBUG
+        if depthTrial && (!v2 || http.value(forHTTPHeaderField: "X-Meal-Depth-Trial") != "1") {
+            throw URLError(.unsupportedURL)
+        }
+        #endif
+        if input.requiresV2, !v2 { throw ConnectionError.correctionsUnavailable }
+        let limit = v2 ? 32_768 : 8192
         var data = Data()
         for try await byte in bytes {
-            guard data.count < 8192 else { throw URLError(.dataLengthExceedsMaximum) }
+            guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
             data.append(byte)
         }
         try Task.checkCancellation()
+        switch input {
+        case .photo, .productLookup, .retryLookup:
+            // A legacy reply is usable directly. Never retry a photo to downgrade.
+            struct Version: Decodable { let mealVersion: Int? }
+            let version = try JSONDecoder().decode(Version.self, from: data).mealVersion
+            guard version == (v2 ? 2 : nil) else { throw URLError(.badServerResponse) }
+        default: break
+        }
         if case .retryLookup = input, http.value(forHTTPHeaderField: "X-Meal-Lookup") != "1" {
             throw URLError(.badServerResponse)
         }
@@ -240,13 +407,21 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         let name: String
         let partial: Bool
         let uncertain: Bool
+        let stock: Bool?
         let visibleGrams: Int?
         let pieces: Int?
         let carbsPer100g: Double?
     }
 
-    struct PhotoResult: Decodable {
-        let foods: [Suggestion]
+    private struct PhotoResult: Decodable {
+        struct Entry: Decodable {
+            let id: String
+            let food: Suggestion?
+            let product: FoodPackageProduct?
+        }
+        let mealVersion: Int?
+        let items: [Entry]?
+        let foods: [Suggestion]?
         let isolated: Bool
         let portionVersion: Int?
         let product: FoodPackageProduct?
@@ -256,27 +431,68 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
         try recognition(data).items
     }
 
-    /// A single packaged product and a plate are mutually exclusive responses.
-    static func recognition(_ data: Data) throws -> (items: [FoodPlateItem], product: FoodPackageProduct?) {
+    /// Keep a full ordered list for v2. A package is exposed on its own only
+    /// when the existing single-product flow can represent the entire result.
+    static func recognition(_ data: Data, declarationOnly: Bool = false) throws ->
+        (items: [FoodPlateItem], product: FoodPackageProduct?, entries: [MealPhotoEntry]) {
         let result = try JSONDecoder().decode(PhotoResult.self, from: data)
-        if let product = result.product {
-            guard result.portionVersion == 1, result.foods.isEmpty, !result.isolated, product.valid
+        if let version = result.mealVersion {
+            guard version == 2, !declarationOnly, result.foods == nil, result.product == nil,
+                  result.portionVersion == nil, let raw = result.items, raw.count <= 8
             else { throw FoodPlateRecognition.Failure.inconclusive }
-            return ([], product)
+            guard FoodPackageProduct.distinctPhotoItems(foods: raw.compactMap { $0.food?.name },
+                                                        products: raw.compactMap { $0.product?.name })
+            else { throw FoodPlateRecognition.Failure.inconclusive }
+            let foods = try plate(raw.compactMap(\.food), portions: true, isolated: result.isolated && raw.count == 1)
+            var nextFood = foods.makeIterator()
+            var ids = Set<UUID>()
+            let entries = try raw.map { entry -> MealPhotoEntry in
+                guard let id = UUID(uuidString: entry.id), id.uuidString.lowercased() == entry.id,
+                      ids.insert(id).inserted, (entry.product == nil) != (entry.food == nil)
+                else { throw FoodPlateRecognition.Failure.inconclusive }
+                let food = entry.food == nil ? nil : nextFood.next()
+                let product = entry.product?.normalized()
+                if let product {
+                    guard product.panel != nil, product.valid, product.sourceURL == nil || product.hasSourceTable
+                    else { throw FoodPlateRecognition.Failure.inconclusive }
+                }
+                return MealPhotoEntry(id: id, food: food, product: product)
+            }
+            return (foods, entries.count == 1 ? entries.first?.product : nil, entries)
         }
-        var items = try FoodPlateRecognition.validated(result.foods.map { ($0.name, nil) }, names: [])
+        guard result.items == nil, let foods = result.foods else { throw FoodPlateRecognition.Failure.inconclusive }
+        if let product = result.product?.normalized() {
+            guard result.portionVersion == 1, foods.isEmpty, !result.isolated, product.panel == nil, product.valid
+            else { throw FoodPlateRecognition.Failure.inconclusive }
+            if !declarationOnly, product.sourceURL == nil, product.carbsPer100 != nil {
+                // Older relays strip panel. A photo of the front cannot prove
+                // the source of a bare number, even when the variant matches.
+                guard !product.name.isEmpty else { throw FoodPlateRecognition.Failure.inconclusive }
+                return ([], FoodPackageProduct(name: product.name, amount: product.amount, unit: product.unit,
+                                               carbsPer100: nil, sourceURL: nil, lookupReason: .unclear), [])
+            }
+            return ([], product, [])
+        }
+        return (try plate(foods, portions: result.portionVersion == 1, isolated: result.isolated), nil, [])
+    }
+
+    private static func plate(_ foods: [Suggestion], portions: Bool, isolated: Bool) throws -> [FoodPlateItem] {
+        var items = try FoodPlateRecognition.validated(foods.map { (FoodPackageProduct.cleanName($0.name), nil) }, names: [])
         var seen = Set<Int>()
         for index in items.indices {
-            let suggestion = result.foods[index]
+            let suggestion = foods[index]
             if let ref = FoodReference.lookup(items[index].name), !seen.insert(ref.foodID).inserted {
                 throw FoodPlateRecognition.Failure.inconclusive
             }
             items[index].needsIdentityChoice = suggestion.uncertain
-            if result.portionVersion == 1, !suggestion.uncertain {
+            items[index].isSharedStock = suggestion.stock == true
+            if portions, !suggestion.uncertain {
                 let count = suggestion.pieces.flatMap { !suggestion.partial && (1...99).contains($0) ? $0 : nil }
                 let grams = suggestion.visibleGrams.flatMap { (1...1000).contains($0) ? $0 : nil }
-                items[index].imagePortion = .init(grams: grams, count: count)
-                items[index].count = count
+                if !items[index].isSharedStock {
+                    items[index].imagePortion = .init(grams: grams, count: count)
+                    items[index].count = count
+                }
                 // This is a separate, unconfirmed estimate, never a printed declaration.
                 if let carbs = suggestion.carbsPer100g, (0...100).contains(carbs),
                    (carbs * 100).rounded() / 100 == carbs {
@@ -284,10 +500,49 @@ struct MealAssistantRelay: Codable, Equatable, Sendable {
                 }
             }
             items[index].applyPhotoPortion(grams: nil, partialFruit: suggestion.partial)
-            items[index].isolatedOnFlatSurface = result.foods.count == 1 && result.isolated &&
-                !suggestion.uncertain && !suggestion.partial && (items[index].count ?? 1) == 1
+            items[index].isolatedOnFlatSurface = foods.count == 1 && isolated &&
+                !items[index].isSharedStock && !suggestion.uncertain && !suggestion.partial && (items[index].count ?? 1) == 1
         }
-        return (items, nil)
+        return items
+    }
+
+    /// Only a single matching item may change. The relay cannot supply a
+    /// replacement nutrient value, carbohydrate total or unit conversion.
+    static func change(_ data: Data, items: [MealCorrectionItem]) throws -> MealPhotoChange {
+        struct Reply: Decodable {
+            struct Change: Decodable {
+                let id: String
+                let action: String
+                let value: Double?
+                let unit: FoodBasis.Unit?
+                let name: String?
+            }
+            let mealVersion: Int
+            let change: Change
+        }
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        let change = reply.change
+        guard reply.mealVersion == 2, let id = UUID(uuidString: change.id), change.id == id.uuidString.lowercased(),
+              let item = items.first(where: { $0.id == id }), Set(items.map(\.id)).count == items.count,
+              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any], object.count == 2,
+              let body = object["change"] as? [String: Any],
+              Set(body.keys) == ["id", "action", "value", "unit", "name"]
+        else { throw ConnectionError.invalidCorrection }
+        switch change.action {
+        case "set", "scale":
+            let scale = change.action == "scale"
+            let limit: Double = scale ? 10 : (item.unit == .portion ? 99 : 5000)
+            guard change.unit == (scale ? nil : item.unit), change.name == nil, let value = change.value,
+                  value > 0, value <= limit, (value * 1000).rounded() / 1000 == value
+            else { throw ConnectionError.invalidCorrection }
+        case "variant":
+            guard change.unit == nil, change.value == nil, let name = change.name,
+                  safeCorrectionText(name, name: true) else { throw ConnectionError.invalidCorrection }
+        case "remove", "clarify":
+            guard change.unit == nil, change.value == nil, change.name == nil else { throw ConnectionError.invalidCorrection }
+        default: throw ConnectionError.invalidCorrection
+        }
+        return MealPhotoChange(id: id, action: change.action, value: change.value, unit: change.unit, name: change.name)
     }
 
     static func horizon(_ data: Data) throws -> Int? {
@@ -328,16 +583,25 @@ struct RelaySetup: View {
                 Section {
                     Toggle("Genkend mad automatisk", isOn: Binding(
                         get: { configured?.recognizesAutomatically == true },
-                        set: { approved = $0 ? candidate?.usingAutomaticPhotos(true) : nil }
+                        set: {
+                            tested = nil
+                            approved = $0 ? candidate?.usingAutomaticPhotos(true) : nil
+                        }
                     ))
                     .disabled(candidate == nil)
                     if configured?.recognizesAutomatically == true, configured?.includesLabels == false {
                         Button("Aktivér vareopslag og etiketter") {
+                            tested = nil
                             approved = candidate?.usingAutomaticPhotos(true)
                         }
                     }
+                    if configured?.includesLabels != true {
+                        Label("Automatisk vareopslag kræver dit samtykke.", systemImage: "lock")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 } footer: {
-                    Text("Når du slår det til, sendes madfotos, også emballage og etiketter, via din server til OpenAI uden billedmetadata. For en mærkevare kan OpenAI slå produktnavnet op på nettet. Undgå private oplysninger. Tjek variant, næringsindhold og portion før registrering.")
+                    Text("Med automatisk genkendelse kan hele madfotoet med mad, drikke og etiketter blive sendt via din server til OpenAI uden billedmetadata. OpenAI kan slå op til to forskellige varer op på nettet. Undgå private oplysninger. Tjek variant, næringsindhold og portion før registrering.")
+                    Text("Hvis du godkender en rettelse med OpenAI, sendes kun rettelsen og varernes navne, enheder og midlertidige id’er til din server. Fotoet sendes ikke igen.")
                 }
                 if let server, !changing {
                     MealPhotoProbe(server: server)
@@ -418,7 +682,7 @@ struct RelaySetup: View {
                     testOnly = true
                     connectionProblem = nil
                     tested = nil
-                    checking = server
+                    checking = configured ?? server
                 }
                 if let tested { Text(tested.message).font(.footnote).foregroundStyle(.secondary) }
                 Button("Skift forbindelse") {
@@ -520,7 +784,8 @@ private struct MealPhotoProbe: View {
             guard reply.status == .received else {
                 result = reply.status.text + " · \(elapsed) sek."; return
             }
-            result = MealPhotoAssistant.probeSummary(reply.items) + " · \(elapsed) sek."
+            let probeItems = reply.entries.contains(where: { $0.product != nil }) ? [] : reply.items
+            result = MealPhotoAssistant.probeSummary(probeItems) + " · \(elapsed) sek."
         }
     }
 }
@@ -753,7 +1018,7 @@ struct MealPhotoAssistant: View {
         }
         status = .sending
         reference = id
-        let result = await AutomaticMealPhoto.recognize {
+        let result = await AutomaticMealPhoto.recognize(declarationOnly: label.evidence != nil) {
             try await server.send(.photo(jpeg), reference: id, declarationOnly: label.evidence != nil,
                                   explicitLookup: true)
         }
@@ -761,8 +1026,13 @@ struct MealPhotoAssistant: View {
         duration = Date().timeIntervalSince(start)
         status = result.status
         guard result.status == .received else { return }
-        let new = AutomaticMealPhoto.draft(label: label.combining(result.product, declarationOnly: label.evidence != nil), meals: meals,
-                                          items: result.items, depth: depth)
+        let new: FoodReview
+        if result.entries.isEmpty {
+            let combined = label.combining(result.product, declarationOnly: label.evidence != nil)
+            new = AutomaticMealPhoto.draft(label: combined, meals: meals, items: result.items, depth: depth)
+        } else {
+            new = AutomaticMealPhoto.draft(label: label, meals: meals, entries: result.entries, depth: depth)
+        }
         guard previous == MealPhotoSnapshot(draft) else {
             message = "Dine rettelser er bevaret."
             return

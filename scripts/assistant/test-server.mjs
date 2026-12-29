@@ -6,19 +6,19 @@ import { request, Server } from "node:http";
 import { listen } from "./server.mjs";
 
 const secret = () => randomBytes(32).toString("hex");
-const env = { RELAY_TOKEN: secret(), OPENAI_API_KEY: secret() };
+const env = { MEAL_MANUFACTURERS: "fjord.dk", RELAY_TOKEN: secret(), OPENAI_API_KEY: secret() };
 const headers = { authorization: "Bearer " + env.RELAY_TOKEN,
   "content-type": "application/json", "x-forwarded-proto": "https" };
 const ping = JSON.stringify({ question: "ping" });
 
-async function fixture(t) {
+async function fixture(t, configuration = {}) {
   const upstream = t.mock.method(globalThis, "fetch", async () => { throw new Error("Unexpected call"); });
-  const server = listen(env, 0);
+  const server = listen({ ...env, ...configuration }, 0);
   t.after(() => server.close());
   await once(server, "listening");
   const { address: host, port } = server.address();
   assert.equal(host, "127.0.0.1");
-  async function send(status, options = {}, chunks = [ping], productVersion, estimateVersion, lookupVersion) {
+  async function send(status, options = {}, chunks = [ping], productVersion, estimateVersion, lookupVersion, mealVersion) {
     const req = request({ host, port, path: "/v1/assist", method: "POST", headers, ...options });
     const response = once(req, "response");
     for (const chunk of chunks) req.write(chunk);
@@ -32,6 +32,7 @@ async function fixture(t) {
     assert.equal(result.headers["x-meal-products"], productVersion);
     assert.equal(result.headers["x-meal-estimates"], estimateVersion);
     assert.equal(result.headers["x-meal-lookup"], lookupVersion);
+    assert.equal(result.headers["x-meal-version"], mealVersion);
     if (status !== 200) assert.equal(data, "{}");
     return JSON.parse(data);
   }
@@ -75,6 +76,36 @@ test("authenticated ping advertises estimates independently and never sends an i
   assert.deepEqual(await send(200, { headers: { ...headers, "X-Meal-Estimates": "2" } }), { minutes: 0 });
   assert.deepEqual(await send(200), { minutes: 0 });
   assert.equal(upstream.mock.callCount(), 0);
+});
+
+test("v2 ping, mixed photo and text correction require the negotiated version through HTTP", async t => {
+  const { send, upstream } = await fixture(t);
+  const v2 = { ...headers, "X-Meal-Version": "2", "X-Meal-Products": "1", "X-Meal-Lookup": "1" };
+  await send(401, { headers: { ...v2, authorization: "Bearer " + secret() } });
+  await send(200, { headers: v2 }, [ping], "1", undefined, "1", "2");
+  await send(200, { headers: { ...v2, "X-Meal-Version": "2, 2" } }, [ping], "1", undefined, "1");
+  await send(200, { headers: { ...v2, "X-Meal-Lookup": "0" } }, [ping], "1");
+  assert.equal(upstream.mock.callCount(), 0);
+  const image = Buffer.from([255, 216, 255, 224, 0, 2, 255, 217]).toString("base64");
+  const food = { name: "æble", partial: false, uncertain: false, pieces: 1, visibleGrams: 92, carbsPer100g: 11 };
+  const scaled = { action: "scale", value: 0.5, unit: null, name: null };
+  upstream.mock.mockImplementation(async (_, options) => {
+    const request = JSON.parse(options.body);
+    const text = JSON.stringify(request.text.format.name === "mixed_meal"
+      ? { items: [{ food }], isolated: true } : { target: 1, ...scaled });
+    return Response.json({ status: "completed", output: [{ type: "message", role: "assistant",
+      content: [{ type: "output_text", text }] }] });
+  });
+  const photo = [JSON.stringify({ image })];
+  await send(400, { headers: v2 }, photo);
+  const options = { headers: { ...v2, "X-Meal-Portions": "1", "X-Meal-Estimates": "1" } };
+  const meal = await send(200, options, photo, "1", undefined, "1", "2");
+  const id = meal.items[0].id;
+  assert.deepEqual(meal, { mealVersion: 2, items: [{ id, food }], isolated: true });
+  const correction = [JSON.stringify({ correction: "Kun en halv", items: [{ name: food.name, unit: "g", id }] })];
+  assert.deepEqual(await send(200, { headers: v2 }, correction, "1", undefined, "1", "2"),
+    { mealVersion: 2, change: { id, ...scaled } });
+  assert.equal(upstream.mock.callCount(), 2);
 });
 
 test("the HTTP adapter negotiates portions per photo and preserves legacy requests", async t => {
@@ -187,4 +218,48 @@ test("the proxy uses the server key, filters structured replies and bounds respo
   assert.ok(options.headers.authorization === "Bearer " + env.OPENAI_API_KEY);
   upstream.mock.mockImplementation(async () => new Response(" ".repeat(128 * 1024) + output));
   await send(502, {}, prompt);
+});
+
+test("the HTTP photo route returns the full reference amount for one or two bottles", async () => {
+  const { runMealFixture } = await import("./meal-fixture.mjs");
+  for (const [scenario, withSize] of [["bottle", true], ["bottle", false], ["double", true], ["vanilla", true]]) {
+    const { photo, calls, status, capabilities, photoHeaders } = await runMealFixture({ scenario, withSize });
+    assert.equal(status, 200);
+    assert.equal(capabilities["x-meal-version"], "2");
+    assert.equal(photoHeaders["x-meal-version"], "2");
+    assert.equal(calls, 2);
+    assert.equal(photo.items.length, scenario === "double" ? 2 : 1);
+    assert.equal(new Set(photo.items.map(item => item.id)).size, photo.items.length);
+    for (const { product } of photo.items) {
+      assert.equal(product.carbsPer100, null);
+      assert.equal(product.lookupReason, withSize ? undefined : "sizeMissing");
+      assert.deepEqual(product.basis, { amount: 330, carbs: 12, unit: "ml" });
+      assert.equal(product.basis.carbs * 165 / product.basis.amount, 6);
+      assert.equal(product.sourceKind, "manufacturer");
+      assert.equal(product.sourceMarket, "DK");
+    }
+  }
+});
+
+test("v2 lookup of a corrected product sends the public variant only, with an approved server registry", async t => {
+  const { send, upstream } = await fixture(t, { MEAL_MANUFACTURERS: "fjord.dk" });
+  const v2 = { ...headers, "X-Meal-Version": "2", "X-Meal-Products": "1", "X-Meal-Lookup": "1" };
+  const page = "https://fjord.dk/produkt/synthetic";
+  const productLookup = { name: "Fjord Milkshake Vanilje", amount: 330, unit: "ml" };
+  const result = { ...productLookup, amount: null, match: "exact", sourceURL: page, sourceKind: "manufacturer",
+    sourceMarket: "DK", sourceColumn: "pr. 100 ml", carbohydrateRow: "Kulhydrat 3,6 g", carbsPer100: 3.6,
+    barcode: null, basis: null };
+  upstream.mock.mockImplementation(async () => Response.json({ status: "completed", output: [
+    { type: "web_search_call", status: "completed", action: { type: "search", sources: [{ type: "url", url: page }] } },
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify(result) }] }
+  ] }));
+  const body = [JSON.stringify({ productLookup })];
+  await send(400, { headers: { ...v2, "X-Meal-Products": "label" } }, body);
+  const photo = await send(200, { headers: v2 }, body, "1", undefined, "1", "2");
+  assert.equal(upstream.mock.callCount(), 1);
+  const modelCall = JSON.parse(upstream.mock.calls[0].arguments[1].body);
+  assert.deepEqual(JSON.parse(modelCall.input), productLookup);
+  assert.equal(photo.items[0].product.sourceKind, "manufacturer");
+  assert.equal(photo.items[0].product.amount, 330);
+  assert.equal(photo.items[0].product.carbsPer100, 3.6);
 });

@@ -48,8 +48,11 @@ struct MealDiaryDetails: Codable, Equatable, Sendable {
         if let source = food, let calculated = source.calculatedGrams {
             // The declaration and the weighed amounts belong to this meal. A
             // corrected total never changes the original ingredient weights.
-            copy.food = FoodPortion(parts: source.parts,
-                                    correctedGrams: abs(calculated - grams) > 0.000001 ? grams : nil)
+            // Preserve the serving and source, never the barcode or learned choices.
+            copy.food = FoodPortion(packageAmount: source.packageAmount, parts: source.parts,
+                                    correctedGrams: abs(calculated - grams) > 0.000001 ? grams : nil,
+                                    packageSource: source.packageSource, sourceKind: source.sourceKind,
+                                    sharedPackage: source.sharedPackage)
         } else {
             copy.food = nil
         }

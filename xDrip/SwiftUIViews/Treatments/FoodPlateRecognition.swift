@@ -14,6 +14,7 @@ struct FoodPlateItem: Hashable, Sendable {
     var needsIdentityChoice = false
     var thumbnail: Data? = nil
     var isPartialFruit = false
+    var isSharedStock = false
     // Missing a count is weaker evidence than actually seeing cut fruit.
     private(set) var missingCitrusCount = false
     // Grams cover all pieces together. Count is context, never a multiplier.
@@ -53,10 +54,14 @@ enum FoodPlateRecognition {
         guard !Task.isCancelled, hasVisibleDetail(image) else {
             return "Billedet er for utydeligt."
         }
+        return privacyBlock { try FoodLabelReader.performVision($0, on: image) }
+    }
+
+    static func privacyBlock(perform: ([VNRequest]) throws -> Void) -> String? {
         let faces = VNDetectFaceRectanglesRequest()
         let documents = VNClassifyImageRequest()
         do {
-            try VNImageRequestHandler(cgImage: image).perform([faces, documents])
+            try perform([faces, documents])
         } catch { return unavailable }
         guard !Task.isCancelled, let results = documents.results, !results.isEmpty else { return unavailable }
         let possibleDocument = results.contains {

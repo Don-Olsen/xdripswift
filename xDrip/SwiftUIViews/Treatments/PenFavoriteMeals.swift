@@ -117,10 +117,14 @@ struct PenFavoriteMeal: Identifiable, Codable, Hashable {
 
 @MainActor struct PenFavoriteMealStore {
     let defaults: UserDefaults
-    private let key = "penDose.favoriteMeals.v1"
+    static let storageKey = "penDose.favoriteMeals.v1"
 
     func meals() throws -> [PenFavoriteMeal] {
-        guard let value = defaults.object(forKey: key) else { return [] }
+        guard let value = defaults.object(forKey: Self.storageKey) else { return [] }
+        return try Self.decode(value)
+    }
+
+    private static func decode(_ value: Any) throws -> [PenFavoriteMeal] {
         guard let data = value as? Data else { throw CocoaError(.coderReadCorrupt) }
         let meals = try JSONDecoder().decode([PenFavoriteMeal].self, from: data)
         guard meals.allSatisfy(\.isValid), Set(meals.map(\.id)).count == meals.count else {
@@ -129,18 +133,33 @@ struct PenFavoriteMeal: Identifiable, Codable, Hashable {
         return meals
     }
 
+    /// Legacy archives do not date individual edits. Keep the destination
+    /// on conflicts, including rescans of the same barcode under another ID.
+    func restoreMissing(from value: Any) throws {
+        let local = try meals()
+        let incoming = try Self.decode(value)
+        let ids = Set(local.map(\.id))
+        let codes = Set(local.compactMap { $0.food?.barcode })
+        let missing = incoming.filter { meal in
+            !ids.contains(meal.id) && !(meal.food?.barcode.map(codes.contains) ?? false)
+        }
+        guard !missing.isEmpty else { return }
+        // Newer local entries stay last for the library's newest-first display.
+        defaults.set(try JSONEncoder().encode(missing + local), forKey: Self.storageKey)
+    }
+
     @discardableResult func save(_ meal: PenFavoriteMeal) throws -> [PenFavoriteMeal] {
         guard meal.isValid else { throw CocoaError(.coderInvalidValue) }
         var entries = try meals()
         if let index = entries.firstIndex(where: { $0.id == meal.id }) { entries[index] = meal }
         else { entries.append(meal) }
-        defaults.set(try JSONEncoder().encode(entries), forKey: key)
+        defaults.set(try JSONEncoder().encode(entries), forKey: Self.storageKey)
         return entries
     }
 
     @discardableResult func delete(id: UUID) throws -> [PenFavoriteMeal] {
         let entries = try meals().filter { $0.id != id }
-        defaults.set(try JSONEncoder().encode(entries), forKey: key)
+        defaults.set(try JSONEncoder().encode(entries), forKey: Self.storageKey)
         return entries
     }
 }
@@ -250,7 +269,7 @@ struct FoodLibraryDraft: Identifiable {
     /// A corrected total still needs the existing explicit choice in review.
     static func readyPortion(_ meal: PenFavoriteMeal, currentGrams: String) -> PenFavoriteMeal? {
         guard currentGrams.isEmpty, let food = meal.food, food.correctedGrams == nil,
-              !food.parts.contains(where: { $0.aiNutrition == true }),
+              food.estimateLabel == nil,
               food.calculatedGrams == meal.grams,
               let review = FoodReview(libraryMeal: meal),
               let draft = review.reviewedMeal(forCalculator: true),
@@ -673,6 +692,9 @@ struct SavedMealLabel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             MealCarbBadge(grams: meal.gramsInput)
+            if let estimate = meal.food?.estimateLabel {
+                Text(verbatim: estimate).font(.footnote.weight(.medium)).foregroundStyle(.orange)
+            }
             if meal.kind != .normal {
                 Text(meal.kind.favoriteLabel + " optagelse").font(.caption).foregroundStyle(.secondary)
             }

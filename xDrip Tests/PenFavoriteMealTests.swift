@@ -35,6 +35,83 @@ import SwiftUI
             excluding: nil).compactMap(\.mealName), ["Boundary"])
     }
 
+    func testRestoreLegacyFavoriteBackupPreservesLocalEditsAndNewRows() throws {
+        let suite = "FavoriteRestore." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let destination = PenFavoriteMealStore(defaults: defaults)
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let service = BackupService(coreDataManager: core)
+        let old = PenFavoriteMeal(name: "Tidligere", grams: 12, kind: .normal)
+        let fromBackup = PenFavoriteMeal(name: "Anden", grams: 9, kind: .normal)
+        let newer = PenFavoriteMeal(name: "Ny", grams: 11, kind: .normal)
+        var edited = old
+        edited.name = "Nyere"
+        edited.grams = 20
+        try destination.save(edited)
+        try destination.save(newer)
+        let key = "penDose.favoriteMeals.v1"
+        let incoming = [key: try BackupPropertyListValue(JSONEncoder().encode([old, fromBackup]))]
+        for _ in 0..<2 {
+            _ = try service.restoreStoredValues(incoming, into: defaults)
+            XCTAssertEqual(Set(try destination.meals()), Set([edited, newer, fromBackup]))
+        }
+        let corrupted = [key: try BackupPropertyListValue(Data([1, 2]))]
+        XCTAssertThrowsError(try service.restoreStoredValues(corrupted, into: defaults))
+        XCTAssertEqual(Set(try destination.meals()), Set([edited, newer, fromBackup]))
+    }
+
+    func testHomeRanksARepeatAheadOfASingleMealYesterday() throws {
+        let suite = "MealSuggestions." + UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let store = MealPlanMetadataStore(directory: directory)
+        let manager = TherapyMetricsManager()
+        defaults.therapyDataSourceType = .none
+        defaults.nightscoutEnabled = false
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-15T12:00:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        XCTAssertTrue(TreatmentSourceCutover.persist(.init(cutoff: now.addingTimeInterval(-30 * 86400),
+            insulinSourceBundleID: "synthetic.insulin", carbohydrateSourceBundleID: "synthetic.carbs"),
+            defaults: defaults))
+        manager.configure(coreDataManager: core, externalStatus: { nil })
+        @discardableResult func add(_ name: String?, _ daysAgo: Int) throws -> TreatmentEntry {
+            let date = now.addingTimeInterval(-Double(daysAgo) * 86400)
+            let row = TreatmentEntry(date: date, value: 20, treatmentType: .Carbs, nightscoutEventType: nil,
+                enteredBy: "Synthetic", nsManagedObjectContext: core.mainManagedObjectContext)
+            let uuid = UUID().uuidString
+            row.localTreatmentUUID = uuid
+            try store.stage(.init(mealUUID: uuid, bolusUUID: nil, loggedAt: date, plannedAt: nil,
+                grams: 20, pizzaSettings: nil, mealKind: .normal, mealName: name,
+                diary: MealDiaryDetails(proteinGrams: 12)))
+            return row
+        }
+        try add("Enkeltmåltid", 1)
+        let latest = try add("Frokost", 7)
+        try add("Frokost", 14)
+        try add("Frokost", 21)
+        let context = core.mainManagedObjectContext
+        try context.obtainPermanentIDs(for: Array(context.insertedObjects))
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let vm = PenDoseCalculatorViewModel(coreDataManager: core, logJournal: .init(directory: directory),
+            metadataStore: store, mealShortcutDefaults: defaults, mealShortcutTherapyManager: manager,
+            mealShortcutCalendar: { calendar })
+        defer { vm.stop() }
+        let shown = try XCTUnwrap(RootHomeRepeatMeal.candidate(in: vm, at: now))
+        XCTAssertEqual(vm.yesterdayMeal?.mealName, "Enkeltmåltid")
+        XCTAssertEqual(shown.objectID, latest.objectID)
+        XCTAssertEqual(shown.mealName, "Frokost")
+        XCTAssertEqual(shown.proteinGrams, 12)
+        XCTAssertTrue(RootHomeRepeatMeal.prepare(shown, in: vm, core: core, at: now))
+        XCTAssertTrue(vm.insulinToLogText.isEmpty)
+    }
+
     func testMealSuggestionRefreshHonoursCommittedSourceNamesAndForcedRevalidation() throws {
         let suite = "MealSuggestions." + UUID().uuidString
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -746,7 +746,7 @@ struct SettingsViewGroupedSettingsViewModel: SettingsViewModelProtocol, Settings
                         groupedStatusDetail(isEnabled: UserDefaults.standard.nightscoutEnabled)
                     },
                     detailIndicator: {
-                        nightscoutConnectionIndicator()
+                        NightscoutConnectionStatus.settingsIndicator()
                     },
                     settingsScreen: {
                         SettingsScreen(
@@ -893,22 +893,6 @@ struct SettingsViewGroupedSettingsViewModel: SettingsViewModelProtocol, Settings
     /// Shows an enabled summary while leaving disabled parent rows uncluttered.
     private static func groupedStatusDetail(isEnabled: Bool) -> String? {
         isEnabled ? Texts_Common.enabled : nil
-    }
-
-    /// Adds the same last-known-good Nightscout connection marker used in the
-    /// Nightscout child screen, but only when the parent row is showing Enabled.
-    private static func nightscoutConnectionIndicator() -> SettingsIndicator? {
-        guard UserDefaults.standard.nightscoutEnabled,
-              let lastConnection = UserDefaults.standard.timeStampOfLastFollowerConnection else {
-            return nil
-        }
-
-        guard lastConnection > .distantPast else {
-            return SettingsIndicator(color: ConstantsAppColors.urgent)
-        }
-
-        let connectionIsRecent = lastConnection > Date().addingTimeInterval(-Double(ConstantsFollower.secondsUntilFollowerDisconnectWarningNightscout))
-        return SettingsIndicator(color: connectionIsRecent ? ConstantsAppColors.normal : ConstantsAppColors.urgent)
     }
 
     /// Shows why Calendar Share is unavailable in Calendar Follow mode, otherwise the share status.

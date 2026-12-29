@@ -18,8 +18,8 @@ Når du scanner en pakke, viser kladden grundlaget for kulhydrattallet.
 Hvis oplysningerne er forskellige, vælger du mellem den nye deklaration,
 den gemte vare og en eventuel tidligere aflæsning. **Brug gemt** beholder
 den gemte vares næringstal og enhed. Tjek den mængde du vil spise eller drikke.
-Er et AI-skøn den eneste mulighed, skal du først vælge **Brug dette skøn**.
-Du kan også rette varen og mængden selv.
+Et AI-skøn står som et skøn, også når du gemmer varen i Min mad.
+Du kan rette varen og mængden selv.
 
 Kameraet fokuserer og justerer lyset løbende, hvis det understøttes.
 Kameraikonet ved **Tilføj vare** føjer flere varer til den åbne portion.
@@ -44,13 +44,70 @@ vare eller dens vægt direkte i måltidet. Tjek resultatet, før du logger.
 kan det ikke trækkes tilbage. Tryk på **OpenAI · Auto** for at ændre
 tilvalget. Uden automatisk genkendelse kan du vælge **Send foto til OpenAI**.
 
+### Ét foto af mad og drikke
+
+[Se test før og efter samt de resterende fysiske kontroller](MADFOTO-TEST-4420.md).
+
+Når kameraet er klar, du allerede har givet tilladelse til automatisk
+genkendelse med vareopslag, og kladden er tom, er den korte vej for en
+entydig pakke **Kamera → Tag billede → Hel eller Halv**. Du ser først
+varen, kulhydrat, størrelsen og kilden. Dit valg bekræfter oplysningerne
+og åbner en redigerbar boluskladde. Intet registreres ved portionsvalget.
+
+Hvis størrelsen alene kommer fra nettet, står den som et forslag. Kontrollér
+den mod din pakke. Brug **Anden mængde** til din egen portion. **Sidst**
+kan vise en anden kendt portion af samme vare. Ved en ny variant bruges
+**Ret varen**. Du kan vælge **Scan bagsiden**, hvis det er nødvendigt.
+En sikker nulvare kan afsluttes uden at åbne Bolus. Mangler et tal,
+forbliver varen uafklaret.
+
+Med det nye svarformat kan et rundstykke og en juice stå i samme kladde.
+Øverst ser du det samlede kulhydrat. Under hver vare står portionen og
+grundlaget for tallet. Mangler en værdi, spørger appen om én vare ad gangen.
+
+- Tryk på en vare og ret mængden, eller skriv fx »Jeg drikker kun halvdelen
+  af juicen«. Du kan bruge mikrofonen på tastaturet. Pilen opdaterer
+  portionen, hvis rettelsen er entydig. Tjek den nye total og de øvrige varer.
+- På en genkendt vare kan du trykke på vægten og rette den. Ved citrus
+  gælder gram for frugten uden skræl. Du kan også skrive eller diktere
+  »Den vejer 205 g« for én vare. Først når du vælger **Jeg har vejet
+  portionen**, kan vægten bruges som en personlig vejning.
+- Ved **Anden mængde** følger kulhydrattallet din indtastning.
+- Enkle rettelser sker på telefonen. Hvis der er brug for OpenAI, ser du
+  først teksten og listen med varer og enheder. Vælg **Send rettelse** eller
+  **Annuller**. Ved fejl bevares kladden. Appen prøver ikke igen af sig selv.
+- »Kun halvdelen« og »200 ml« kan bruges, hvis det er klart, hvilken
+  linje du retter. »Det er vanilje« kan skifte varianten. Kun den rettede
+  vare mister sine gamle tal og sin kilde. Ved et nyt opslag af en variant
+  sendes de rensede produktoplysninger. Du kan prøve et afbrudt
+  vareopslag én gang med **Prøv opslag igen** uden at gensende fotoet.
+- Ved en uafklaret vare kan du rette den eller fjerne den fra måltidet.
+  Appen venter med totalen, så du får alle de valgte varer med.
+  **Scan etiketten** hører til
+  den valgte vare. Kontrollér, at det er samme pakke. Ved uenighed kan
+  du rette oplysningerne selv. **Vis detaljer** åbner den øvrige redigering.
+- **Godkend skøn og åbn Bolus** åbner en redigerbar kladde. **Registrér
+  kun mad** gemmer måltidet med det samme uden insulin. Vælg **Luk** for
+  at gå tilbage uden at registrere det.
+
 For en mærkevare kan du starte med forsiden. OpenAI kan læse en synlig
 deklaration eller foreslå næringsindhold fra producentens side med et
-link til kilden. Kontrollér navn, variant og tal pr. 100 g eller 100 ml.
+link til kilden. Kontrollér navn, variant og tal for den angivne mængde.
+Står der fx 12 g kulhydrat pr. 330 ml, giver 165 ml præcis 6 g. En kolonne
+pr. 100 g kan ikke bruges til en portion angivet i ml.
 Tryk **Hel** eller **Halv**, når pakningsstørrelsen er kendt, eller
-skriv din egen mængde. Pakningens vægt bliver aldrig automatisk din
-portion. Med **Scan næringsdeklaration** kan du supplere navnet med
+skriv din egen mængde. Hvis hele pakken er foreslået, skal du tjekke
+din faktiske portion. Du kan supplere navnet med
 et foto af bagsiden. Kontrollér altid, at billederne viser samme vare.
+
+For [almindelig danskvand](https://frida.fooddata.dk/food/81) kan Madfoto
+vise **0 g kulhydrat** uden at spørge om mængden. Hvis kun mærket
+[Egekilde](https://royalunibrew.dk/brands/laeskedrikke/egekilde) er tydeligt,
+kan du bekræfte, at det er rent vand. **Ja, luk uden at registrere** lukker
+kameraet og lader en åben kladde i Bolus være uændret. Vælg **Ret varen**
+eller **Scan bagsiden** ved en anden variant, f.eks.
+[Egekilde Juicy](https://royalunibrew.dk/brands/laeskedrikke/egekilde-juicy)
+med frugtjuice.
 
 **AI-skøn** angiver den samlede spiselige vægt for den viste vare, også
 når der er flere stykker. Tryk på gram for at rette vægten. Tryk på
@@ -173,7 +230,8 @@ blyanten og **Gem ændringer**. Tidligere måltider bevares.
 - Vælg **Tilføj vare** efter et madfoto eller en etiket. Skriv først
   varens navn og den mængde du spiser. Søg derefter efter næste ingrediens,
   og angiv dens mængde. Når en vare indgår i en ret, beholder den sin
-  næringsdeklaration. Stregkoden og pakkestørrelsen følger kun enkeltvaren.
+  næringsdeklaration. En fotograferet pakke kan huske størrelse og kilde
+  på sin egen linje. Dagbogen gemmer ingen stregkode.
 - Under **Tidligere valgt sammen** kan der stå op til tre varer fra Frida,
   som du har gemt sammen med ingredienserne før. Vælg selv varen og
   indtast dagens mængde.
@@ -184,9 +242,9 @@ blyanten og **Gem ændringer**. Tidligere måltider bevares.
   egne gemte varer. Tag evt. et nyt foto af næringsdeklarationen og kontrollér
   at den hører til samme kode. Kontrollér altid originaletiketten, også ved genkøb.
   Etiketteksten i appen er selv maskinlæst. Tjek både tal, enhed og kolonne.
-- Ved to tydeligt mærkede kolonner vælges pr. 100 g/ml. En ren portionsangivelse
-  er også mulig. Ingen omregning mellem vægt og volumen. Uden sikker aflæsning
-  indtastes værdier manuelt. Hel og Halv forudsætter en kendt pakkestørrelse.
+- Tjek at kolonnen passer til pakkens enhed. Både en værdi pr. 100 og en
+  anden tydeligt angivet reference kan bruges. Hel og Halv kræver en
+  pakkestørrelse. Du godkender selv eventuelle skøn.
 - OpenAI kan foreslå madvarer, antal og samlet vægt pr. vare. Appen slår
   varerne op på iPhone og beregner kulhydrat. Mangler du en vare eller er
   den forkert, kan du søge, vælge en gemt vare eller skrive selv.

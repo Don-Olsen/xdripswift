@@ -10,6 +10,9 @@ struct FoodReference: Hashable, Sendable {
     let gramsPerMilliliter: Double?
     let foodID: Int
     var catalogOnly = false
+    // A cooked bulk density includes spaces between pieces. A solid tissue
+    // density or a dry ingredient table cannot stand in for it.
+    var cookedBulk = false
 
     var usesPeeledCitrusWeight: Bool {
         [70, 560, 1856, 1585, 21, 464].contains(foodID)
@@ -41,8 +44,23 @@ struct FoodReference: Hashable, Sendable {
     /// or use an uncooked value for cooked starch, a sauce or a composite dish.
     static func lookup(_ name: String) -> FoodReference? {
         let k = key(name)
+        if isSparklingWaterName(k) { return sparklingWater }
         return catalog[k] ?? FoodReferenceCatalog.lookup(aliases[k] ?? biscuitName(k) ?? name)
     }
+
+    // Frida 81 spells “dansk vand” in two words. Match only a complete plain
+    // water description, never a brand, flavour or a drink containing water.
+    private static let sparklingWater = FoodReferenceCatalog.lookup("Mineralvand, dansk vand o.lign. (pr. 100 g)")
+    private static let sparklingWaterNames: Set<String> = [
+        "danskvand", "dansk vand", "danskvand med brus", "danskvand uden smag", "almindelig danskvand",
+        "danskvand naturel", "neutral danskvand", "danskvand med kulsyre",
+        "mineralvand", "mineralvand med brus", "naturligt mineralvand med brus",
+        "mineralvand med mild brus", "naturligt mineralvand med mild brus",
+        "danskvand med brus", "danskvand med mild brus", "vand med brus", "vand med kulsyre",
+        "sparkling water", "sparkling mineral water", "carbonated water"
+    ]
+
+    static func isSparklingWaterName(_ name: String) -> Bool { sparklingWaterNames.contains(key(name)) }
 
     /// Additional whole-label equivalents for the camera only. Leave existing
     /// matches intact, especially cut fruit whose wording affects portion review.
@@ -91,7 +109,12 @@ struct FoodReference: Hashable, Sendable {
         }
         var seen = Set<Int>()
         var matches = [FoodReference]()
-        let preferred = biscuitChoices(term, exact: exact.first)
+        let preferred: [FoodReference]
+        if term.count >= 4, sparklingWaterNames.contains(where: { $0.hasPrefix(term) }), let sparklingWater {
+            preferred = [sparklingWater]
+        } else {
+            preferred = biscuitChoices(term, exact: exact.first)
+        }
         for ref in exact + preferred + shortNames + catalogMatches where seen.insert(ref.foodID).inserted {
             matches.append(ref)
             if matches.count == 24 { break }
@@ -252,9 +275,9 @@ struct FoodReference: Hashable, Sendable {
     private static let catalog: [String: FoodReference] = {
         var entries = [String: FoodReference]()
         func add(_ id: Int, _ name: String, _ carbohydrate: Double, _ aliases: [String],
-                 starter: Double = 100, density: Double? = nil) {
+                 starter: Double = 100, density: Double? = nil, cookedBulk: Bool = false) {
             let reference = FoodReference(name: name, carbsPer100g: carbohydrate,
-                standardGrams: starter, gramsPerMilliliter: density, foodID: id)
+                standardGrams: starter, gramsPerMilliliter: density, foodID: id, cookedBulk: cookedBulk)
             for alias in [name] + aliases {
                 entries[key(alias)] = reference
             }
@@ -270,9 +293,9 @@ struct FoodReference: Hashable, Sendable {
         // “Rice, boiled” and “Pasta/ noodles, boiled” (KEN).
         // https://www.fao.org/fileadmin/templates/food_composition/documents/density_DB_v2_0_01.pdf
         add(1973, "Kogte ris", 28.5, ["ris kogte", "kogte hvide ris", "hvide kogte ris"],
-            starter: 150, density: 0.73)
+            starter: 150, density: 0.73, cookedBulk: true)
         add(1296, "Kogt pasta", 26.9, ["pasta kogt", "kogt spaghetti", "kogte pastaskruer"],
-            starter: 150, density: 0.59)
+            starter: 150, density: 0.59, cookedBulk: true)
         add(801, "Kogte kartofler", 17.5, ["kartofler kogte", "kogt kartoffel", "kartoffel kogt"], starter: 150)
         add(59, "Havregryn", 58.9, ["rå havregryn", "tørre havregryn"], starter: 40)
         add(1671, "Fuldkornsrugbrød", 36.5, ["rugbrød fuldkorn"], starter: 50)

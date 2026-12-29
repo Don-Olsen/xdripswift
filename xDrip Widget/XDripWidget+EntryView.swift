@@ -20,17 +20,6 @@ extension XDripWidget {
         // this allows us to check if the widget is being displayed in StandBy mode
         @Environment(\.showsWidgetContainerBackground) var isNotBeingUsedInStandByMode
         
-        // check if we should consider that we're during the night and use this
-        // to display the widget in high-contrast mode
-        // will only be used in conjunction with isNotInStandByMode
-        func isAtNight() -> Bool {
-            if let currentHour = Calendar.current.dateComponents([.hour], from: entry.date).hour, currentHour > ConstantsWidgetExtension.nightModeFromHour || currentHour < ConstantsWidgetExtension.nightModeUntilHour {
-                return entry.widgetState.allowStandByHighContrast
-            } else {
-                return false
-            }
-        }
-        
         var entry: Entry
         
         var body: some View {

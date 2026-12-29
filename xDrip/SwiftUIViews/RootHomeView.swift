@@ -203,8 +203,12 @@ struct RootHomeRepeatMealButton: View {
                     Image(systemName: "arrow.uturn.forward.circle.fill")
                         .font(.title2).foregroundStyle(Color.accentColor).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Gentag \(name)").font(.subheadline.weight(.semibold))
+                        Text(verbatim: (meal.food?.estimateLabel == nil ? "Gentag " : "Godkend og gentag ") + name)
+                            .font(.subheadline.weight(.semibold))
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        if let estimate = meal.food?.estimateLabel {
+                            Text(verbatim: estimate).font(.footnote.weight(.medium)).foregroundStyle(.orange)
+                        }
                         Text("\(PenDoseDisplayFormatter.carbs(meal.grams)) g kulhydrat")
                             .font(.footnote).foregroundStyle(.secondary)
                     }

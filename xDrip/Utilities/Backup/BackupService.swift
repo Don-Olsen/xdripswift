@@ -33,6 +33,7 @@ final class BackupService: @unchecked Sendable {
         "m5StackWiFiName1", "m5StackWiFiName2", "m5StackWiFiName3",
         "m5StackWiFiPassword1", "m5StackWiFiPassword2", "m5StackWiFiPassword3",
         UserDefaults.Key.timeStampOfLastFollowerConnection.rawValue,
+        NightscoutConnectionStatus.failureKey,
         UserDefaults.Key.medtrumEasyViewCachedConnections.rawValue,
         UserDefaults.Key.medtrumEasyViewConnectionsFetchFailed.rawValue,
         UserDefaults.Key.medtrumEasyViewPreventLogin.rawValue,
@@ -1154,9 +1155,14 @@ final class BackupService: @unchecked Sendable {
         return UserDefaults.standard.persistentDomain(forName: identifier) ?? [:]
     }
 
-    private func restoreStoredValues(_ values: [String: BackupPropertyListValue]) throws -> Int {
-        for (key, value) in values {
-            try UserDefaults.standard.set(value.decoded(), forKey: key)
+    @MainActor func restoreStoredValues(_ values: [String: BackupPropertyListValue],
+                                        into defaults: UserDefaults = .standard) throws -> Int {
+        let favorites = PenFavoriteMealStore.storageKey
+        if let archive = values[favorites] {
+            try PenFavoriteMealStore(defaults: defaults).restoreMissing(from: archive.decoded())
+        }
+        for (key, value) in values where key != favorites {
+            try defaults.set(value.decoded(), forKey: key)
         }
         return values.count
     }

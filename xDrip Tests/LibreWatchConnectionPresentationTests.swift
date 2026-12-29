@@ -4,6 +4,22 @@ import XCTest
 final class LibreWatchConnectionPresentationTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testOnlyNewLibreTakeoverShowsTemporaryBigNumberAndKeepsChosenPage() {
+        let start = WatchAppPage.showsTakeover(from: .releasingToWatch, to: .watch, current: false)
+        XCTAssertTrue(start)
+        XCTAssertEqual(WatchAppPage.visible(preferred: 1, duringTakeover: start), .bigNumber)
+        let returned = WatchAppPage.showsTakeover(from: .releasingToPhone, to: .iphone, current: start)
+        XCTAssertEqual(WatchAppPage.visible(preferred: 1, duringTakeover: returned), .agp)
+        for previous in [LibreWatchOwnership.watch, .recovery, .releasingToPhone] {
+            let afterSwipe = WatchAppPage.showsTakeover(from: previous, to: .watch, current: false)
+            XCTAssertFalse(afterSwipe)
+            XCTAssertEqual(WatchAppPage.visible(preferred: 0, duringTakeover: afterSwipe), .main)
+            XCTAssertEqual(WatchAppPage.visible(preferred: 1, duringTakeover: afterSwipe), .agp)
+        }
+        XCTAssertEqual(WatchAppPage.visible(preferred: 4, duringTakeover: false), .main)
+        XCTAssertEqual(WatchAppPage.visible(preferred: 2, duringTakeover: false), .bigNumber)
+    }
+
     func testOlderPhoneAndStaleCapabilityCannotArmNewWatchTakeover() {
         let session = UUID()
         let marker = LibrePhoneReturnCheck.capability(session: session, revision: 23)

@@ -40,12 +40,12 @@ struct RootHomeRepeatMeal {
         meal = load()
     }
 
-    /// Use the same first named choice as the calculator. Its ranked alternatives
-    /// already exclude yesterday's match and take time of day and frequency into account.
+    /// Prefer the usual time-of-day choice. Fall back to an eligible named
+    /// shortcut if there is no ranked match in the existing meal cache.
     @MainActor static func candidate(in model: PenDoseCalculatorViewModel, at now: Date) -> YesterdayMealShortcut? {
         guard model.storageGateState == .ready else { return nil }
         model.refreshYesterdayMeal(now: now)
-        return ([model.yesterdayMeal].compactMap { $0 } + model.suggestedMeals).first {
+        return ([model.rankedHomeMeal(at: now), model.yesterdayMeal].compactMap { $0 } + model.suggestedMeals).first {
             MealPlanMetadata.displayName($0.mealName) != nil && $0.originalMealUUID?.isEmpty == false &&
                 !$0.objectID.isTemporaryID && $0.kind != .fast && $0.grams > 0 && $0.grams <= 500
         }
@@ -1313,6 +1313,8 @@ final class RootHomeStateModel: ObservableObject {
     }
 
     private var followerConnectionIsRecent: Bool {
+        if UserDefaults.standard.followerDataSourceType == .nightscout,
+           NightscoutConnectionStatus.lastAttemptFailed() { return false }
         guard let lastConnection = UserDefaults.standard.timeStampOfLastFollowerConnection else { return false }
 
         return lastConnection > Date().addingTimeInterval(-Double(UserDefaults.standard.followerDataSourceType.secondsUntilFollowerDisconnectWarning))

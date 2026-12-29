@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { readFileSync, statSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import relay from "./relay.mjs";
 
@@ -16,11 +17,25 @@ function limiter() {
   };
 }
 
-export function listen({ RELAY_TOKEN, OPENAI_API_KEY, RELAY_CONTAINER }, port = 8787) {
+// Optional read-only producer snapshot, prepared offline. A client cannot
+// choose the file, the issuer or an address to be fetched by this process.
+function readCatalog(path) {
+  if (!path) return undefined;
+  const file = statSync(path);
+  if (!file.isFile() || file.size > 2_000_000) throw new Error("Invalid producer snapshot");
+  const catalog = JSON.parse(readFileSync(path, "utf8"));
+  if (!Number.isSafeInteger(catalog?.fetchedAt) || !Array.isArray(catalog.pages) ||
+      catalog.pages.length > 2000) throw new Error("Invalid producer snapshot");
+  return catalog;
+}
+
+export function listen({ RELAY_TOKEN, OPENAI_API_KEY, RELAY_CONTAINER, MEAL_MANUFACTURERS, MEAL_PUBLIC_BRANDS,
+                         MEAL_PHOTO_MODEL, MEAL_LOOKUP_MODEL, MEAL_CATALOG_FILE, MEAL_DEPTH_TRIAL }, port = 8787) {
   if (typeof RELAY_TOKEN !== "string" || !/^[a-fA-F0-9]{64}$/.test(RELAY_TOKEN) ||
       typeof OPENAI_API_KEY !== "string" || !/^[!-~]+$/.test(OPENAI_API_KEY) ||
       OPENAI_API_KEY === RELAY_TOKEN) throw new Error("Missing or invalid server configuration");
-  const env = { RELAY_TOKEN, OPENAI_API_KEY, ASSIST_LIMITER: limiter() };
+  const env = { RELAY_TOKEN, OPENAI_API_KEY, MEAL_MANUFACTURERS, MEAL_PUBLIC_BRANDS, MEAL_PHOTO_MODEL, MEAL_LOOKUP_MODEL,
+    MEAL_DEPTH_TRIAL, MEAL_CATALOG: readCatalog(MEAL_CATALOG_FILE), ASSIST_LIMITER: limiter() };
   const server = createServer({
     headersTimeout: 5_000, requestTimeout: 15_000, connectionsCheckingInterval: 1000,
     maxHeaderSize: 8192, joinDuplicateHeaders: true
@@ -36,7 +51,8 @@ export function listen({ RELAY_TOKEN, OPENAI_API_KEY, RELAY_CONTAINER }, port = 
     try {
       const headers = new Headers();
       for (const key of ["authorization", "content-type", "content-length", "content-encoding",
-                         "x-meal-portions", "x-meal-products", "x-meal-estimates", "x-meal-lookup", "x-meal-request-id"]) {
+                         "x-meal-portions", "x-meal-products", "x-meal-estimates", "x-meal-lookup",
+                         "x-meal-version", "x-meal-request-id", "x-meal-depth-trial"]) {
         if (req.headers[key] !== undefined) headers.set(key, req.headers[key]);
       }
       // The TLS proxy overwrites X-Forwarded-Proto. Never construct a URL from Host.
@@ -49,6 +65,8 @@ export function listen({ RELAY_TOKEN, OPENAI_API_KEY, RELAY_CONTAINER }, port = 
       if (response.headers.get("x-meal-products") === "1") res.setHeader("X-Meal-Products", "1");
       if (response.headers.get("x-meal-estimates") === "1") res.setHeader("X-Meal-Estimates", "1");
       if (response.headers.get("x-meal-lookup") === "1") res.setHeader("X-Meal-Lookup", "1");
+      if (response.headers.get("x-meal-version") === "2") res.setHeader("X-Meal-Version", "2");
+      if (response.headers.get("x-meal-depth-trial") === "1") res.setHeader("X-Meal-Depth-Trial", "1");
       res.end(await response.text());
     } catch { reject(502); }
   });

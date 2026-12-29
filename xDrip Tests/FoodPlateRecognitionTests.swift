@@ -1,5 +1,6 @@
 import XCTest
 import CoreGraphics
+import Vision
 @testable import xdrip
 
 final class FoodPlateRecognitionTests: XCTestCase {
@@ -111,6 +112,19 @@ final class FoodPlateRecognitionTests: XCTestCase {
         XCTAssertNotNil(FoodPlateRecognition.sharingBlock(faceCount: nil, possibleDocument: false))
         XCTAssertTrue(FoodPlateRecognition.sharingBlock(faceCount: 1, possibleDocument: false)?.contains("ansigt") == true)
         XCTAssertTrue(FoodPlateRecognition.sharingBlock(faceCount: 0, possibleDocument: true)?.contains("dokument") == true)
+    }
+
+    func testFailedOrIncompleteVisionPrivacyChecksBlockSharing() {
+        let failed = FoodPlateRecognition.privacyBlock { requests in
+            XCTAssertEqual(requests.count, 2)
+            XCTAssertTrue(requests.contains { $0 is VNDetectFaceRectanglesRequest })
+            XCTAssertTrue(requests.contains { $0 is VNClassifyImageRequest })
+            throw NSError(domain: VNErrorDomain, code: VNErrorCode.internalError.rawValue)
+        }
+        XCTAssertNotNil(failed)
+        // A handler returning without both results is not an all-clear.
+        XCTAssertNotNil(FoodPlateRecognition.privacyBlock { _ in })
+        XCTAssertNotNil(FoodPlateRecognition.privacyBlock { _ in throw CancellationError() })
     }
 
     func testScreenshotsAndDocumentsArePrivacySignalsIndependentOfFoodName() {
