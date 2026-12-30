@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4423:start -->
+### TestFlight 7.1.1 (4423)
+
+- Kildecommit og tag: `a2ca4188f01f647a0e3e7121a0ed4f7a2125a1d9` / `testflight-7.1.1-4423`.
+- Tests: 2697/2697 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2026-12-30T10:56:04.586477+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/df0961d2-e4f1-4d0e-a17e-2a1df942b97b).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4423:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Gennemgang efter 4422 · 30. december 2026
 
 - Alarmvalg samler Akut høj og hurtig stigning i samme besked, når begge er relevante. Meget lav og hurtigt fald følger samme princip. Kun medsendte tendenser deler leveringskvittering og gentagelsesfrist. Der er ingen ændringer i alarmgrænser, doseringsformler eller Bluetooth-modtagelse.
