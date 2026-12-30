@@ -71,20 +71,111 @@ struct NightscoutHistoricalQueue: Codable {
     private(set) var entries: [Entry] = []
 
     mutating func enqueue(_ entry: Entry, now: Date) {
+        enqueue([entry], now: now)
+    }
+
+    /// Keep the last revision of each local ID. Preserve insertion order for equal timestamps
+    /// and sort just once, even when a Watch reconnect delivers an entire week of history.
+    mutating func enqueue(_ batch: [Entry], now: Date) {
+        var lastIndex: [String: Int] = [:]
+        for (index, row) in batch.enumerated() { lastIndex[row.id] = index }
+        entries.removeAll { lastIndex[$0.id] != nil }
+        for (index, row) in batch.enumerated() where lastIndex[row.id] == index {
+            entries.append(row)
+        }
         prune(at: now)
-        entries.removeAll { $0.id == entry.id }
-        guard now.timeIntervalSince(entry.measuredAt) <= 7 * 24 * 3600 else { return }
-        entries.append(entry)
         entries.sort { $0.measuredAt < $1.measuredAt }
         if entries.count > 10_080 { entries.removeFirst(entries.count - 10_080) }
     }
 
     mutating func confirm(_ confirmed: [Entry]) {
-        entries.removeAll { confirmed.contains($0) }
+        let receipts = Dictionary(grouping: confirmed, by: \.id)
+        entries.removeAll { receipts[$0.id]?.contains($0) == true }
     }
 
     mutating func prune(at now: Date) {
         entries.removeAll { now.timeIntervalSince($0.measuredAt) > 7 * 24 * 3600 }
+    }
+}
+
+/// Immutable on the Core Data queue. Neither an acknowledgement nor an older GET can
+/// commit a different local revision, even if a legacy editor omitted modifiedAt.
+private struct NightscoutTreatmentRevision: Equatable {
+    let objectID: NSManagedObjectID
+    let localID: String?
+    let sourceID: String?
+    let id: String
+    let modifiedAt: Date?
+    let date: Date
+    let type: TreatmentType
+    let value: Double
+    let secondary: Double
+    let writer: String?
+    let notes: String?
+    let event: String?
+    let meal: String?
+    let mealKind: String?
+    let duration: Double?
+    let deleted: Bool
+    let uploaded: Bool
+
+    init(_ row: TreatmentEntry) {
+        objectID = row.objectID
+        localID = row.localTreatmentUUID
+        sourceID = row.careLinkSourceIdentifier
+        id = row.id
+        modifiedAt = row.modifiedAt
+        date = row.date
+        type = row.treatmentType
+        value = row.value
+        secondary = row.valueSecondary
+        writer = row.enteredBy
+        notes = row.notes
+        event = row.nightscoutEventType
+        meal = row.plannedMealStateRaw
+        mealKind = row.mealKindRaw
+        duration = row.carbohydrateDurationMinutes?.doubleValue
+        deleted = row.treatmentdeleted
+        uploaded = row.uploaded
+    }
+
+    func stillOwns(_ row: TreatmentEntry) -> Bool {
+        // The first edit of a legacy local object may assign its previously missing UUID.
+        // That is a new revision of the same Core Data object, not another insertion.
+        row.permitsNightscoutExport && row.objectID == objectID && (localID == nil || row.localTreatmentUUID == localID) &&
+            row.careLinkSourceIdentifier == sourceID && row.id == id
+    }
+
+    func isCurrent(_ row: TreatmentEntry) -> Bool {
+        stillOwns(row) && self == NightscoutTreatmentRevision(row)
+    }
+}
+
+/// Keep the exact transmitted fields for correlating server-assigned IDs, including
+/// conversions and private annotations which are intentionally absent from the wire.
+private struct NightscoutTreatmentPost {
+    let row: TreatmentEntry
+    let revision: NightscoutTreatmentRevision
+    let payload: [String: Any]
+    let expected: TreatmentNSResponse?
+
+    init(_ row: TreatmentEntry, formatter: DateFormatter) {
+        self.row = row
+        revision = NightscoutTreatmentRevision(row)
+        payload = row.dictionaryRepresentationForNightscoutUpload(reuseDateFormatter: formatter)
+        var document = payload
+        document["_id"] = "pending"
+        document["created_at"] = document["eventTime"]
+        expected = TreatmentNSResponse.fromNightscout(dictionary: document as NSDictionary).first
+    }
+
+    func matches(_ response: TreatmentNSResponse, directReply: Bool) -> Bool {
+        guard let expected else { return false }
+        return (response.enteredBy == expected.enteredBy || (directReply && response.enteredBy == nil)) &&
+            response.eventType == expected.eventType && response.value == expected.value &&
+            (response.valueSecondary ?? 0) == (expected.valueSecondary ?? 0) &&
+            response.notes == expected.notes &&
+            response.createdAt.toMillisecondsAsInt64() == expected.createdAt.toMillisecondsAsInt64()
     }
 }
 
@@ -136,6 +227,10 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
 
         var isCurrent: Bool {
             matchesSelectedSite && UserDefaults.standard.dataFlowPolicy.importsTreatmentsFromNightscout
+        }
+
+        var canExport: Bool {
+            matchesSelectedSite && siteURL != nil && UserDefaults.standard.dataFlowPolicy.exportsTreatmentsToNightscout
         }
     }
     
@@ -247,16 +342,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     /// This closes the short window between starting the request and persisting its success.
     private var libreLinkUpSensorStartUploadInFlight: Date?
     
-    /// - when was the sync of treatments with Nightscout started.
-    /// - if nil then there's no sync running
-    /// - if not nil then the value tells when nightscout sync was started, without having finished (otherwise it should be nil)
-    private var nightscoutSyncStartTimeStamp: Date?
-    
-    /// if nightscoutSyncStartTimeStamp is not nil, and more than this TimeInterval from now, then we can assume nightscout sync has failed during a previous attempt
-    ///
-    /// normally nightscoutSyncStartTimeStamp should be nil if it failed, but it could be due to a coding error that the value is not reset to nil
-    private let maxDurationNightscoutSync = TimeInterval(minutes: 1)
-    
+    /// One writer owns the entire pass, including slow HTTP requests and exact-ID lookups.
+    /// A wall-clock timeout here could start a second POST before the first receipt returns.
+    private var treatmentSyncTask: Task<Void, Never>?
+    private var postingTreatmentIDs = Set<NSManagedObjectID>()
+
     /// a sync may have started, and while running, the user may have created a new treatment. In that case, a sync will not be restarted, but wait till the previous is finished. This variable is used to verify if a new sync is required after having finished one
     ///
     /// Must be read/written in main thread !!
@@ -373,10 +463,14 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
               shouldAllowNightscoutBgPostProcessingWrites()
         else { return }
 
+        let source = TreatmentDownloadSource()
         var remainingNotesToDelete = notesToDelete
 
         func uploadNewNote() {
-            uploadTreatmentsToNightscout(treatmentsToUpload: [noteToUpload]) { nightscoutResult in
+            guard source.canExport, noteToUpload.permitsNightscoutExport,
+                  !noteToUpload.treatmentdeleted, !noteToUpload.uploaded, noteToUpload.id.isEmpty,
+                  !postingTreatmentIDs.contains(noteToUpload.objectID) else { return }
+            postTreatments([NightscoutTreatmentPost(noteToUpload, formatter: Date.ISODateFormatter())]) { nightscoutResult in
                 if !nightscoutResult.successFull() {
                     UserDefaults.standard.nightscoutSyncRequired = true
                 }
@@ -384,6 +478,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         }
 
         func deleteNextNote() {
+            guard source.canExport else { return }
             guard let noteToDelete = remainingNotesToDelete.first else {
                 uploadNewNote()
                 return
@@ -391,14 +486,12 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
 
             remainingNotesToDelete.removeFirst()
 
-            guard noteToDelete.id != TreatmentEntry.EmptyId && noteToDelete.id.count > 0 else {
-                noteToDelete.uploaded = true
-                coreDataManager.saveChanges()
+            guard !noteToDelete.id.isEmpty, noteToDelete.treatmentdeleted, !noteToDelete.uploaded else {
                 deleteNextNote()
                 return
             }
 
-            deleteTreatmentAtNightscout(treatmentToDelete: noteToDelete) { nightscoutResult in
+            writeTreatment(noteToDelete) { nightscoutResult in
                 DispatchQueue.main.async {
                     if !nightscoutResult.successFull() {
                         UserDefaults.standard.nightscoutSyncRequired = true
@@ -534,12 +627,14 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         let eligibleIDs = Set(context.filter(minimumTimeBetweenTwoReadingsInMinutes: cadence,
             lastConnectionStatusChangeTimeStamp: nil, timeStampLastProcessedBgReading: nil).map(\.id))
         let formatter = Date.ISODateFormatter()
+        var batch = [NightscoutHistoricalQueue.Entry]()
         for reading in bgReadings where reading.isValidForDownstream {
             guard eligibleIDs.contains(reading.id), !NightscoutImportService.isImportedBgReadingID(reading.id),
                   let payload = try? JSONSerialization.data(withJSONObject: reading.dictionaryRepresentationForNightscoutUpload(reuseDateFormatter: formatter), options: .sortedKeys)
             else { continue }
-            queue.enqueue(.init(id: reading.id, measuredAt: reading.timeStamp, payload: payload), now: Date())
+            batch.append(.init(id: reading.id, measuredAt: reading.timeStamp, payload: payload))
         }
+        queue.enqueue(batch, now: Date())
         saveHistoricalQueue(queue)
         drainHistoricalBgReadings()
     }
@@ -629,12 +724,14 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     @MainActor private func revisePendingHistoricalReadings(_ replacements: [BgReadingReplacementPayload]) {
         guard var queue = loadHistoricalQueue(), !queue.entries.isEmpty else { return }
         let pendingIDs = Set(queue.entries.map(\.id))
+        var batch = [NightscoutHistoricalQueue.Entry]()
         for reading in replacements where pendingIDs.contains(reading.id) {
             guard let payload = try? JSONSerialization.data(
                 withJSONObject: reading.dictionaryRepresentationForNightscoutUpload, options: .sortedKeys)
             else { continue }
-            queue.enqueue(.init(id: reading.id, measuredAt: reading.timeStamp, payload: payload), now: Date())
+            batch.append(.init(id: reading.id, measuredAt: reading.timeStamp, payload: payload))
         }
+        queue.enqueue(batch, now: Date())
         saveHistoricalQueue(queue)
     }
 
@@ -873,186 +970,90 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         }
         
         pendingForegroundSync = false
-        // Global throttle: do not allow sync more often than the minimum interval
-        if let last = lastActualSyncTime, Date().timeIntervalSince(last) < ConstantsNightscout.minimiumTimeBetweenTwoTreatmentSyncsInSeconds {
+        guard UserDefaults.standard.nightscoutEnabled, UserDefaults.standard.nightscoutUrl != nil else { return }
+        guard treatmentSyncTask == nil else {
+            nightscoutSyncRequired = true
+            return
+        }
+        if let last = lastActualSyncTime,
+           Date().timeIntervalSince(last) < ConstantsNightscout.minimiumTimeBetweenTwoTreatmentSyncsInSeconds {
+            scheduleNightscoutSyncRelaunch()
             return
         }
 
-        // Only update lastActualSyncTime after a real sync is about to start
         lastActualSyncTime = Date()
-
-        // check that Nightscout is enabled
-        // and nightscoutURL exists
-        guard UserDefaults.standard.nightscoutEnabled, UserDefaults.standard.nightscoutUrl != nil else { return }
-        
+        nightscoutSyncRequired = false
+        UserDefaults.standard.nightscoutSyncRequired = false
         updateProfile()
-        
         updateDeviceStatus()
-        
-        // if sync already running, then set nightscoutSyncRequired to true
-        // sync is running already, once stopped it will rerun
-        if let nightscoutSyncStartTimeStamp = nightscoutSyncStartTimeStamp {
-            if Date().timeIntervalSince(nightscoutSyncStartTimeStamp) < maxDurationNightscoutSync {
-                // Coalesce multiple relaunch requests within same active sync window
-                trace("in syncWithNightscout, previous sync still running. Marking required = true for coalesced relaunch", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug)
-                nightscoutSyncRequired = true
-                
-                return
+        let source = TreatmentDownloadSource()
+        treatmentSyncTask = Task { @MainActor in
+            defer {
+                self.treatmentSyncTask = nil
+                self.didUpdateProfileDuringLastSync = false
+                self.didUpdateDeviceStatusDuringLastSync = false
+                if self.nightscoutSyncRequired { self.scheduleNightscoutSyncRelaunch() }
             }
-        }
-        
-        // set nightscoutSyncStartTimeStamp to now, because nightscout sync will start
-        nightscoutSyncStartTimeStamp = Date()
-        
-        /// to keep track if one of the downloads resulted in creation or update of treatments
-        var treatmentsLocallyCreatedOrUpdated = false
-        
-        // get the latest treatments from the last maxTreatmentsDaysToUpload days
-        // this includes treatments in with treatmentDeleted = true
-        let treatmentsToSync = treatmentEntryAccessor.getLatestTreatmentsForNightscout(limit: ConstantsNightscout.maxTreatmentsToUpload)
-        
-        // **************************************************************************************************
-        // start with uploading treatments that are in status not uploaded and have no id yet (ie never uploaded to NS before) - and off course not deleted
-        // **************************************************************************************************
-        trace("in syncWithNightscout, calling uploadTreatmentsToNightscout", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug)
-        
-        uploadTreatmentsToNightscout(treatmentsToUpload: treatmentsToSync.filter { treatment in !treatment.isHealthKitImported && !treatment.isWatchLocalOnly && treatment.id == TreatmentEntry.EmptyId && !treatment.uploaded && !treatment.treatmentdeleted }) { nightscoutResult in
-            
-            trace("in syncWithNightscout, uploadTreatmentsToNightscout result = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, nightscoutResult.description())
-            
-            // possibly not running on main thread here
-            DispatchQueue.main.async {
-                // *********************************************************************
-                // update treatments to nightscout
-                // now filter on treatments that are in status not uploaded and have an id. These are treatments are already uploaded but need update @ Nightscout
-                // *********************************************************************
-                
-                // create new array of treatmentEntries to update - they will be processed one by one, a processed element is removed from treatmentsToUpdate
-                var treatmentsToUpdate = treatmentsToSync.filter { treatment in !treatment.isHealthKitImported && !treatment.isWatchLocalOnly && treatment.id != TreatmentEntry.EmptyId && !treatment.uploaded && !treatment.treatmentdeleted }
-                
-                if treatmentsToUpdate.count > 0 {
-                    trace("in syncWithNightscout, uploadTreatmentsToNightscout, there are %{public}@ treatments to be updated", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, treatmentsToUpdate.count.description)
-                }
-                
-                // function to update the treatments one by one, it will call itself after having updated an entry, to process the next entry or to proceed with the next step in the sync process
-                func updateTreatment() {
-                    if let treatmentToUpdate = treatmentsToUpdate.first {
-                        // remove the treatment from the array, so it doesn't get processed again next run
-                        treatmentsToUpdate.removeFirst()
-                        
-                        trace("in updateTreatment, calling updateTreatmentToNightscout", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info)
-                        
-                        self.updateTreatmentToNightscout(treatmentToUpdate: treatmentToUpdate, completionHandler: { nightscoutResult in
-                            
-                            trace("in updateTreatment, updateTreatmentToNightscout result = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, nightscoutResult.description())
-                            
-                            // by calling updateTreatment(), the next treatment to update will be processed, or go to the next step in the sync process
-                            // better to start in main thread
-                            DispatchQueue.main.async {
-                                updateTreatment()
-                            }
-                        })
-                        
-                    } else {
-                        // *********************************************************************
-                        // download treatments from nightscout
-                        // *********************************************************************
-                        trace("in updateTreatment, calling getLatestTreatmentsNSResponses", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug)
-                        
-                        let treatmentDownloadSource = TreatmentDownloadSource()
-                        self.getLatestTreatmentsNSResponses(treatmentsToSync: treatmentsToSync) { nightscoutResult in
-                            
-                            trace("in updateTreatment, getLatestTreatmentsNSResponses result = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, nightscoutResult.description())
-                            
-                            // if there's treatments created or updated, then set treatmentsLocallyCreatedOrUpdated to true
-                            treatmentsLocallyCreatedOrUpdated = nightscoutResult.amountOfNewOrUpdatedTreatments() > 0
-                            
-                            DispatchQueue.main.async {
-                                guard treatmentDownloadSource.matchesSelectedSite else {
-                                    // Do not continue this old source's sync by deleting treatments
-                                    // on the newly selected server. A later sync uses its own snapshot.
-                                    self.nightscoutSyncStartTimeStamp = nil
-                                    return
-                                }
-                                // *********************************************************************
-                                // delete treatments
-                                // *********************************************************************
-                                // create new array of treatmentEntries to delete - they will be processed one by one, a processed element is removed from treatmentsToDelete
-                                var treatmentsToDelete = treatmentsToSync.filter { treatment in !treatment.isHealthKitImported && !treatment.isWatchLocalOnly && treatment.treatmentdeleted && !treatment.uploaded }
-                                
-                                if treatmentsToDelete.count > 0 {
-                                    trace("in updateTreatment, there are %{public}@ treatments to be deleted", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, treatmentsToDelete.count.description)
-                                }
-                                
-                                // function to delete the treatments one by one, it will call itself after having deleted an entry, to process the next entry or to proceed with the next step in the sync process
-                                func deleteTreatment() {
-                                    if let treatmentToDelete = treatmentsToDelete.first {
-                                        // remove the treatment from the array, so it doesn't get processed again next run
-                                        treatmentsToDelete.removeFirst()
-                                        
-                                        trace("in deleteTreatment, calling deleteTreatmentAtNightscout", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info)
-                                        
-                                        self.deleteTreatmentAtNightscout(treatmentToDelete: treatmentToDelete, completionHandler: { nightscoutResult in
-                                            
-                                            trace("in deleteTreatment, deleteTreatmentAtNightscout result = %{public}@", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, nightscoutResult.description())
-                                            
-                                            // by calling deleteTreatment(), the next treatment to delete will be processed, or go to the next step in the sync process
-                                            // better to start in main thread
-                                            DispatchQueue.main.async {
-                                                // if delete was successful, then also uploaded attribute is changed in the treatment object, savechangesis required
-                                                if nightscoutResult.successFull() {
-                                                    self.coreDataManager.saveChanges()
-                                                }
-                                                
-                                                deleteTreatment()
-                                            }
-                                        })
-                                        
-                                    } else {
-                                        if treatmentsLocallyCreatedOrUpdated {
-                                            UserDefaults.standard.nightscoutTreatmentsUpdateCounter = UserDefaults.standard.nightscoutTreatmentsUpdateCounter + 1
-                                        }
-                                        
-                                        // this sync session has finished, set nightscoutSyncStartTimeStamp to nil
-                                        self.nightscoutSyncStartTimeStamp = nil
-                                        self.lastSyncHadChanges = treatmentsLocallyCreatedOrUpdated || self.didUpdateProfileDuringLastSync || self.didUpdateDeviceStatusDuringLastSync
-                                        self.didUpdateProfileDuringLastSync = false
-                                        self.didUpdateDeviceStatusDuringLastSync = false
-                                        
-                                        // ********************************************************************************************
-                                        // next step in the sync process
-                                        // sync again if necessary (user may have created or updated treatments while previous sync was running)
-                                        // ********************************************************************************************
-                                        if self.nightscoutSyncRequired {
-                                            // set to false to avoid it starts again after having restarted it (unless off course it's set to true in another place by the time the sync has finished
-                                            self.nightscoutSyncRequired = false
-                                            // Schedule relaunch on main after short delay to avoid immediate recursion and allow UI/main-thread breathing room
-                                            trace("in deleteTreatment, relaunching nightscoutsync (coalesced)", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug)
-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak manager = self] in
-                                                manager?.syncWithNightscout()
-                                            }
-                                        }
-                                    }
-                                }
-                                
-                                // call the function delete Treatment a first time
-                                // it will call itself per Treatment to be deleted at Nightscout, or, if there aren't any to delete, it will continue with the next step
-                                deleteTreatment()
-                            }
-                        }
-                    }
-                }
-                
-                // call the function update Treatment a first time
-                // it will call itself per Treatment to be updated at Nightscout, or, if there aren't any to update, it will continue with the next step
-                updateTreatment()
-                
-                // force the flag back to false to prevent the sync from stalling
-                UserDefaults.standard.nightscoutSyncRequired = false
-            }
+            guard source.canExport else { return }
+            let changes = await self.synchronizeTreatments(source: source)
+            guard source.matchesSelectedSite else { return }
+            if changes > 0 { UserDefaults.standard.nightscoutTreatmentsUpdateCounter += 1 }
+            self.lastSyncHadChanges = changes > 0 || self.didUpdateProfileDuringLastSync || self.didUpdateDeviceStatusDuringLastSync
         }
     }
-    
+
+    @MainActor func waitForTreatmentSync() async {
+        await treatmentSyncTask?.value
+    }
+
+    /// Keep imports independent of the outbox limit. Fetch another page only after the
+    /// previous page has been processed. Failed rows remain pending for the next pass.
+    @MainActor private func synchronizeTreatments(source: TreatmentDownloadSource) async -> Int {
+        let limit = ConstantsNightscout.maxTreatmentsToUpload
+        var deferred = [TreatmentEntry]()
+        var written = Set<NSManagedObjectID>()
+        var uncertain = [NightscoutTreatmentPost]()
+        while source.canExport {
+            guard let page = try? treatmentEntryAccessor.pendingNightscoutTreatments(limit: limit, excluding: deferred),
+                  !page.isEmpty else { break }
+            let formatter = Date.ISODateFormatter()
+            let posts = page.filter {
+                $0.permitsNightscoutExport && $0.id.isEmpty && !$0.treatmentdeleted && !postingTreatmentIDs.contains($0.objectID)
+            }.map { NightscoutTreatmentPost($0, formatter: formatter) }
+            if !posts.isEmpty {
+                let succeeded: Bool = await withCheckedContinuation { continuation in
+                    self.postTreatments(posts) { result in continuation.resume(returning: result.successFull()) }
+                }
+                guard source.canExport else { return 0 }
+                uncertain += posts.filter { $0.revision.stillOwns($0.row) }
+                if !succeeded { break }
+            }
+            // A POST may already have returned an ID for an edited or deleted row.
+            // Send that newer state as a PUT/DELETE, never as a second insertion.
+            for row in page where row.permitsNightscoutExport && !row.uploaded && !row.id.isEmpty {
+                guard source.canExport else { return 0 }
+                let _: NightscoutResult = await withCheckedContinuation { continuation in
+                    self.writeTreatment(row) { continuation.resume(returning: $0) }
+                }
+            }
+            for row in page where !row.isDeleted && row.managedObjectContext != nil {
+                if row.uploaded { written.insert(row.objectID) }
+                else { deferred.append(row) }
+            }
+            if page.count < limit { break }
+        }
+        guard source.canExport else { return 0 }
+        // Never undo a successful write using a stale read-after-write response.
+        let recent = treatmentEntryAccessor.getLatestTreatmentsForNightscout(limit: limit)
+            .filter { !written.contains($0.objectID) }
+        let result: NightscoutResult = await withCheckedContinuation { continuation in
+            self.downloadTreatments(treatmentsToSync: recent, uncertainPosts: uncertain) {
+                continuation.resume(returning: $0)
+            }
+        }
+        return result.amountOfNewOrUpdatedTreatments()
+    }
+
     /// Exact, typed deletions are reserved for explicit user actions. A successful response
     /// with an unknown count is not reported as zero and must never trigger a broader retry.
     @MainActor private func deleteBgReadingEntriesAtNightscout(timeStamps: [Date], expectedSite: String?, expectedPort: Int) async -> Bool {
@@ -1091,8 +1092,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             nightscoutSyncRequired = true
             return
         }
-        // If a relaunch is already scheduled or we've relaunched very recently, skip.
-        if relaunchScheduled || Date().timeIntervalSince(lastRelaunchAt) < relaunchDebounceInterval {
+        if treatmentSyncTask != nil {
+            nightscoutSyncRequired = true
+            return
+        }
+        if relaunchScheduled {
             trace("in scheduleNightscoutSyncRelaunch, skipping (scheduled = %{public}@, sinceLast = %{public}@s)", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, relaunchScheduled.description, String(format: "%.2f", Date().timeIntervalSince(lastRelaunchAt)))
             return
         }
@@ -1104,7 +1108,10 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             trace("in scheduleNightscoutSyncRelaunch, performing relaunch", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug)
             self.syncWithNightscout()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: workItem)
+        let cooldown = ConstantsNightscout.minimiumTimeBetweenTwoTreatmentSyncsInSeconds
+            - Date().timeIntervalSince(lastActualSyncTime ?? .distantPast)
+        let debounce = relaunchDebounceInterval - Date().timeIntervalSince(lastRelaunchAt)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.3, cooldown, debounce), execute: workItem)
     }
 
     @objc private func handleAppDidBecomeActive() {
@@ -1396,6 +1403,11 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     ///     - completionHandler : handler that will be called with the result TreatmentNSResponse array
     ///     - treatmentsToSync : main goal of the function is not to upload, but to download. However the response will be used to verify if it has any of the treatments that has no id yet and also to verify if existing treatments have changed
     func getLatestTreatmentsNSResponses(treatmentsToSync: [TreatmentEntry], completionHandler: @escaping (_ result: NightscoutResult) -> Void) {
+        downloadTreatments(treatmentsToSync: treatmentsToSync, uncertainPosts: [], completionHandler: completionHandler)
+    }
+
+    private func downloadTreatments(treatmentsToSync: [TreatmentEntry], uncertainPosts: [NightscoutTreatmentPost],
+                                    completionHandler: @escaping (NightscoutResult) -> Void) {
         // Nightscout may remain enabled as an export destination while CareLink owns therapy data.
         // In that mode, skipping the GET prevents exported CareLink treatments from immediately
         // returning through a second authoritative import path.
@@ -1404,6 +1416,10 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             completionHandler(.success(0))
             return
         }
+
+        let snapshots = treatmentsToSync.filter(\.permitsNightscoutExport).map { ($0, NightscoutTreatmentRevision($0)) }
+        let pendingIDs = Set(uncertainPosts.map { $0.revision.objectID })
+        let recovery = uncertainPosts + pendingPosts(treatmentsToSync.filter { !pendingIDs.contains($0.objectID) })
 
         // query for treatments older than maxHoursTreatmentsToDownload
         let queries = [URLQueryItem(name: "find[created_at][$gte]", value: String(Date(timeIntervalSinceNow: TimeInterval(hours: -ConstantsNightscout.maxHoursTreatmentsToDownload)).ISOStringFromDate()))]
@@ -1440,8 +1456,9 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                             trace("in getLatestTreatmentsNSResponses, %{public}@ treatments downloaded", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, treatmentNSResponses.count.description)
                         }
                         
+                        let unchanged = snapshots.compactMap { row, snapshot in snapshot.isCurrent(row) ? row : nil }
                         let (amountOfNewTreatments, amountMarkedAsUploaded, amountOfUpdatedTreatments) =
-                            self.reconcileDownloadedTreatments(treatmentNSResponses, against: treatmentsToSync)
+                            self.reconcileDownloadedTreatments(treatmentNSResponses, against: unchanged, recovery: recovery)
                         
                         if amountOfNewTreatments > 0 {
                             trace("in getLatestTreatmentsNSResponses, %{public}@ new treatmentEntries created", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, amountOfNewTreatments.description)
@@ -1464,7 +1481,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                         
                         self.coreDataManager.saveChanges()
                         
-                        self.reconcileRemoteTreatmentDeletions(treatments: treatmentsToSync, downloaded: treatmentNSResponses, isSourceCurrent: { source.isCurrent }, lookup: { remoteID, finished in
+                        self.reconcileRemoteTreatmentDeletions(treatments: unchanged, downloaded: treatmentNSResponses, isSourceCurrent: { source.isCurrent }, lookup: { remoteID, finished in
                             let queries = [URLQueryItem(name: "find[_id]", value: remoteID), URLQueryItem(name: "count", value: "1")]
                             self.performHTTPRequest(path: self.nightscoutTreatmentPath, queries: queries, httpMethod: "GET", treatmentSource: source) { data, result in
                                 // A response from a previous source must not remove current local data.
@@ -1503,7 +1520,9 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     /// - Returns: Decoded response if responseType is provided, otherwise Data
     @discardableResult
     private func nightscoutRequest<T: Decodable>(path: String, queryItems: [URLQueryItem]? = nil, httpMethod: String = "GET", body: Data? = nil, responseType: T.Type? = nil, treatmentSource: TreatmentDownloadSource? = nil) async throws -> T? {
-        if let treatmentSource, !treatmentSource.isCurrent { throw URLError(.cancelled) }
+        if let treatmentSource, !(httpMethod == "DELETE" ? treatmentSource.canExport : treatmentSource.isCurrent) {
+            throw URLError(.cancelled)
+        }
         guard let baseUrl = treatmentSource?.siteURL ?? UserDefaults.standard.nightscoutUrl else {
             throw NSError(domain: "Nightscout", code: 1, userInfo: [NSLocalizedDescriptionKey: "Nightscout URL not set"])
         }
@@ -1542,7 +1561,9 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         let (data, response) = try await urlSession.data(for: request)
         httpStatus = (response as? HTTPURLResponse)?.statusCode
         byteCount = data.count
-        if let treatmentSource, !treatmentSource.isCurrent { throw URLError(.cancelled) }
+        if let treatmentSource, !(httpMethod == "DELETE" ? treatmentSource.canExport : treatmentSource.isCurrent) {
+            throw URLError(.cancelled)
+        }
         guard let httpResponse = response as? HTTPURLResponse, (200 ... 299).contains(httpResponse.statusCode) else {
             throw NSError(domain: "Nightscout", code: 3, userInfo: [NSLocalizedDescriptionKey: "Nightscout request failed"])
         }
@@ -1583,9 +1604,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         }
         // A Nightscout record can have several local components. Check its id only once.
         // Remove only our suffix so hyphens inside a remote UUID remain intact.
-        let grouped = Dictionary(grouping: candidates) { treatment in
-            let id = TreatmentNSResponse.canonicalID(treatment.id, type: treatment.treatmentType)
-            return String(id.dropLast(treatment.treatmentType.idExtension().count))
+        let grouped = Dictionary(grouping: candidates.map { ($0, NightscoutTreatmentRevision($0)) }) {
+            $0.0.nightscoutServerID
         }
         let remoteIDs = grouped.keys.filter { !$0.isEmpty }.sorted()
         var deletedCount = 0
@@ -1609,10 +1629,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                     }
                     if succeeded, let data,
                        let records = try? JSONSerialization.jsonObject(with: data) as? [Any], records.isEmpty {
-                        for treatment in grouped[remoteID] ?? [] {
-                            // The user may have edited or deleted the entry while the request ran.
-                            guard !treatment.isDeleted, !treatment.isHealthKitImported, !treatment.isWatchLocalOnly, treatment.uploaded, !treatment.treatmentdeleted,
-                                  treatment.id == remoteID + treatment.treatmentType.idExtension() else { continue }
+                        for (treatment, snapshot) in grouped[remoteID] ?? [] {
+                            guard snapshot.isCurrent(treatment), treatment.nightscoutServerID == remoteID else { continue }
                             // Keep uploaded true: the remote deletion is confirmed, so no DELETE is queued.
                             treatment.treatmentdeleted = true
                             deletedCount += 1
@@ -2112,73 +2130,25 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         }
     }
     
-    /// Upload treatments to nightscout, receives the JSON response with the asigned id's and sets the id's in Coredata.
-    /// - parameters:
-    ///     - completionHandler : to be called after completion, takes NightscoutResult as argument
-    ///     - treatmentsToUpload : Treatments to upload
-    private func uploadTreatmentsToNightscout(treatmentsToUpload: [TreatmentEntry], completionHandler: @escaping (_ nightscoutResult: NightscoutResult) -> Void) {
-        // Keep the local HealthKit read path separate from the Nightscout write path,
-        // even when this method is called independently of the normal sync filter.
-        let treatmentsToUpload = treatmentsToUpload.filter { !$0.isHealthKitImported && !$0.isWatchLocalOnly }
-        guard treatmentsToUpload.count > 0 else {
-            trace("in uploadTreatmentsToNightscout, no treatments to upload", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug)
-            
-            completionHandler(NightscoutResult.success(0))
-            
-            return
-        }
-        
-        trace("in uploadTreatmentsToNightscout, number of treatments to upload : %{public}@", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, treatmentsToUpload.count.description)
-        
-        // map treatments to dictionaryRepresentation
-        let dateFormatter = Date.ISODateFormatter()
-        let treatmentsDictionaryRepresentation = treatmentsToUpload.map { $0.dictionaryRepresentationForNightscoutUpload(reuseDateFormatter: dateFormatter) }
-        
-        // The responsedata will contain, in serialized json, the treatments ids assigned by the server.
-        uploadDataAndGetResponse(dataToUpload: treatmentsDictionaryRepresentation, httpMethod: nil, path: nightscoutTreatmentPath) { (responseData: Data?, result: NightscoutResult) in
-            
-            // if result of uploadDataAndGetResponse is not success then just return the result without further processing
-            guard result.successFull() else {
-                completionHandler(result)
-                return
-            }
-            
-            do {
-                guard let responseData = responseData else {
-                    trace("in uploadTreatmentsToNightscout, responseData is nil", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info)
-                    
-                    completionHandler(NightscoutResult.failed)
-                    
+    /// Match the receipt to what was sent, not to the current contents of mutable Core Data rows.
+    private func postTreatments(_ posts: [NightscoutTreatmentPost], completionHandler: @escaping (NightscoutResult) -> Void) {
+        let source = TreatmentDownloadSource()
+        let ids = Set(posts.map { $0.revision.objectID })
+        postingTreatmentIDs.formUnion(ids)
+        uploadDataAndGetResponse(dataToUpload: posts.map(\.payload), httpMethod: "POST", path: nightscoutTreatmentPath) { data, result in
+            self.coreDataManager.mainManagedObjectContext.performAndWait {
+                self.postingTreatmentIDs.subtract(ids)
+                guard source.canExport, result.successFull(),
+                      let responses = try? TreatmentNSResponse.arrayFromData(data) else {
+                    completionHandler(.failed)
                     return
                 }
-                
-                // Try to serialize the data
-                if let treatmentNSresponses = try TreatmentNSResponse.arrayFromData(responseData) {
-                    // run in main thread because TreatmenEntry instances are craeted or updated
-                    self.coreDataManager.mainManagedObjectContext.performAndWait {
-                        let amount = self.checkIfUploaded(forTreatmentEntries: treatmentsToUpload, inTreatmentNSResponses: treatmentNSresponses, directReply: true)
-                        
-                        trace("in uploadTreatmentsToNightscout, %{public}@ treatmentEntries uploaded", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .debug, amount.description)
-                        
-                        self.coreDataManager.saveChanges()
-                        
-                        // there's no treatmententries locally created or changed, so the amount in the result is 0
-                        completionHandler(NightscoutResult.success(0))
-                    }
-                    
-                } else {
-                    trace("Nightscout treatment upload returned an unexpected format", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error)
-                    completionHandler(.failed)
-                }
-                
-            } catch {
-                trace("Nightscout upload response could not be decoded", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .error)
-                
-                completionHandler(.failed)
+                let linked = self.acknowledgePosts(posts, responses: responses, directReply: true)
+                completionHandler(self.coreDataManager.saveChanges() ? .success(linked) : .failed)
             }
         }
     }
-    
+
     /// upload latest calibrations to nightscout
     /// - parameters:
     private func uploadCalibrationsToNightscout() {
@@ -2216,140 +2186,58 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         }
     }
     
-    // MARK: - - update Nightscout
-    
-    /// update one single treatment to nightscout
-    /// - parameters:
-    ///     - completionHandler : to be called after completion, takes NightscoutResult as argument
-    ///     - treatmentToUpdate : Treatment to update
-    private func updateTreatmentToNightscout(treatmentToUpdate: TreatmentEntry, completionHandler: @escaping (_ nightscoutResult: NightscoutResult) -> Void) {
-        guard !treatmentToUpdate.isHealthKitImported && !treatmentToUpdate.isWatchLocalOnly else {
-            completionHandler(.success(0))
+    /// A combined Nightscout document is replaced with all surviving components.
+    /// Only delete the whole document when an exact-ID lookup confirms none survive.
+    private func writeTreatment(_ row: TreatmentEntry, completionHandler: @escaping (NightscoutResult) -> Void) {
+        let source = TreatmentDownloadSource()
+        guard source.canExport, row.permitsNightscoutExport, !row.uploaded,
+              !row.nightscoutServerID.isEmpty,
+              let siblings = try? treatmentEntryAccessor.nightscoutComponents(serverID: row.nightscoutServerID),
+              siblings.contains(where: { $0 === row }) else {
+            completionHandler(.failed)
             return
         }
-        trace("in updateTreatmentsToNightscout", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info)
-        
-        // treatmentToUpdate as dictionary
-        var treatmentToUploadToNightscoutAsDictionary = treatmentToUpdate.dictionaryRepresentationForNightscoutUpload()
-        
-        // check if there's other treatmenentries that have the same id and if yes add them to treatmentToUploadToNightscout
-        // filter on items that have treatmentdeleted to false
-        // in case the treatmentToUpdate would not yet have been uploaded to NS, then the id will be an empty string and split will return a zero length array. Check that first
-        var otherTreatmentEntries: [TreatmentEntry] = []
-        let treatmentToUpdateIdSplitted = treatmentToUpdate.id.split(separator: "-")
-        if treatmentToUpdateIdSplitted.count > 0 {
-            otherTreatmentEntries = treatmentEntryAccessor.getTreatments(thatContainId: String(treatmentToUpdateIdSplitted[0])).filter { treatment in !treatment.isHealthKitImported && !treatment.isWatchLocalOnly && !treatment.treatmentdeleted }
-        }
-        
-        // iterate through otherTreatmentEntries with the same starting id (ie id that starts with same string ad treatment to delete)
-        for otherTreatmentEntry in otherTreatmentEntries {
-            // no need to add treatmentToUpdate. This is also in the list otherTreatmentEntries
-            if otherTreatmentEntry.id != treatmentToUpdate.id {
-                switch otherTreatmentEntry.treatmentType {
-                case .Insulin:
-                    treatmentToUploadToNightscoutAsDictionary["insulin"] = otherTreatmentEntry.value
-                case .Carbs:
-                    treatmentToUploadToNightscoutAsDictionary["carbs"] = otherTreatmentEntry.value
-                case .Exercise:
-                    treatmentToUploadToNightscoutAsDictionary["duration"] = otherTreatmentEntry.value
-                case .BgCheck:
-                    treatmentToUploadToNightscoutAsDictionary["glucose"] = otherTreatmentEntry.value
-                    treatmentToUploadToNightscoutAsDictionary["units"] = ConstantsNightscout.mgDlNightscoutUnitString
-                    treatmentToUploadToNightscoutAsDictionary["glucoseType"] = "Finger" + String(!UserDefaults.standard.bloodGlucoseUnitIsMgDl ? ": " + otherTreatmentEntry.value.mgDlToMmolAndToString(mgDl: UserDefaults.standard.bloodGlucoseUnitIsMgDl) + " " + Texts_Common.mmol : "")
-                default:
-                    break
-                }
-            }
-        }
-        
-        uploadDataAndGetResponse(dataToUpload: treatmentToUploadToNightscoutAsDictionary, httpMethod: "PUT", path: nightscoutTreatmentPath) { (_: Data?, nightscoutResult: NightscoutResult) in
+        let revision = NightscoutTreatmentRevision(row)
+        let finished: (Data?, NightscoutResult) -> Void = { _, result in
             self.coreDataManager.mainManagedObjectContext.performAndWait {
-                if nightscoutResult.successFull() {
-                    treatmentToUpdate.uploaded = true
-                    self.coreDataManager.saveChanges()
+                guard source.canExport, result.successFull() else {
+                    completionHandler(.failed)
+                    return
+                }
+                guard revision.isCurrent(row) else {
+                    // A more recent edit or deletion is already persisted with uploaded=false.
+                    if revision.stillOwns(row), !row.uploaded { self.nightscoutSyncRequired = true }
+                    completionHandler(.success(0))
+                    return
+                }
+                row.uploaded = true
+                completionHandler(self.coreDataManager.saveChanges() ? .success(1) : .failed)
+            }
+        }
+
+        let active = siblings.filter { !$0.treatmentdeleted }
+        if let primary = row.treatmentdeleted ? active.first : row {
+            var document = primary.dictionaryRepresentationForNightscoutUpload()
+            for other in active where other !== primary {
+                let component = other.dictionaryRepresentationForNightscoutUpload()
+                for key in ["insulin", "carbs", "glucose", "units", "glucoseType", "duration", "rate", "notes"] {
+                    if let field = component[key] { document[key] = field }
                 }
             }
-            completionHandler(nightscoutResult)
-        }
-    }
-    
-    // MARK: - - delete from Nightscout
-    
-    /// delete one single treatment at nightscout
-    /// - parameters:
-    ///     - completionHandler : to be called after completion, takes NightscoutResult as argument
-    ///     - treatmentToDelete : Treatment to delete
-    private func deleteTreatmentAtNightscout(treatmentToDelete: TreatmentEntry, completionHandler: @escaping (_ nightscoutResult: NightscoutResult) -> Void) {
-        guard !treatmentToDelete.isHealthKitImported && !treatmentToDelete.isWatchLocalOnly else {
-            completionHandler(.success(0))
-            return
-        }
-        trace("in deleteTreatmentAtNightscout", log: oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info)
-        
-        // before deleting, check first if there's treatmenentries that have the same id (id sthat starts with same string) and if yes add them to treatmentToUploadToNightscout
-        // filter on items that have treatmentdeleted to false (except if treatmentToDelete)
-        // check if there's other treatmenentries that have the same id and if yes add them to treatmentToUploadToNightscout
-        // filter on items that have treatmentdeleted to false
-        var otherTreatmentEntries: [TreatmentEntry] = []
-        let treatmentToDeleteIdSplitted = treatmentToDelete.id.split(separator: "-")
-        if treatmentToDeleteIdSplitted.count > 0 {
-            otherTreatmentEntries = treatmentEntryAccessor.getTreatments(thatContainId: String(treatmentToDeleteIdSplitted[0])).filter { treatment in !treatment.isHealthKitImported && !treatment.isWatchLocalOnly && (!treatment.treatmentdeleted || (treatment.treatmentdeleted && treatment.id == treatmentToDelete.id)) }
-        }
-        
-        // if otherTreatmentEntries size > 1, then the treatmentToDelete will not be deleted, but an update will be sent to Nightscout, with the other treatments with same starting id, in this update, and wihtout the treatment to be deleted
-        // as a result, the treatmentToDelete will be deleted at Nightscout
-        if otherTreatmentEntries.count > 1 {
-            // so we won't send a delete, but an update with other (remaining) entries in it
-            // this will represent the update as dictionary
-            var treatmentToUpdateAsDictionary: [String: Any]?
-            
-            // iterate through otherTreatmentEntries with the same starting id (ie id that starts with same string as treatment to delete)
-            for otherTreatmentEntry in otherTreatmentEntries {
-                // no need to add treatmentToDelete.
-                if otherTreatmentEntry.id != treatmentToDelete.id {
-                    // Add another treatment entry when one already exists. Otherwise create it.
-                    if treatmentToUpdateAsDictionary != nil {
-                        treatmentToUpdateAsDictionary?[otherTreatmentEntry.treatmentType.nightscoutFieldname()] = otherTreatmentEntry.value
-                    } else {
-                        treatmentToUpdateAsDictionary = otherTreatmentEntry.dictionaryRepresentationForNightscoutUpload()
-                    }
-                }
-            }
-            
-            // send update to NS
-            if let treatmentToUpdateAsDictionary = treatmentToUpdateAsDictionary {
-                uploadDataAndGetResponse(dataToUpload: treatmentToUpdateAsDictionary, httpMethod: "PUT", path: nightscoutTreatmentPath) { (_: Data?, nightscoutResult: NightscoutResult) in
-                    self.coreDataManager.mainManagedObjectContext.performAndWait {
-                        if nightscoutResult.successFull() {
-                            treatmentToDelete.uploaded = true
-                            self.coreDataManager.saveChanges()
-                        }
-                    }
-                    completionHandler(nightscoutResult)
-                }
+            uploadDataAndGetResponse(dataToUpload: document, httpMethod: "PUT", path: nightscoutTreatmentPath,
+                                     completionHandler: finished)
+        } else {
+            let id = row.nightscoutServerID
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+            guard id != ".", id != "..", id.rangeOfCharacter(from: allowed.inverted) == nil else {
+                completionHandler(.failed)
                 return
             }
+            performHTTPRequest(path: nightscoutTreatmentPath + "/" + id, queries: [], httpMethod: "DELETE",
+                               treatmentSource: source, completionHandler: finished)
         }
-        
-        // there's no other treatmentEntries with the same id, so it's ok to delete it
-        
-        // check that id exists, if not then it's never been uploaded, and so makes no sense to delete
-        guard treatmentToDelete.id != TreatmentEntry.EmptyId && treatmentToDelete.id.count > 0 else {
-            completionHandler(.success(0))
-            return
-        }
-        
-        performHTTPRequest(path: nightscoutTreatmentPath + "/" + treatmentToDelete.id.split(separator: "-")[0], queries: [], httpMethod: "DELETE", completionHandler: { (_: Data?, nightscoutResult: NightscoutResult) in
-            self.coreDataManager.mainManagedObjectContext.performAndWait {
-                if nightscoutResult.successFull() {
-                    treatmentToDelete.uploaded = true
-                    self.coreDataManager.saveChanges()
-                }
-            }
-            completionHandler(nightscoutResult)
-        })
     }
-    
+
     // MARK: - private helper functions
     
     private func testNightscoutCredentials(_ completion: @escaping (_ success: Bool, _ error: Error?) -> Void) {
@@ -2389,7 +2277,9 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         
         // iterate through treatmentEntries
         for treatmentEntry in treatmentEntries {
-            guard !treatmentEntry.isHealthKitImported && !treatmentEntry.isWatchLocalOnly else { continue }
+            guard treatmentEntry.permitsNightscoutExport,
+                  !(treatmentEntry.treatmentdeleted && (treatmentEntry.modifiedAt != nil || treatmentEntry.isAppLocalTreatment))
+            else { continue }
             // only handle treatmentEntries that are already uploaded
             if treatmentEntry.uploaded && treatmentEntry.id != TreatmentEntry.EmptyId {
                 let id = TreatmentNSResponse.canonicalID(treatmentEntry.id, type: treatmentEntry.treatmentType)
@@ -2454,43 +2344,52 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     /// The caller serializes this whole pass on the main managed object context and saves it.
     func reconcileDownloadedTreatments(_ remote: [TreatmentNSResponse], against entries: [TreatmentEntry])
         -> (inserted: Int, acknowledged: Int, updated: Int) {
-        TreatmentNSResponse.resolveExerciseCollisions(in: entries, incomingIDs: Set(remote.map(\.id)))
-        let acknowledged = checkIfUploaded(forTreatmentEntries: entries, inTreatmentNSResponses: remote, directReply: false)
+        reconcileDownloadedTreatments(remote, against: entries, recovery: pendingPosts(entries))
+    }
+
+    private func pendingPosts(_ entries: [TreatmentEntry]) -> [NightscoutTreatmentPost] {
+        let formatter = Date.ISODateFormatter()
+        return entries.filter {
+            $0.permitsNightscoutExport && !$0.uploaded && !$0.treatmentdeleted && $0.id.isEmpty
+        }.map { NightscoutTreatmentPost($0, formatter: formatter) }
+    }
+
+    private func reconcileDownloadedTreatments(_ remote: [TreatmentNSResponse], against entries: [TreatmentEntry],
+                                              recovery: [NightscoutTreatmentPost])
+        -> (inserted: Int, acknowledged: Int, updated: Int) {
+        let existing = entries.filter { !$0.isDeleted && $0.uploaded && !$0.id.isEmpty }
+        TreatmentNSResponse.resolveExerciseCollisions(in: existing, incomingIDs: Set(remote.map(\.id)))
+        let acknowledged = acknowledgePosts(recovery, responses: remote, directReply: false)
         let inserted = newTreatmentsIfRequired(treatmentNSResponses: remote)
-        let updated = checkIfChangedAtNightscout(forTreatmentEntries: entries, inTreatmentNSResponses: remote)
+        let updated = checkIfChangedAtNightscout(forTreatmentEntries: existing, inTreatmentNSResponses: remote)
         return (inserted, acknowledged, updated)
     }
 
-    /// A remote id can acknowledge at most one local treatment and must not already
-    /// belong to another row. Never guess which of two identical treatments it was.
-    private func checkIfUploaded(forTreatmentEntries entries: [TreatmentEntry],
-                                 inTreatmentNSResponses responses: [TreatmentNSResponse], directReply: Bool) -> Int {
-        let pending = entries.filter {
-            !$0.isDeleted && !$0.uploaded && !$0.treatmentdeleted && $0.id == TreatmentEntry.EmptyId &&
-            !$0.isHealthKitImported && !$0.isWatchLocalOnly && ($0.treatmentType != .Carbs || $0.isConfirmedMeal)
-        }
-        guard !pending.isEmpty else { return 0 }
-        var matches: [String: [TreatmentEntry]] = [:]
+    /// Require an unclaimed, one-to-one match. A delayed POST may assign the server ID
+    /// to the same local object but cannot mark a later revision as uploaded.
+    private func acknowledgePosts(_ posts: [NightscoutTreatmentPost], responses: [TreatmentNSResponse], directReply: Bool) -> Int {
+        guard !posts.isEmpty else { return 0 }
+        var matches: [String: [NightscoutTreatmentPost]] = [:]
         var counts: [NSManagedObjectID: Int] = [:]
-        for response in responses where !response.id.isEmpty {
-            let candidates = pending.filter {
-                (response.enteredBy == ($0.enteredBy ?? ConstantsHomeView.applicationName)
-                    || (directReply && response.enteredBy == nil)) && response.matchesTreatmentEntry($0)
-            }
+        for response in responses where response.id.count > response.eventType.idExtension().count {
+            let candidates = posts.filter { $0.matches(response, directReply: directReply) }
             guard !candidates.isEmpty, !treatmentEntryAccessor.existsTreatmentWithId(response.id) else { continue }
             matches[response.id, default: []].append(contentsOf: candidates)
-            for entry in candidates { counts[entry.objectID, default: 0] += 1 }
+            for post in candidates { counts[post.revision.objectID, default: 0] += 1 }
         }
-        var acknowledged = 0
+        var linked = 0
         for (id, candidates) in matches {
-            guard candidates.count == 1, let entry = candidates.first, counts[entry.objectID] == 1 else { continue }
-            entry.id = id
-            entry.uploaded = true
-            acknowledged += 1
+            guard candidates.count == 1, let post = candidates.first, counts[post.revision.objectID] == 1,
+                  post.revision.stillOwns(post.row), !post.row.uploaded else { continue }
+            let unchanged = post.revision.isCurrent(post.row)
+            post.row.id = id
+            post.row.uploaded = unchanged
+            if !unchanged { nightscoutSyncRequired = true }
+            linked += 1
         }
-        return acknowledged
+        return linked
     }
-    
+
     /// filters on treatments that are net yet known, and for those creates a TreatMentEntry
     /// - parameters:
     ///     - treatmentNSResponses : array of TreatmentNSResponse

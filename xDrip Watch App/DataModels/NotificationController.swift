@@ -105,13 +105,22 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
     private var notificationSoundsEnabled = false
     private var readinessQueryGeneration: UInt64 = 0
     private var lastTakeoverReadiness: LibreWatchAlarmReadiness?
+    private var missedTask: Task<Void, Never>?
+    private var replacingMissedID: String?
+    private var missedFailure: String? {
+        didSet {
+            if oldValue != missedFailure {
+                onReadinessWarningChange?(missedFailure ?? lastTakeoverReadiness?.warning)
+            }
+        }
+    }
     private var permissionEvidence = "authorization=unknown:alert=unknown:sound=unknown"
     private var previousReadinessEvidence: [String: String] = [:]
     private var glucoseQueue = WatchGlucoseDeliveryQueue()
     private var mealQuiet = WatchMealQuietStore.load()
     private var mealQuietStorageIsHealthy = WatchMealQuietStore.storageIsHealthy()
-    private var mealQuietSuppressionGeneration: UInt64 = 0
-    private var selectiveSilenceGeneration: UInt64 = 0
+    private var mealQuietSuppressionGeneration: UInt64 { state.mealQuietGeneration ?? 0 }
+    private var selectiveSilenceGeneration: UInt64 { state.selectiveSilenceGeneration ?? 0 }
     private var mealQuietGlucose: Double?
     private var mealQuietMeasuredAt: Date?
     var onMealQuietChange: (() -> Void)?
@@ -164,7 +173,10 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
         reconcileMealQuiet(&updated, at: date)
         persistMealQuiet(updated)
         if let current = mealQuietPeriod {
-            if previous != current { mealQuietSuppressionGeneration &+= 1 }
+            if previous != current {
+                state.beganMealQuiet()
+                LibreWatchAlarmStore.save(state)
+            }
             // Only an ordinary high belongs to this pause. An already played sound
             // cannot be recalled; pending and delivered presentation is best effort.
             let highID = identifier(for: .high)
@@ -416,7 +428,10 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
         switch effect {
         case .ignored: break
         case .cancelScheduled: cancelScheduledAlarms()
-        case .reconcileScheduled: reconcileScheduledMissedAlarm()
+        case .reconcileScheduled:
+            if let candidate = glucoseQueue.takeAfterPermission(), isCurrent(candidate, now: Date()),
+               let next = glucoseQueue.enqueue(candidate) { submit(next) }
+            reconcileScheduledMissedAlarm()
         }
         publishStatus()
         if !wasKnown || previous != readinessRevision { onReadinessChange?() }
@@ -446,7 +461,9 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
     }
 
     func acceptedDirectReading(_ reading: LibreWatchDirectReadingPayload, glucose: Double, at now: Date = Date()) {
-        guard let settings, settings.sessionID == reading.sessionID, notificationsAuthorized else { return }
+        // Even while a cold-start permission query is in flight, a newer sample must
+        // retire an obsolete episode before a notification action can be handled.
+        guard let settings, settings.sessionID == reading.sessionID else { return }
         let prior = state.lastReadingID
         let rule = state.accept(id: reading.id, measuredAt: reading.receivedAt, glucose: glucose,
             settings: settings, delegation: delegation, watchOwnsSensor: watchOwnsSensor, now: now)
@@ -455,12 +472,17 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
         LibreWatchAlarmStore.save(state)
         defer { scheduleMissedIfNeeded(at: now) }
         guard let rule, !mealQuietSuppresses(rule.kind, at: now) else {
+            glucoseQueue.holdForPermission(nil)
             _ = glucoseQueue.enqueue(nil)
             return
         }
         let candidate = WatchGlucoseDeliveryQueue.Candidate(id: reading.id, glucose: glucose,
             measuredAt: reading.receivedAt, settings: settings, rule: rule,
             quietGeneration: mealQuietSuppressionGeneration, silenceGeneration: selectiveSilenceGeneration)
+        guard notificationsAuthorized else {
+            glucoseQueue.holdForPermission(permissionIsKnown ? nil : candidate)
+            return
+        }
         if let next = glucoseQueue.enqueue(candidate) { submit(next) }
     }
 
@@ -481,6 +503,8 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
         let settings = reading.settings
         let now = Date()
         let content = content(for: rule)
+        content.userInfo["libreWatchAlarmEpisode"] = state.episode?.id.uuidString
+        content.userInfo["libreWatchVibrate"] = rule.vibrate
         if rule.kind == .high { content.userInfo["mealQuietGeneration"] = String(reading.quietGeneration) }
         if LibreWatchAlarmSettings.selectivelySilencedKinds.contains(rule.kind) {
             content.userInfo["selectiveSilenceGeneration"] = String(reading.silenceGeneration)
@@ -516,83 +540,153 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
                     until: now.addingTimeInterval(Double(ConstantsAlerts.defaultDelayBetweenAlertsOfSameKindInMinutes) * 60))
                 LibreWatchAlarmStore.save(self.state)
                 self.refreshTakeoverReadiness()
-                #if canImport(WatchKit)
-                if rule.vibrate && !rule.soundEnabled &&
-                    (rule.kind == .veryLow || rule.kind == .missed || !DiscreetAlertPeriod.active()) {
-                    WKInterfaceDevice.current().play(.notification)
-                }
-                #endif
                 self.onSnooze?()
             }
         }
+    }
+
+    private static func pendingEvidence(_ request: UNNotificationRequest) -> LibreWatchAlarmPendingRequest {
+        let info = request.content.userInfo
+        let trigger = request.trigger as? UNTimeIntervalNotificationTrigger
+        return LibreWatchAlarmPendingRequest(identifier: request.identifier,
+            kind: (info["libreWatchAlarmKind"] as? Int).flatMap(LibreWatchAlarmKind.init(rawValue:)),
+            sessionID: info["libreWatchAlarmSession"] as? String,
+            baseline: (info["libreWatchAlarmBaseline"] as? Double).map(Date.init(timeIntervalSince1970:)),
+            triggerInterval: trigger?.timeInterval, repeats: trigger?.repeats ?? true)
+    }
+
+    private func currentDeadline(at now: Date) -> LibreWatchMissedDeadline? {
+        LibreWatchMissedDeadline(state: state, configuration: configuration,
+            watchOwnsSensor: watchOwnsSensor, authorized: notificationsAuthorized, now: now)
+    }
+
+    private func removeMissed(_ identifiers: [String]) {
+        guard !identifiers.isEmpty else { return }
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+
+    private func cancelMissedAlarm() {
+        missedTask?.cancel()
+        missedTask = nil
+        removeMissed([replacingMissedID, state.scheduledMissedID].compactMap { $0 })
+        replacingMissedID = nil
+        missedFailure = nil
+        state.clearMissedNotification()
+    }
+
+    private func removeObsoleteMissed(_ pending: [UNNotificationRequest]) {
+        // Also recover an interrupted swap after app restart. Never touch handoff,
+        // low-check or test notifications, or an add that overtook this query.
+        let keep = [state.scheduledMissedID, replacingMissedID, currentDeadline(at: Date())?.identifier]
+        removeMissed(pending.map(\.identifier).filter {
+            $0.hasPrefix("libreWatchAlarm.missed.") && !keep.contains($0)
+        })
     }
 
     private func reconcileScheduledMissedAlarm() {
         let requestedID = state.scheduledMissedID
         let requestedSessionID = state.sessionID
         center.getPendingNotificationRequests { [weak self] pending in
-            guard let self else { return }
-            self.center.getDeliveredNotifications { [weak self] delivered in
-                DispatchQueue.main.async {
-                    guard let self, self.notificationsAuthorized,
-                          self.state.scheduledMissedID == requestedID,
-                          self.state.sessionID == requestedSessionID
-                    else { return }
-                    let knownIDs = Set(pending.map(\.identifier) + delivered.map { $0.request.identifier })
-                    if let identifier = self.state.scheduledMissedID, !knownIDs.contains(identifier),
-                       self.state.shouldRestoreMissingMissedNotification(at: Date()) {
-                        self.state.scheduledMissedID = nil
-                        self.state.scheduledMissedInterval = nil
-                        LibreWatchAlarmStore.save(self.state)
-                    }
-                    self.scheduleMissedIfNeeded()
+            DispatchQueue.main.async {
+                guard let self, self.notificationsAuthorized,
+                      self.state.scheduledMissedID == requestedID,
+                      self.state.sessionID == requestedSessionID else { return }
+                self.removeObsoleteMissed(pending)
+                let now = Date()
+                var repair = false
+                if let deadline = self.currentDeadline(at: now), requestedID == deadline.identifier,
+                   self.state.shouldRestoreMissingMissedNotification(at: now) {
+                    let evidence = pending.first { $0.identifier == requestedID }.map(Self.pendingEvidence)
+                    repair = !deadline.matches(evidence, submittedInterval: self.state.scheduledMissedInterval ?? 0)
+                        || self.state.scheduledMissedConfirmed != true
+                        || abs((self.state.scheduledMissedAt ?? .distantPast).timeIntervalSince(deadline.date)) > 1
                 }
+                self.scheduleMissedIfNeeded(at: now, repair: repair)
             }
         }
     }
 
-    private func scheduleMissedIfNeeded(at now: Date = Date()) {
-        guard notificationsAuthorized, let settings,
-              let missed = state.nextMissedAlarm(settings: settings, delegation: delegation,
-                watchOwnsSensor: watchOwnsSensor, now: now),
-              let baseline = state.missedReadingBaseline
-        else { return }
-        guard let identifier = state.missedNotificationIdentifier(settings: settings) else { return }
-        guard state.scheduledMissedID != identifier else { return }
-        if let previous = state.scheduledMissedID { center.removePendingNotificationRequests(withIdentifiers: [previous]) }
-        let content = content(for: missed.rule)
-        content.userInfo["libreWatchAlarmBaseline"] = baseline.timeIntervalSince1970
-        if let readingAt = state.lastReadingAt, readingAt >= baseline {
-            content.body = "Ingen ny direkte Libre-måling siden \(readingAt.formatted(date: .omitted, time: .shortened))."
-        } else {
-            content.body = "Ingen direkte Libre-måling efter overtagelsen kl. \(baseline.formatted(date: .omitted, time: .shortened))."
+    private func scheduleMissedIfNeeded(at now: Date = Date(), repair: Bool = false) {
+        guard watchOwnsSensor, let settings, delegation?.matches(settings) == true else { return }
+        // Only the committed rules are used here. An unconfirmed proposal must
+        // never cancel a working watchdog, nor may a disabled time slot alone.
+        guard settings.rules.contains(where: { $0.kind == .missed && $0.enabled }) else {
+            cancelMissedAlarm()
+            LibreWatchAlarmStore.save(state)
+            return
         }
-        let interval = max(1, missed.date.timeIntervalSince(now))
-        let request = UNNotificationRequest(identifier: identifier, content: content,
-            trigger: UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false))
-        state.scheduledMissedID = identifier
-        state.scheduledMissedAt = missed.date
-        state.scheduledMissedInterval = interval
-        state.scheduledMissedConfirmed = false
-        LibreWatchAlarmStore.save(state)
-        center.add(request) { [weak self] error in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if !self.watchOwnsSensor || self.state.scheduledMissedID != identifier {
-                    self.center.removePendingNotificationRequests(withIdentifiers: [identifier])
-                } else if let error {
-                    WatchDeliveryEvidenceStore.shared.record(stage: .alarmReadiness, sessionID: self.settings?.sessionID,
-                        outcome: "missedNotificationAddFailed:\(WatchDeliveryEvidenceStore.errorClass(error))", stream: .diagnostic)
-                    self.state.scheduledMissedID = nil
-                    self.state.scheduledMissedInterval = nil
-                    LibreWatchAlarmStore.save(self.state)
-                    self.publishStatus()
-                    self.onStatusChange?("Watch-alarm kunne ikke planlægges: \((error as NSError).domain) \((error as NSError).code)")
-                } else {
-                    self.state.scheduledMissedConfirmed = true
-                    LibreWatchAlarmStore.save(self.state)
-                    self.publishStatus()
+        guard notificationsAuthorized else { return }
+        guard let requested = currentDeadline(at: now) else {
+            missedFailure = "Ingen gyldig frist for manglende måling. Tjek alarmen på uret."
+            return
+        }
+        let identifier = requested.identifier
+        guard replacingMissedID != identifier else { return }
+        if let replacingMissedID {
+            missedTask?.cancel()
+            if replacingMissedID != state.scheduledMissedID { removeMissed([replacingMissedID]) }
+            self.replacingMissedID = nil
+        }
+        guard repair || state.scheduledMissedID != identifier || state.scheduledMissedConfirmed != true else { return }
+        replacingMissedID = identifier
+        missedTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.replacingMissedID = nil
+                    self.missedTask = nil
+                } else if self.replacingMissedID != identifier && self.state.scheduledMissedID != identifier {
+                    // add() may return after cancellation. Do not remove a newer
+                    // retry or a restored request with the very same identity.
+                    self.removeMissed([identifier])
                 }
+            }
+            for delay in [UInt64(0)] + LibreWatchMissedDeadline.retryDelays {
+                if delay > 0 {
+                    do { try await Task.sleep(nanoseconds: delay * 1_000_000_000) } catch { return }
+                }
+                guard !Task.isCancelled, let deadline = self.currentDeadline(at: Date()),
+                      deadline.identifier == identifier else { return }
+                let content = self.content(for: deadline.rule)
+                content.userInfo["libreWatchAlarmBaseline"] = deadline.baseline.timeIntervalSince1970
+                let time = deadline.baseline.formatted(date: .omitted, time: .shortened)
+                content.body = (self.state.lastReadingAt ?? .distantPast) >= deadline.baseline
+                    ? "Ingen ny direkte Libre-måling siden \(time)."
+                    : "Ingen direkte Libre-måling efter overtagelsen kl. \(time)."
+                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: deadline.interval, repeats: false)
+                let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+                do {
+                    try await self.center.add(request)
+                } catch {
+                    WatchDeliveryEvidenceStore.shared.record(stage: .alarmReadiness, sessionID: deadline.sessionID,
+                        outcome: "missedNotificationAddFailed:\(WatchDeliveryEvidenceStore.errorClass(error))",
+                        stream: .diagnostic)
+                }
+                guard !Task.isCancelled else { return }
+                let pending = await self.center.pendingNotificationRequests()
+                var observed = pending.first { $0.identifier == identifier }
+                let alreadyDue = observed == nil && deadline.date <= Date()
+                if alreadyDue {
+                    let delivered = await self.center.deliveredNotifications()
+                    observed = delivered.first { $0.request.identifier == identifier }?.request
+                }
+                guard !Task.isCancelled else { return }
+                let previous = self.state.scheduledMissedID
+                if deadline.confirm(observed.map(Self.pendingEvidence), delivered: alreadyDue, state: &self.state,
+                    configuration: self.configuration, watchOwnsSensor: self.watchOwnsSensor,
+                    authorized: self.notificationsAuthorized, now: Date()) {
+                    LibreWatchAlarmStore.save(self.state)
+                    if let previous, previous != identifier { self.removeMissed([previous]) }
+                    self.removeObsoleteMissed(pending.filter { $0.identifier != previous })
+                    self.missedFailure = nil
+                    self.publishStatus()
+                    return
+                }
+                self.missedFailure = delay == LibreWatchMissedDeadline.retryDelays.last
+                    ? "Frist for manglende måling er ikke bekræftet. Åbn xDrip igen for at prøve på ny."
+                    : "Frist for manglende måling er ikke bekræftet. Prøver igen."
+                self.publishStatus()
             }
         }
     }
@@ -616,7 +710,8 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
     private func refreshSelectiveSilence(previous: LibreWatchAlarmSettings?, at date: Date = Date()) {
         guard let settings, settings.selectivelySuppresses(.high, at: date) else { return }
         if settings.selectiveSilenceUntil != previous?.selectiveSilenceUntil {
-            selectiveSilenceGeneration &+= 1
+            state.beganSelectiveSilence()
+            LibreWatchAlarmStore.save(state)
         }
         let identifiers = LibreWatchAlarmSettings.selectivelySilencedKinds.map(identifier(for:))
         center.removePendingNotificationRequests(withIdentifiers: identifiers)
@@ -625,14 +720,11 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
 
     private func cancelScheduledAlarms() {
         glucoseQueue.cancel()
-        var identifiers = LibreWatchAlarmKind.allCases.map(identifier(for:))
-        if let missed = state.scheduledMissedID { identifiers.append(missed) }
+        state.invalidateEpisode()
+        let identifiers = LibreWatchAlarmKind.allCases.map(identifier(for:))
         center.removePendingNotificationRequests(withIdentifiers: identifiers)
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
-        state.scheduledMissedID = nil
-        state.scheduledMissedAt = nil
-        state.scheduledMissedInterval = nil
-        state.scheduledMissedConfirmed = nil
+        cancelMissedAlarm()
         LibreWatchAlarmStore.save(state)
     }
 
@@ -655,7 +747,7 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
                 ? "Lokale Watch-alarmer er aktive; watchOS styrer lyd og baggrundslevering"
                 : "Watch-alarmer bruger bekræftede indstillinger; afventer opdatering fra iPhone")
         } else {
-            onStatusChange?("Alarmansvaret er hos iPhone")
+            onStatusChange?(watchOwnsSensor ? "Uret afventer bekræftet alarmansvar." : "Telefonens varsler følger Apples indstillinger.")
         }
     }
 
@@ -689,15 +781,7 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
                     state: self.state, configuration: self.configuration, watchOwnsSensor: self.watchOwnsSensor)
                 else { return }
                 let request = pending.first { $0.identifier == query.state.scheduledMissedID }
-                let evidence = request.map { request in
-                    let info = request.content.userInfo
-                    let trigger = request.trigger as? UNTimeIntervalNotificationTrigger
-                    return LibreWatchAlarmPendingRequest(identifier: request.identifier,
-                        kind: (info["libreWatchAlarmKind"] as? Int).flatMap(LibreWatchAlarmKind.init(rawValue:)),
-                        sessionID: info["libreWatchAlarmSession"] as? String,
-                        baseline: (info["libreWatchAlarmBaseline"] as? Double).map(Date.init(timeIntervalSince1970:)),
-                        triggerInterval: trigger?.timeInterval, repeats: trigger?.repeats ?? true)
-                }
+                let evidence = request.map(Self.pendingEvidence)
                 self.publishTakeoverReadiness(self.takeoverReadiness(pendingQueryCompleted: true, pendingRequest: evidence))
             }
         }
@@ -706,7 +790,7 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
     private func publishTakeoverReadiness(_ readiness: LibreWatchAlarmReadiness) {
         if lastTakeoverReadiness != readiness {
             lastTakeoverReadiness = readiness
-            onReadinessWarningChange?(readiness.warning)
+            onReadinessWarningChange?(missedFailure ?? readiness.warning)
             WatchDeliveryEvidenceStore.shared.record(stage: .alarmReadiness, sessionID: settings?.sessionID,
                 outcome: "takeoverReadiness:\(readiness.status.rawValue):missedMinutes=\(readiness.missedMinutes.map { String($0) } ?? "none")",
                 stream: .diagnostic)
@@ -740,9 +824,30 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
         previousReadinessEvidence = evidence
     }
 
+    @MainActor
+    private static func presentationOptions(_ request: UNNotificationRequest,
+                                            rule: LibreWatchAlarmRule? = nil) -> UNNotificationPresentationOptions {
+        let active = WKApplication.shared().applicationState == .active
+        let tap = request.identifier == LibreWatchAlarmTest.identifier
+            ? active
+            : request.content.userInfo["libreWatchVibrate"] as? Bool == true
+                && rule?.requestsForegroundTap(active: active) == true
+        if tap, request.content.sound == nil {
+            WKInterfaceDevice.current().play(.notification)
+            return [.banner]
+        }
+        return [.banner, .sound]
+    }
+
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         let info = notification.request.content.userInfo
+        if notification.request.identifier == LibreWatchAlarmTest.identifier {
+            DispatchQueue.main.async {
+                completionHandler(Self.presentationOptions(notification.request))
+            }
+            return
+        }
         if notification.request.identifier.hasPrefix(WatchLowCheck.legacyID + ".") {
             DispatchQueue.main.async { [weak self] in
                 let current = self?.desiredLowChecks?.contains {
@@ -759,8 +864,17 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
         DispatchQueue.main.async { [weak self] in
             guard let self,
                   let rawKind = info["libreWatchAlarmKind"] as? Int,
-                  let kind = LibreWatchAlarmKind(rawValue: rawKind),
-                  (kind != .high || (info["mealQuietGeneration"] as? String ?? "0") == String(self.mealQuietSuppressionGeneration)),
+                  let kind = LibreWatchAlarmKind(rawValue: rawKind) else { completionHandler([]); return }
+            let baseline = (info["libreWatchAlarmBaseline"] as? Double).map(Date.init(timeIntervalSince1970:))
+            let now = Date()
+            if kind == .missed, let deadline = self.currentDeadline(at: now),
+               deadline.needsReplacement(whenPresenting: notification.request.identifier, baseline: baseline,
+                                         state: self.state, at: now) {
+                self.scheduleMissedIfNeeded(at: now)
+                completionHandler([])
+                return
+            }
+            guard (kind != .high || (info["mealQuietGeneration"] as? String ?? "0") == String(self.mealQuietSuppressionGeneration)),
                   !self.mealQuietSuppresses(kind),
                   (!LibreWatchAlarmSettings.selectivelySilencedKinds.contains(kind) ||
                    (info["selectiveSilenceGeneration"] as? String ?? "0") == String(self.selectiveSilenceGeneration)),
@@ -768,35 +882,72 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
                     notificationReadingID: (info["libreWatchAlarmReading"] as? String).flatMap(UUID.init(uuidString:)),
                     settings: self.settings, delegation: self.delegation,
                     watchOwnsSensor: self.watchOwnsSensor, notificationsAuthorized: self.notificationsAuthorized,
-                    at: Date(), notificationMissedBaseline: (info["libreWatchAlarmBaseline"] as? Double)
-                        .map { Date(timeIntervalSince1970: $0) })
+                    at: now, notificationMissedBaseline: baseline)
             else { completionHandler([]); return }
-            if kind == .missed { self.endMealQuiet() }
-            completionHandler([.banner, .sound])
+            if kind == .missed {
+                guard let deadline = self.currentDeadline(at: Date()),
+                      (deadline.identifier == notification.request.identifier ||
+                       self.state.scheduledMissedID == notification.request.identifier),
+                      deadline.date.timeIntervalSinceNow <= 1 else {
+                    completionHandler([])
+                    return
+                }
+                self.endMealQuiet()
+            }
+            completionHandler(Self.presentationOptions(notification.request, rule: self.settings?.rule(for: kind, at: Date())))
         }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void) {
         DispatchQueue.main.async { [weak self] in
-            defer { completionHandler() }
-            let now = Date()
-            guard let self, let settings = self.settings,
-                  response.notification.request.content.userInfo["libreWatchAlarmSession"] as? String == settings.sessionID.uuidString,
-                  let rawKind = response.notification.request.content.userInfo["libreWatchAlarmKind"] as? Int,
-                  let kind = LibreWatchAlarmKind(rawValue: rawKind)
-            else { return }
-            WatchDeliveryEvidenceStore.shared.record(stage: .alarmReadiness, sessionID: settings.sessionID,
-                outcome: "alarmUserAcknowledged", stream: .diagnostic)
-            guard response.actionIdentifier == self.snoozeAction,
-                  let rule = settings.rule(for: kind, at: now), rule.allowsSnooze
-            else { return }
-            self.state.snoozeFromUser(kind, until: now.addingTimeInterval(Double(rule.snoozeMinutes) * 60), at: now)
-            LibreWatchAlarmStore.save(self.state)
-            self.center.removeDeliveredNotifications(withIdentifiers: [response.notification.request.identifier])
-            self.scheduleMissedIfNeeded()
-            self.publishStatus()
-            self.onSnooze?()
+            guard let self else { completionHandler(); return }
+            // A notification action can launch the app before the initial
+            // permission query completes. Revalidate after the fresh result.
+            if response.actionIdentifier == self.snoozeAction, !self.permissionIsKnown {
+                self.refreshPermission {
+                    self.handleResponse(response)
+                    completionHandler()
+                }
+            } else {
+                self.handleResponse(response)
+                completionHandler()
+            }
         }
+    }
+
+    private func handleResponse(_ response: UNNotificationResponse) {
+        let now = Date()
+        guard let settings = self.settings,
+              response.notification.request.content.userInfo["libreWatchAlarmSession"] as? String == settings.sessionID.uuidString,
+              let rawKind = response.notification.request.content.userInfo["libreWatchAlarmKind"] as? Int,
+              let kind = LibreWatchAlarmKind(rawValue: rawKind)
+        else { return }
+        WatchDeliveryEvidenceStore.shared.record(stage: .alarmReadiness, sessionID: settings.sessionID,
+            outcome: "alarmUserAcknowledged", stream: .diagnostic)
+        let request = response.notification.request
+        let info = request.content.userInfo
+        guard response.actionIdentifier == self.snoozeAction else { return }
+        guard (kind != .high || info["mealQuietGeneration"] as? String == String(self.mealQuietSuppressionGeneration)),
+              !self.mealQuietSuppresses(kind, at: now),
+              (!LibreWatchAlarmSettings.selectivelySilencedKinds.contains(kind) ||
+               info["selectiveSilenceGeneration"] as? String == String(self.selectiveSilenceGeneration)),
+              self.state.snoozeNotification(kind: kind, session: settings.sessionID.uuidString,
+                reading: (info["libreWatchAlarmReading"] as? String).flatMap(UUID.init(uuidString:)),
+                episodeID: (info["libreWatchAlarmEpisode"] as? String).flatMap(UUID.init(uuidString:)),
+                identifier: request.identifier,
+                baseline: (info["libreWatchAlarmBaseline"] as? Double).map(Date.init(timeIntervalSince1970:)),
+                settings: settings, delegation: self.delegation, watchOwnsSensor: self.watchOwnsSensor,
+                notificationsAuthorized: self.notificationsAuthorized, at: now) else {
+            WatchDeliveryEvidenceStore.shared.record(stage: .alarmReadiness, sessionID: settings.sessionID,
+                outcome: "staleSnoozeRejected", stream: .diagnostic)
+            self.onStatusChange?("Ingen pause. Alarmen er ikke længere aktuel.")
+            return
+        }
+        LibreWatchAlarmStore.save(self.state)
+        self.center.removeDeliveredNotifications(withIdentifiers: [response.notification.request.identifier])
+        self.scheduleMissedIfNeeded()
+        self.publishStatus()
+        self.onSnooze?()
     }
 }

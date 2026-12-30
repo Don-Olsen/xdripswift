@@ -3506,6 +3506,88 @@ final class TreatmentListRefreshTests: XCTestCase {
             hour: hour, minute: minute))!
     }
 
+    @MainActor func testDayFetchIncludesMidnightOpenPlansAndOnlyLinkedExternalOriginsAcrossDST() throws {
+        try withListDefaults {
+            let calendar = dayCalendar()
+            for (month, day, hours) in [(3, 29, 23), (10, 25, 25)] {
+                let start = dayDate(day, month: month, hour: 0, calendar: calendar)
+                let end = start.addingTimeInterval(Double(hours * 3600))
+                let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+                let accessor = TreatmentEntryAccessor(coreDataManager: core)
+                func row(_ time: Date) -> TreatmentEntry {
+                    TreatmentEntry(date: time, value: 10, treatmentType: .Carbs, nightscoutEventType: nil,
+                                   enteredBy: "Test", nsManagedObjectContext: core.mainManagedObjectContext)
+                }
+                let midnight = row(start), last = row(end.addingTimeInterval(-1))
+                let origin = row(start.addingTimeInterval(-1))
+                origin.id = "prior-day-carbs"
+                let imported = row(start.addingTimeInterval(10))
+                imported.healthKitSampleUUID = UUID().uuidString
+                imported.healthKitExternalUUID = "prior-day"
+                imported.healthKitSourceBundleIdentifier = "synthetic"
+                let future = row(end.addingTimeInterval(60))
+                future.plannedMealStateRaw = TreatmentMealState.planned.rawValue
+                future.localTreatmentUUID = UUID().uuidString
+                _ = row(end)
+                _ = row(start.addingTimeInterval(-2))
+                let deleted = row(start)
+                deleted.treatmentdeleted = true
+                XCTAssertTrue(core.saveChangesSynchronously())
+                let fetched = try accessor.diaryTreatments(day: start, calendar: calendar)
+                XCTAssertEqual(fetched.map(\.objectID), [future, last, imported, midnight, origin].map(\.objectID))
+                let visible = TherapyMetricsManager.eligibleTreatments(fetched, policy: UserDefaults.standard.dataFlowPolicy,
+                    insulinSource: nil, carbsSource: "synthetic", insulinEnabled: false, carbsEnabled: true)
+                XCTAssertFalse(visible.contains(where: { $0 === imported }))
+                let vm = TreatmentsViewModel(coreDataManager: core, therapyMetricsManager: TherapyMetricsManager(),
+                    clock: { end.addingTimeInterval(-1) }, calendarProvider: { calendar }, reconcileReminders: {})
+                vm.initializeViewIfNeeded()
+                XCTAssertEqual(vm.filteredTreatments.map(\.objectID), [future, last, midnight].map(\.objectID))
+                vm.showMealDiary(true)
+                XCTAssertEqual(vm.mealDiary?.carbs, 20)
+                vm.selectedDateChanged(start.addingTimeInterval(-60))
+                XCTAssertEqual(vm.mealDiary?.carbs, 20)
+                XCTAssertNotNil(vm.plannedMealSnapshot(uuid: try XCTUnwrap(future.localTreatmentUUID)))
+            }
+        }
+    }
+
+    @MainActor func testSyntheticLargeDayMatchesFullHistorySnapshots() throws {
+        try withListDefaults {
+            let calendar = dayCalendar()
+            let now = dayDate(7, calendar: calendar)
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let core = try CoreDataManager(testModelName: ConstantsCoreData.modelName,
+                persistentStoreURL: folder.appendingPathComponent("Synthetic.sqlite"))
+            defer { try? core.disconnectPersistentStoresForTesting() }
+            for index in 0..<10_000 {
+                _ = TreatmentEntry(date: now.addingTimeInterval(Double(-index * 3600)), value: 1, treatmentType: .Insulin,
+                    nightscoutEventType: nil, enteredBy: "Test", nsManagedObjectContext: core.mainManagedObjectContext)
+            }
+            XCTAssertTrue(core.saveChangesSynchronously())
+            let accessor = TreatmentEntryAccessor(coreDataManager: core)
+            @MainActor func run(_ full: Bool) -> [NSManagedObjectID] {
+                autoreleasepool {
+                    core.mainManagedObjectContext.reset()
+                    core.privateManagedObjectContext.performAndWait { core.privateManagedObjectContext.reset() }
+                    let before = ProcessInfo.processInfo.systemUptime
+                    let list = TreatmentsViewModel(coreDataManager: core, therapyMetricsManager: TherapyMetricsManager(),
+                        clock: { now }, calendarProvider: { calendar },
+                        loadTreatments: full ? { accessor.getLatestTreatmentsIfAvailable()?.sorted { $0.date > $1.date } } : nil,
+                        reconcileReminders: {})
+                    list.initializeViewIfNeeded()
+                    print("Synthetic diary full=\(full) mainMs=\((ProcessInfo.processInfo.systemUptime - before) * 1000)")
+                    return list.filteredTreatments.map(\.objectID)
+                }
+            }
+            let old = run(true), scoped = run(false)
+            XCTAssertEqual(old, scoped)
+            XCTAssertEqual(scoped.count, 13)
+            XCTAssertEqual(try accessor.diaryTreatments(day: now, calendar: calendar).count, 13)
+        }
+    }
+
     @MainActor func testReturningToTreatmentsAfterMidnightAdvancesDateAndRows() throws {
         try withListDefaults {
             let calendar = dayCalendar()

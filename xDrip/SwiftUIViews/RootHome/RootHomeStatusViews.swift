@@ -269,12 +269,14 @@ struct RootHomeMealQuietStatusView: View {
 
     var body: some View {
         let period = mealQuiet.activePeriod()
+        let expiry = period?.until ?? mealQuiet.waitingUntil
         Group {
-            if let period, period.isActive(at: max(observedExpiry, Date())) {
+            if let expiry, expiry > max(observedExpiry, Date()) {
                 Button(action: openSnooze) {
                     HStack(spacing: 8) {
                         Image(systemName: "fork.knife").accessibilityHidden(true)
-                        Text("Måltidsro til \(period.until.formatted(date: .omitted, time: .shortened))")
+                        Text(period == nil ? MealQuietManager.waitingTitle :
+                            "Måltidsro til \(expiry.formatted(date: .omitted, time: .shortened))")
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right").accessibilityHidden(true)
@@ -291,8 +293,8 @@ struct RootHomeMealQuietStatusView: View {
                 .accessibilityHint("Åbner alarmvisningen, hvor du kan afslutte Måltidsro.")
             }
         }
-        .task(id: period?.until) {
-            guard let until = period?.until else { return }
+        .task(id: expiry) {
+            guard let until = expiry else { return }
             let delay = max(0, until.timeIntervalSinceNow)
             do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
             catch { return }

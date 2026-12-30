@@ -162,6 +162,8 @@ struct AlertEntryEditRequest {
 
 struct AlertsSettingsView: View {
     @State private var testResult = AlertTestStatus.idle
+    @State private var testDue: Date?
+    @State private var feltTest: Bool?
     @ObservedObject var viewModel: AlertsSettingsViewModel
     @AppStorage(HighSoonAdvisoryPolicy.enabledKey) private var highSoonAdvisoryEnabled = true
     @ObservedObject private var mealQuiet = MealQuietManager.shared
@@ -187,9 +189,12 @@ struct AlertsSettingsView: View {
             }
             Section("Varsling · Automatisk") {
                 AlertAccessAction()
-                Text("Direkte uralarmer kommer på uret. Apple fordeler telefonens varsler. Lydløs, haptik og Fokus kan påvirke leveringen.")
+                AlertRouteLabel()
+                Text("Prøv med låst og oplåst iPhone. Prøv direkte på uret under Libre. Lydløs, haptik og Fokus kan påvirke leveringen.")
                     .font(.footnote).foregroundStyle(.secondary)
-                Button("Test nu") {
+                Button("Test fra iPhone") {
+                    testDue = nil
+                    feltTest = nil
                     guard testResult != .requesting else { return }
                     testResult = .requesting
                     Task {
@@ -201,6 +206,7 @@ struct AlertsSettingsView: View {
                         }
                         do {
                             try await center.add(ForecastAlertDeliveryTest.settingsRequest())
+                            testDue = Date().addingTimeInterval(15)
                             testResult = .submitted(quiet: settings.soundSetting == .disabled,
                                                     lockedScreenDisabled: settings.lockScreenSetting == .disabled)
                         } catch { testResult = .failed }
@@ -209,6 +215,24 @@ struct AlertsSettingsView: View {
                 .disabled(testResult == .requesting)
                 Text(testResult.message)
                     .font(.footnote).foregroundStyle(.secondary)
+                if let testDue {
+                    TimelineView(.explicit([Date(), testDue])) { time in
+                        if time.date >= testDue {
+                            if let feltTest {
+                                Text(feltTest ? "Du mærkede prøven." : "Tjek haptik og Fokus. Prøv med telefonen låst og uret på håndleddet.")
+                                    .font(.footnote)
+                            } else {
+                                VStack(alignment: .leading) {
+                                    Text("Mærkede du et prik?").font(.headline)
+                                    HStack {
+                                        Button("Ja") { feltTest = true }
+                                        Button("Nej") { feltTest = false }
+                                    }.buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                    }
+                }
             }
             Section("Pause for valgte alarmer") {
                 SettingsStaticRowView(title: "Varighed",
@@ -237,6 +261,14 @@ struct AlertsSettingsView: View {
                         .foregroundStyle(ConstantsAppColors.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("mealQuiet.latestExplanation")
+                } else if let period = mealQuiet.activePeriod() {
+                    Text("Aktiv til \(period.until.formatted(date: .omitted, time: .shortened))")
+                        .accessibilityIdentifier("mealQuiet.active")
+                } else if mealQuiet.waitingUntil != nil {
+                    Text(MealQuietManager.waitingDetail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("mealQuiet.waiting")
+                    Button(MealQuietManager.stopWaitingTitle) { mealQuiet.end(reason: "Afbrudt af brugeren") }
                 }
             } header: {
                 Text("Måltidsro")

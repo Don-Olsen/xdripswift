@@ -28,6 +28,12 @@ struct AppsShortcuts: AppShortcutsProvider {
             systemImageName: "drop"
         )
         AppShortcut(
+            intent: LastKnownGlucoseIntent(),
+            phrases: ["Sidste kendte blodsukker i \(.applicationName)"],
+            shortTitle: "Sidste måling med tidspunkt",
+            systemImageName: "clock"
+        )
+        AppShortcut(
             intent: EnableSpeakReadingsIntent(),
             phrases: ["Enable Speak Readings in \(.applicationName)"],
             shortTitle: "Enable Speak Readings",

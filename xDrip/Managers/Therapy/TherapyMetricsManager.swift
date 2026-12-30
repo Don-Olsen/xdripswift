@@ -133,6 +133,11 @@ final class TherapyMetricsManager {
     /// Presentation provenance only; cache/status invalidations are not treatment mutations.
     private var forecastInputRevision = 0
     private var forecastCommitState = ForecastInputCommitState()
+    // Meal quiet has its own identity. All other readers continue to invalidate on every
+    // treatment save, including a HealthKit or Nightscout acknowledgement.
+    private var quietRevision = 0
+    private var quietCommitState = ForecastInputCommitState()
+    private var quietAcknowledgements: [ObjectIdentifier: Set<NSManagedObjectID>] = [:]
     private var pendingTreatmentCommit = false
     private var pendingHomeTreatmentCommit: HomeTreatmentCommitDisplayState?
     private var nextHomeTreatmentCommitGeneration = 0
@@ -158,6 +163,8 @@ final class TherapyMetricsManager {
         guard observers.isEmpty else {
             lock.lock()
             forecastCommitState = ForecastInputCommitState()
+            quietCommitState = ForecastInputCommitState()
+            quietAcknowledgements.removeAll()
             lock.unlock()
             invalidate(forecastInputsInvalidated: true)
             return
@@ -165,10 +172,17 @@ final class TherapyMetricsManager {
         for name in [Notification.Name.NSManagedObjectContextWillSave, .NSManagedObjectContextDidSave, .NSManagedObjectContextObjectsDidChange, NSNotification.Name.NSSystemClockDidChange] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] notification in
                 if name == .NSManagedObjectContextWillSave {
-                    guard let self,
-                          notification.object as? NSManagedObjectContext === self.coreDataManager?.privateManagedObjectContext else { return }
+                    guard let self, let core = self.coreDataManager,
+                          let context = notification.object as? NSManagedObjectContext,
+                          context === core.privateManagedObjectContext || context === core.mainManagedObjectContext ||
+                            context.parent === core.mainManagedObjectContext else { return }
+                    let acknowledgements = Self.quietAcknowledgementIDs(in: context)
                     self.lock.lock()
-                    self.forecastCommitState.writerWillSave()
+                    self.quietAcknowledgements[ObjectIdentifier(context)] = acknowledgements
+                    if context === core.privateManagedObjectContext {
+                        self.forecastCommitState.writerWillSave()
+                        self.quietCommitState.writerWillSave()
+                    }
                     self.lock.unlock()
                     return
                 }
@@ -182,6 +196,22 @@ final class TherapyMetricsManager {
                     let keys = [NSInsertedObjectsKey, NSUpdatedObjectsKey, NSDeletedObjectsKey]
                     let objects = keys.flatMap { notification.userInfo?[$0] as? Set<NSManagedObject> ?? [] }
                     treatmentsChanged = objects.contains { $0 is TreatmentEntry }
+                    if treatmentsChanged, let self,
+                       let core = self.coreDataManager,
+                       context === core.mainManagedObjectContext || context === core.privateManagedObjectContext ||
+                        context.parent === core.mainManagedObjectContext {
+                        let ids = Set(objects.compactMap { ($0 as? TreatmentEntry)?.objectID })
+                        self.lock.lock()
+                        let acknowledgement = self.quietAcknowledgements.removeValue(forKey: ObjectIdentifier(context)) == ids
+                        if !acknowledgement { self.quietRevision &+= 1 }
+                        if context === core.privateManagedObjectContext {
+                            self.quietCommitState.writerDidSaveTreatments()
+                        } else if !acknowledgement {
+                            if context === core.mainManagedObjectContext { self.quietCommitState.mainDidSave() }
+                            else { self.quietCommitState.childDidSave() }
+                        }
+                        self.lock.unlock()
+                    }
                     let nonHealthTreatmentChanged = objects.contains {
                         guard let entry = $0 as? TreatmentEntry else { return false }
                         return !entry.isHealthKitImported
@@ -265,6 +295,7 @@ final class TherapyMetricsManager {
     func invalidate(treatmentsChanged: Bool = true, committedTreatmentSave: Bool = false, newBolus: Bool = false,
                     forecastInputsInvalidated: Bool = false) {
         lock.lock()
+        if forecastInputsInvalidated || (treatmentsChanged && !committedTreatmentSave) { quietRevision &+= 1 }
         revision &+= 1
         if committedTreatmentSave || forecastInputsInvalidated { forecastInputRevision &+= 1 }
         // A failed private save has no DidSave notification, so Home stays unavailable until
@@ -310,6 +341,51 @@ final class TherapyMetricsManager {
         lock.lock()
         defer { lock.unlock() }
         return treatmentPresentationRevision
+    }
+
+    var mealQuietInputs: (revision: Int, pending: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (quietRevision, quietCommitState.hasPendingChanges)
+    }
+
+    /// Capture changed keys before Core Data resets them. Only an unambiguous initial
+    /// Nightscout ID on a local row may be ignored. Both forms of that ID take part in
+    /// eligibleTreatments' cross-source duplicate check. Missing evidence invalidates.
+    private static func quietAcknowledgementIDs(in context: NSManagedObjectContext) -> Set<NSManagedObjectID>? {
+        guard !context.insertedObjects.contains(where: { $0 is TreatmentEntry }),
+              !context.deletedObjects.contains(where: { $0 is TreatmentEntry }) else { return nil }
+        let rows = context.updatedObjects.compactMap { $0 as? TreatmentEntry }
+        guard !rows.isEmpty else { return nil }
+        var newIDs: [Int16: Set<String>] = [:]
+        var localRows: [Int16: [TreatmentEntry]] = [:]
+        for row in rows {
+            let keys = Set(row.changedValues().keys)
+            guard !keys.isEmpty, keys.isSubset(of: ["healthKitSyncStateRaw", "uploaded", "id"]) else { return nil }
+            guard keys.contains("id") else { continue }
+            guard row.isAppLocalTreatment, row.nightscoutEventType == nil, row.uploaded,
+                  row.committedValues(forKeys: ["id"])["id"] as? String == "",
+                  !row.id.isEmpty else { return nil }
+            var ids = [row.id]
+            let suffix = row.treatmentType.idExtension()
+            if row.id.hasSuffix(suffix) { ids.append(String(row.id.dropLast(suffix.count))) }
+            let type = row.treatmentType.rawValue
+            for id in ids {
+                guard !id.isEmpty, newIDs[type, default: []].insert(id).inserted else { return nil }
+            }
+            localRows[type, default: []].append(row)
+        }
+        // A whole upload batch needs one duplicate lookup per type, not one per row.
+        for (type, identifiers) in newIDs {
+            let ids = Array(identifiers)
+            let request = TreatmentEntry.fetchRequest()
+            request.predicate = NSPredicate(format:
+                "NOT (SELF IN %@) AND treatmentType == %d AND (id IN %@ OR healthKitExternalUUID IN %@ OR healthKitSyncIdentifier IN %@)",
+                localRows[type, default: []], type, ids, ids, ids)
+            request.fetchLimit = 1
+            guard (try? context.fetch(request).isEmpty) == true else { return nil }
+        }
+        return Set(rows.map(\.objectID))
     }
 
     /// Resolve on demand so the camera never opens another persistent store.

@@ -1,3 +1,19 @@
+## Gennemgang efter 4422 · 30. december 2026
+
+- Alarmvalg samler Akut høj og hurtig stigning i samme besked, når begge er relevante. Meget lav og hurtigt fald følger samme princip. Kun medsendte tendenser deler leveringskvittering og gentagelsesfrist. Der er ingen ændringer i alarmgrænser, doseringsformler eller Bluetooth-modtagelse.
+- Et tryk på en ældre uralarm kræver samme aktive forløb og alarmansvar. Ved udskiftning af fristen for manglende måling kontrollerer uret systemets kø, prøver igen op til to gange og viser fejl ved ubekræftet frist. Den tidligere frist kan være forældet, hvis systemet afviser erstatningen.
+- Diskret viser alarmvej og kvittering. Der er adskilte prøver i Alarmer på iPhone og Libre på uret. Et systemaccepteret varsel dokumenterer hverken oplevet vibration eller levering. En valgt vibration kan anmodes i forgrunden uden ekstra prik oven i systemlyd i Diskret.
+- Måltidsro afventer kun ved den konkrete prognosebesked om en ny måling. Ingen dæmpning i ventetiden. Én ny vurdering kræver fortsat samme par, sensor, gyldige data og regler og fastholder den oprindelige sluttid. Kun eksplicit lokal telefonbekræftelse kan bruge de 300 sekunder. Statuskvitteringer kræver uændret beregningsgrundlag, herunder dubletkontrol.
+- Historik henter kalenderdag, åbne planer og mulige overlappende kilde-id'er. Planlagte måltider viser næste afventende påmindelse og eventuelle begrænsninger. Den aktuelle Siri-genvej afviser ældre værdier end 30 minutter. Sidste kendte måling er en særskilt tekst med tidspunkt.
+- Nightscout behandler usendte poster i portioner med højst 50, kontrollerer version og indhold før kvittering, bevarer nyere ændringer og skelner hele server-id'er. Historiske målinger samles pr. portion.
+
+### Afprøvning før versionsvalg
+
+- 654 målrettede XCTest og 144 Node-test bestod. De syntetiske scenarier omfatter den gemte måltidsregistrering med virkelig prognosemotor, 29/30/31/45/300/301 sekunder, stop og sensorskift, genstart af urtilstand, skærpet alarm, afvist frist, døgnskift og sommertid samt forsinkede eller tabte svar fra en isoleret Nightscout-testserver.
+- Enkeltmålinger i simulator med 10.000 syntetiske poster i SQLite gav samme 13 rækker ved fuld og afgrænset dagshentning. Initialisering og listearbejde på hovedtråden uden påmindelsesafstemning tog ca. 36,0 og 1,5 ms. Tilsvarende in-memory-test viste kun en lille forskel. Skrivning af Måltidsro ved tre hændelser om dagen tog ca. 3,6, 7,1 og 11,4 ms ved et, tre og fem års historik, uden separat UserDefaults-sikring. Det eksisterende atomiske lager og gamle identiteter er bevaret.
+- En isoleret sammenligning af historikkøen på Mac med 10.000 poster gav identisk indhold og rækkefølge. Tilføjelser på hovedtråden tog ca. 7,19 s enkeltvis og 4,1 ms samlet. Ændringen i proceshukommelse var ca. +0,38 og +0,84 MB i samme proces. Dette er hverken spidsforbrug eller en måling af en hel genforbindelse.
+- Fysisk kontrol udestår. Verificér begge enheders build. Afprøv kun prøvevarsler med låst og oplåst telefon, Fokus, Diskret, forgrund og baggrund. Registrér modtagende enhed, vist varsel, lyd, mærket prik og handling hver for sig. Kontrollér overdragelse i begge retninger i et isoleret forløb. Bekræft forsinkelse, hukommelse og batteri på udstyret. Ingen forsøg med levende behandlinger, sensorafbrydelse eller rigtige alarmhændelser.
+
 <!-- testflight-7.1.1-4422:start -->
 ### TestFlight 7.1.1 (4422)
 

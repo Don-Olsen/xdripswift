@@ -692,3 +692,7 @@
 "settings.search.clear" = "Ryd søgning";
 "settings.search.empty" = "Ingen indstillinger matcher søgningen";
 "settings.search.cartridge" = "Insulinampul";
+
+"mealQuiet.waiting.title" = "Måltidsro · Afventer næste måling";
+"mealQuiet.waiting.detail" = "Registreringen er gemt. Afventer næste måling. Måltidsro dæmper ingen alarmer imens.";
+"mealQuiet.waiting.stop" = "Afbryd ventetid";

@@ -1,5 +1,6 @@
 import Combine
 import SwiftUI
+import UserNotifications
 import WatchKit
 
 struct LibreDirectView: View {
@@ -125,6 +126,12 @@ struct LibreDirectView: View {
                          ?? "Deling afventer første måling")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
+                Label(watchState.localAlarmRoute, systemImage: "bell")
+                    .font(.caption.bold())
+                if let period = watchState.discreetPeriod, period.active(at: now) {
+                    Text("Diskret modtaget · til \(period.until.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption2)
+                }
                 Text(watchState.localAlarmStatus)
                     .font(.caption2)
                     .multilineTextAlignment(.center)
@@ -145,6 +152,7 @@ struct LibreDirectView: View {
                     .font(.caption2)
                 }
 
+                WatchLocalNotificationTest()
                 NavigationLink("Afprøv vibrationer") {
                     List {
                         Text("Kun en prøve med åben app. Ændrer ingen alarmer.")
@@ -241,6 +249,70 @@ struct LibreDirectView: View {
                 Button("Hent status") { watchState.requestWatchStateUpdate() }
             }
         }
+    }
+}
+
+private struct WatchLocalNotificationTest: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("libreWatchLocalTestDue") private var due: Double = 0
+    @State private var now = Date()
+    @State private var sound = false
+    @State private var requesting = false
+    @State private var message: String?
+
+    var body: some View {
+        VStack(spacing: 5) {
+            if due > now.timeIntervalSince1970 {
+                Text("Prøven er planlagt. watchOS styrer levering i baggrunden.")
+            } else if due > 0 && now.timeIntervalSince1970 - due < 3600 {
+                Text("Mærkede du et prik?").bold()
+                HStack {
+                    Button("Ja") { answer(true) }
+                    Button("Nej") { answer(false) }
+                }
+            } else {
+                if let message { Text(message).foregroundStyle(.secondary) }
+                Toggle("Lyd i prøven", isOn: $sound).disabled(requesting)
+                Button("Test direkte på ur") {
+                    requesting = true
+                    Task { await schedule() }
+                }.disabled(requesting)
+                Text("Lokalt varsel om 15 sekunder. Ændrer ingen alarmer. Uden lyd kan en åben app give ét prik.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.caption2)
+        .onChange(of: scenePhase) { _, phase in if phase == .active { now = Date() } }
+        .task(id: due) {
+            now = Date()
+            let remaining = due - now.timeIntervalSince1970
+            guard remaining > 0 else { return }
+            guard remaining <= LibreWatchAlarmTest.delay + 1 else { due = 0; return }
+            do { try await Task.sleep(nanoseconds: UInt64((remaining + 0.1) * 1e9)) } catch { return }
+            now = Date()
+        }
+    }
+
+    @MainActor private func schedule() async {
+        defer { requesting = false }
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized, settings.alertSetting == .enabled else {
+            message = "Prøven kræver tilladelse til varsler på uret."
+            return
+        }
+        do {
+            try await center.add(LibreWatchAlarmTest.request(sound: sound))
+            now = Date()
+            due = now.timeIntervalSince1970 + LibreWatchAlarmTest.delay
+        } catch {
+            message = "Uret kunne ikke planlægge prøven. Prøv igen."
+        }
+    }
+
+    private func answer(_ felt: Bool) {
+        due = 0
+        message = felt ? "Du mærkede prøven på uret." : "Tjek Fokus og haptisk feedback på uret. Prøv med appen åben."
     }
 }
 

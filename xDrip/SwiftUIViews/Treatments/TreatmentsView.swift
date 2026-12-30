@@ -9,6 +9,7 @@
 import Foundation
 import SwiftUI
 import Combine
+import UserNotifications
 
 /// Owns the treatment list model and presents the add/edit sheet.
 struct TreatmentsView: View {
@@ -961,6 +962,46 @@ private struct TreatmentsControlsCard: View {
     }
 }
 
+/// No notification permission prompt. Read the system schedule only for open plans.
+private struct PlannedMealStatus: View {
+    let uuid: String
+    let mealDate: Date
+    @State private var next: PlannedMealReminder.Notice?
+    @State private var limitation: String?
+    @State private var revision = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let next {
+                let title = next.followup ? "Har du spist?" : "Tid til at spise"
+                let day: Date.FormatStyle.DateStyle = Calendar.current.isDateInToday(next.due) ? .omitted : .abbreviated
+                Text("Næste · \(title) · \(next.due.formatted(date: day, time: .shortened))")
+                    .foregroundStyle(.secondary)
+            }
+            if let limitation {
+                Label(limitation, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+        }
+        .font(.footnote)
+        .onReceive(NotificationCenter.default.publisher(for: PlannedMealReminder.scheduleChanged)) { _ in revision += 1 }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in revision += 1 }
+        .task(id: revision) {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            let pending = await center.pendingNotificationRequests()
+            guard !Task.isCancelled else { return }
+            limitation = PlannedMealReminder.restriction(settings.authorizationStatus,
+                alerts: settings.alertSetting, sound: settings.soundSetting)
+            next = PlannedMealReminder.next(uuid: uuid, mealDate: mealDate, pending: pending, now: Date())
+            if let due = next?.due {
+                do { try await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow) + 0.1)) }
+                catch { return }
+                revision += 1
+            }
+        }
+    }
+}
+
 /// One treatment row using the same symbols and units as the glucose chart.
 private struct TreatmentRowView: View {
     let treatment: TreatmentSnapshot
@@ -994,6 +1035,9 @@ private struct TreatmentRowView: View {
                     } else if continuesMeal && treatment.treatmentType == .Carbs {
                         Text("Tilknyttet bolus ovenfor")
                             .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                    }
+                    if treatment.isPlannedMeal, let uuid = treatment.localTreatmentUUID {
+                        PlannedMealStatus(uuid: uuid, mealDate: treatment.date).id(treatment.date)
                     }
                     if treatment.treatmentType == .Carbs, let name = treatment.mealName {
                         if treatment.isPlannedMeal || treatment.isCancelledMeal {

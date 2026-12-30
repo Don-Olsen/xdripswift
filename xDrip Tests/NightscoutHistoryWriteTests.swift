@@ -139,6 +139,7 @@ final class NightscoutHistoryWriteTests: XCTestCase {
             defaults.nightscoutToken = nil
             defaults.nightscoutEnabled = true
             defaults.therapyDataSourceType = .nightscout
+            defaults.nightscoutFollowType = .none
             defaults.nightscoutUseSchedule = false
             defaults.uploadSensorStartTimeToNS = false
             defaults.transmitterBatteryInfo = nil
@@ -308,6 +309,193 @@ final class NightscoutHistoryWriteTests: XCTestCase {
         XCTAssertEqual(h.server.requests.count, 1)
         XCTAssertEqual(UserDefaults.standard.timeStampLatestNightscoutUploadedBgReading, .distantPast)
         await h.finish()
+    }
+
+    @MainActor func testDelayedPUTPreservesNewerEditOrDeletionDuringReloadAndRetry() async throws {
+        for deletion in [false, true] {
+            let h = Harness()
+            let row = h.treatment("abc-123-carbs", value: 25)
+            row.uploaded = false
+            row.modifiedAt = h.base
+            h.seedTreatment("abc-123")
+            XCTAssertTrue(h.stack.saveChanges())
+            let started = expectation(description: "first revision in flight")
+            h.server.holdNextRequest(matching: { $0.method == "PUT" }) { started.fulfill() }
+            h.manager.syncAllWithNightscout()
+            await fulfillment(of: [started], timeout: 5)
+            row.modifiedAt = h.base.addingTimeInterval(30)
+            row.treatmentdeleted = deletion
+            if !deletion { row.value = 35 }
+            XCTAssertTrue(h.stack.saveChanges())
+            h.server.releaseHeld()
+            await h.manager.waitForTreatmentSync()
+            XCTAssertEqual(h.server.requests.map(\.method), ["PUT", "GET"])
+            XCTAssertEqual(h.server.entries.first?["carbs"] as? Double, 25)
+            XCTAssertFalse(row.uploaded)
+            XCTAssertEqual(row.treatmentdeleted, deletion)
+            XCTAssertEqual(row.value, deletion ? 25 : 35)
+            let access = TreatmentEntryAccessor(coreDataManager: h.stack)
+            XCTAssertEqual(try access.pendingNightscoutTreatments(limit: 50).map(\.objectID), [row.objectID])
+            let retry = NightscoutSyncManager(coreDataManager: h.stack, messageHandler: nil,
+                                              urlSession: h.session, observesSettings: false)
+            retry.syncAllWithNightscout()
+            await retry.waitForTreatmentSync()
+            XCTAssertTrue(row.uploaded)
+            XCTAssertEqual(h.server.entries.count, deletion ? 0 : 1)
+            if deletion {
+                XCTAssertEqual(h.server.requests.first { $0.method == "DELETE" }?.path, "/api/v1/treatments/abc-123")
+            } else {
+                XCTAssertEqual(h.server.entries.first?["carbs"] as? Double, 35)
+            }
+            XCTAssertEqual(try h.stack.mainManagedObjectContext.count(for: TreatmentEntry.fetchRequest()), 1)
+            await h.finish()
+        }
+    }
+
+    @MainActor func testDelayedFirstPOSTLinksIDWithoutLosingCorrectionOrDeletion() async throws {
+        for deletion in [false, true] {
+            let h = Harness()
+            let row = h.treatment("")
+            row.localTreatmentUUID = UUID().uuidString
+            XCTAssertTrue(h.stack.saveChanges())
+            let started = expectation(description: "server has assigned an ID")
+            h.server.holdNextRequest(matching: { $0.method == "POST" }) { started.fulfill() }
+            h.manager.syncAllWithNightscout()
+            await fulfillment(of: [started], timeout: 5)
+            row.treatmentdeleted = deletion
+            if !deletion { row.value = 37 }
+            row.modifiedAt = h.base.addingTimeInterval(15)
+            XCTAssertTrue(h.stack.saveChanges())
+            h.server.releaseHeld()
+            await h.manager.waitForTreatmentSync()
+            XCTAssertEqual(row.id, "generated-1-carbs")
+            XCTAssertTrue(row.uploaded)
+            XCTAssertEqual(row.treatmentdeleted, deletion)
+            XCTAssertEqual(h.server.requests.map(\.method), ["POST", deletion ? "DELETE" : "PUT", "GET"])
+            XCTAssertEqual(h.server.entries.count, deletion ? 0 : 1)
+            if !deletion { XCTAssertEqual(h.server.entries.first?["carbs"] as? Double, 37) }
+            XCTAssertEqual(try h.stack.mainManagedObjectContext.count(for: TreatmentEntry.fetchRequest()), 1)
+            await h.finish()
+        }
+    }
+
+    @MainActor func testLostPOSTResponseAndEditUseOriginalPayloadToRecoverID() async throws {
+        let h = Harness()
+        let row = h.treatment("")
+        XCTAssertTrue(h.stack.saveChanges())
+        h.server.failNextUploadAfterStoring = true
+        let started = expectation(description: "old response lost")
+        h.server.holdNextRequest(matching: { $0.method == "POST" }) { started.fulfill() }
+        h.manager.syncAllWithNightscout()
+        await fulfillment(of: [started], timeout: 5)
+        row.value = 49
+        row.localTreatmentUUID = UUID().uuidString // First edit of a legacy local row.
+        XCTAssertTrue(h.stack.saveChanges())
+        h.server.releaseHeld()
+        await h.manager.waitForTreatmentSync()
+        XCTAssertEqual(row.id, "generated-1-carbs")
+        XCTAssertFalse(row.uploaded)
+        XCTAssertEqual(row.value, 49)
+        XCTAssertEqual(try h.stack.mainManagedObjectContext.count(for: TreatmentEntry.fetchRequest()), 1)
+        await h.finish()
+    }
+
+    @MainActor func testGETAndDELETECheckRevisionEvenWhenValuesOrUploadStatusMatchAgain() async throws {
+        for deleting in [false, true] {
+            let h = Harness()
+            h.seedTreatment("abc-123", value: 13)
+            let row = h.treatment("abc-123-carbs")
+            row.treatmentdeleted = deleting
+            row.uploaded = !deleting
+            XCTAssertTrue(h.stack.saveChanges())
+            let started = expectation(description: "stale response")
+            h.server.holdNextRequest(matching: { $0.method == (deleting ? "DELETE" : "GET") }) { started.fulfill() }
+            h.manager.syncAllWithNightscout()
+            await fulfillment(of: [started], timeout: 5)
+            row.modifiedAt = h.base.addingTimeInterval(60)
+            XCTAssertTrue(h.stack.saveChanges())
+            h.server.releaseHeld()
+            await h.manager.waitForTreatmentSync()
+            XCTAssertEqual(row.value, 20)
+            XCTAssertEqual(row.uploaded, !deleting)
+            XCTAssertEqual(row.treatmentdeleted, deleting)
+            await h.finish()
+        }
+    }
+
+    @MainActor func testTreatmentOutboxSkipsFiftyNewerConfirmedRowsAndDrainsStablePages() async throws {
+        let h = Harness()
+        UserDefaults.standard.therapyDataSourceType = .none
+        let pending = (0..<51).reversed().map { h.treatment("", value: Double($0 + 1), offset: Double($0)) }
+        for index in 0..<50 { _ = h.treatment("sent-\(index)-carbs", offset: Double(500 + index)) }
+        h.treatment("", offset: -50).watchSourceUUID = UUID().uuidString
+        h.treatment("", offset: -40).healthKitSampleUUID = UUID().uuidString
+        h.treatment("", offset: -30).plannedMealStateRaw = TreatmentMealState.planned.rawValue
+        h.treatment("", offset: -20).plannedMealStateRaw = TreatmentMealState.cancelled.rawValue
+        h.treatment("", offset: -10).treatmentdeleted = true
+        XCTAssertTrue(h.stack.saveChanges())
+        h.manager.syncAllWithNightscout()
+        await h.manager.waitForTreatmentSync()
+        XCTAssertEqual(h.server.requests.map(\.method), ["POST", "POST"])
+        XCTAssertEqual(h.server.requests.compactMap { $0.entries?.count }, [50, 1])
+        XCTAssertEqual(h.server.entries.compactMap { $0["carbs"] as? Int }, Array(1...51))
+        XCTAssertTrue(pending.allSatisfy { $0.uploaded && !$0.id.isEmpty })
+        XCTAssertEqual(Set(pending.map(\.id)).count, 51)
+        let old = try XCTUnwrap(pending.last)
+        old.uploaded = false
+        let access = TreatmentEntryAccessor(coreDataManager: h.stack)
+        XCTAssertEqual(try access.pendingNightscoutTreatments(limit: 50).map(\.objectID), [old.objectID])
+        await h.finish()
+    }
+
+    @MainActor func testSamePrefixServerIDsStaySeparateAndCombinedDocumentRetainsSibling() async throws {
+        let h = Harness()
+        UserDefaults.standard.therapyDataSourceType = .none
+        let a = h.treatment("abc-123-carbs")
+        a.treatmentdeleted = true
+        a.uploaded = false
+        let b = h.treatment("abc-123-456-carbs", value: 31, offset: 60)
+        b.uploaded = false
+        _ = TreatmentEntry(id: "abc-123-insulin", date: a.date, value: 1.5, treatmentType: .Insulin,
+                           nightscoutEventType: "Meal Bolus", enteredBy: "isolated-test",
+                           nsManagedObjectContext: h.stack.mainManagedObjectContext)
+        let untouched = h.treatment("abc-789-carbs")
+        h.seedTreatment("abc-789")
+        XCTAssertTrue(h.stack.saveChanges())
+        h.manager.syncAllWithNightscout()
+        await h.manager.waitForTreatmentSync()
+        let documents = h.server.requests.compactMap(\.document)
+        XCTAssertEqual(documents.compactMap { $0["_id"] as? String }, ["abc-123", "abc-123-456"])
+        XCTAssertNil(documents.first?["carbs"])
+        XCTAssertEqual(documents.first?["insulin"] as? Double, 1.5)
+        XCTAssertNil(documents.last?["insulin"])
+        XCTAssertEqual(documents.last?["carbs"] as? Double, 31)
+        XCTAssertTrue(untouched.uploaded)
+        XCTAssertEqual(h.server.entries.count, 3)
+        await h.finish()
+    }
+
+    @MainActor func testWeekOfHistoryMergesRevisionsPrunesAndConfirmsInOrder() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var queue = NightscoutHistoricalQueue(siteFingerprint: "isolated-test")
+        let rows = (0..<10_000).map { index in
+            NightscoutHistoricalQueue.Entry(id: "row-\(index)", measuredAt: now.addingTimeInterval(-60 * Double(index)),
+                                            payload: Data("sample".utf8))
+        }
+        let revised = NightscoutHistoricalQueue.Entry(id: rows[10].id, measuredAt: rows[10].measuredAt,
+                                                        payload: Data("revised".utf8))
+        queue.enqueue(rows + [revised, .init(id: "expired", measuredAt: now.addingTimeInterval(-604_801), payload: Data())], now: now)
+        XCTAssertEqual(queue.entries.map(\.id), rows.reversed().map(\.id))
+        queue.confirm(rows)
+        XCTAssertEqual(queue.entries, [revised])
+        var cap = NightscoutHistoricalQueue(siteFingerprint: "isolated-test")
+        let extras = (0..<100).map {
+            NightscoutHistoricalQueue.Entry(id: "new-\($0)", measuredAt: now, payload: Data())
+        }
+        cap.enqueue(rows + extras, now: now)
+        XCTAssertEqual(cap.entries.count, 10_080)
+        XCTAssertEqual(cap.entries.first, rows[9979])
+        XCTAssertEqual(Array(cap.entries.suffix(100)), extras)
     }
 
     @MainActor func testTreatmentBulkResponseAfterSiteSwitchCannotImportUpdateOrAcknowledge() async throws {
@@ -664,6 +852,8 @@ final class NightscoutHistoryWriteTests: XCTestCase {
 private final class NightscoutHistoryServer {
     struct Request {
         let method: String
+        let path: String
+        let document: [String: Any]?
         let query: [URLQueryItem]
         let entries: [[String: Any]]?
     }
@@ -691,14 +881,31 @@ private final class NightscoutHistoryServer {
 
     func receive(_ request: URLRequest, body: Data?, reply: @escaping (Int, Data?, Error?) -> Void) {
         let entries = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }
-        let row = Request(method: request.httpMethod ?? "GET", query: URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? [], entries: entries)
+        let document = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let row = Request(method: request.httpMethod ?? "GET", path: request.url!.path, document: document,
+                          query: URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? [], entries: entries)
         lock.lock()
         recorded.append(row)
         var status = nextStatus ?? 200
         nextStatus = nil
         var data = Data("[]".utf8)
         var failure: Error?
-        if status == 200 && row.method == "POST", let payload = entries {
+        if status == 200 && row.path == "/api/v1/treatments" && row.method == "POST", let payload = entries {
+            var created = [[String: Any]]()
+            for var entry in payload {
+                entry["_id"] = "generated-\(stored.count + 1)"
+                entry["created_at"] = entry["eventTime"]
+                stored.append(entry)
+                created.append(entry)
+            }
+            data = (try? JSONSerialization.data(withJSONObject: Array(created.reversed()))) ?? Data("[]".utf8)
+            if failNextUploadAfterStoring { failNextUploadAfterStoring = false; failure = URLError(.timedOut) }
+        } else if status == 200 && row.path == "/api/v1/treatments" && row.method == "PUT",
+                  var record = document, let id = record["_id"] as? String {
+            record["created_at"] = record["eventTime"]
+            stored.removeAll { $0["_id"] as? String == id }
+            stored.append(record)
+        } else if status == 200 && row.method == "POST", let payload = entries {
             // Nightscout v1 storage contract: sysTime + type identifies the upsert;
             // $set without _id preserves an existing server ID and unrelated entry types.
             for entry in payload {
@@ -725,7 +932,9 @@ private final class NightscoutHistoryServer {
             let type = row.query.first { $0.name == "find[type]" }?.value
             let timestamps = Set(row.query.filter { $0.name == "find[date][$in][]" }.compactMap(\.value))
             let before = stored.count
-            if type == "sgv" && !timestamps.isEmpty {
+            if row.path.hasPrefix("/api/v1/treatments/") {
+                stored.removeAll { $0["_id"] as? String == request.url!.lastPathComponent }
+            } else if type == "sgv" && !timestamps.isEmpty {
                 stored.removeAll { $0["type"] as? String == type && timestamps.contains(($0["date"] as? NSNumber)?.stringValue ?? "") }
             }
             data = nextDeleteBody ?? Data("{\"deletedCount\":\(before - stored.count)}".utf8)

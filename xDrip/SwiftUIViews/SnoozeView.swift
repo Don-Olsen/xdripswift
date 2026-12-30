@@ -27,6 +27,29 @@ struct AlertAccessAction: View {
     }
 }
 
+/// Delegation is specific to the rule. A paired Watch alone does not own the alarms.
+struct AlertRouteLabel: View {
+    private static func route() -> String {
+        let kinds: [AlertKind] = [.verylow, .low, .high, .veryhigh, .missedreading]
+        let direct = kinds.filter { AlertManager.watchOwnsAlarm($0) }
+        guard !direct.isEmpty else { return "iPhone fordeler" }
+        let alarms = direct.map { $0.alertTitle() }.joined(separator: ", ")
+        return "Direkte på ur · " + alarms + ". iPhone fordeler øvrige varsler."
+    }
+
+    @State private var label = Self.route()
+    var body: some View {
+        Text(label).font(.footnote.weight(.semibold))
+            .onAppear { label = Self.route() }
+            .onReceive(NotificationCenter.default.publisher(for: .libreWatchAlarmDelegationChanged)) { _ in
+                label = Self.route()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                label = Self.route()
+            }
+    }
+}
+
 struct DiscreetAlertStatusView: View {
     let controls: Bool
     var started: () -> Void = {}
@@ -84,8 +107,12 @@ struct DiscreetAlertStatusView: View {
             if waiting {
                 Label(period?.stopped == true ? "Afventer ur · afslutning" : "Afventer ur", systemImage: "applewatch")
                     .font(.caption).foregroundStyle(.secondary)
+            } else if let period, period.until > now, period.confirmed() {
+                Label(period.stopped ? "Ur har bekræftet afslutning" : "Ur har bekræftet Diskret",
+                      systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
             }
             if controls {
+                AlertRouteLabel()
                 Text("Almindelige varsler følger lydløs og haptik på dine enheder. Ingen oplæsning. Tjek også Fokus.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -223,6 +250,12 @@ struct SnoozeView: View {
                     }
                 } footer: {
                     Text("Høj og Højt om lidt er dæmpet, samt Hurtig stigning under højgrænsen. Akut høj og alle lave alarmer fortsætter.")
+                }
+            } else if let until = mealQuiet.waitingUntil, now < until {
+                Section("Måltidsro") {
+                    Text(MealQuietManager.waitingDetail)
+                    Button(MealQuietManager.stopWaitingTitle) { mealQuiet.end(reason: "Afbrudt af brugeren") }
+                        .frame(minHeight: 44)
                 }
             }
 

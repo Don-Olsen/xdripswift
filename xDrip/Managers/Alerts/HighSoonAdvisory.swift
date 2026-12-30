@@ -164,7 +164,7 @@ enum ForecastAlertDeliveryTest {
 
     static func settingsRequest() -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        content.title = "TEST · Alarm"
+        content.title = "TEST · iPhone fordeler"
         content.body = "Prøve af et almindeligt varsel. Ingen handling nødvendig."
         content.sound = .default
         return UNNotificationRequest(identifier: settingsIdentifier, content: content,

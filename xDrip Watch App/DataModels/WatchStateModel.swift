@@ -205,6 +205,13 @@ final class WatchStateModel: NSObject, ObservableObject {
     @Published private(set) var localAlarmReadinessWarning: String?
     @Published private(set) var canRequestLocalAlarmPermission = false
     private let localAlarms = LibreWatchAlarmController()
+    var localAlarmRoute: String {
+        switch libreWatchOwnership {
+        case .watch: return localAlarms.alarmsAreDelegatedToWatch ? "Direkte på ur" : "Afventer alarmansvar"
+        case .iphone: return "iPhone fordeler"
+        case .releasingToPhone, .releasingToWatch, .recovery: return "Alarmansvar afventer"
+        }
+    }
     @Published private(set) var discreetPeriod = DiscreetAlertPeriod.load()
 
     func endDiscreetPeriod(_ displayed: DiscreetAlertPeriod) {

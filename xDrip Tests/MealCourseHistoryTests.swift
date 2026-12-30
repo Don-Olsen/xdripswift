@@ -279,8 +279,17 @@ import XCTest
         XCTAssertTrue(f.core.saveChangesSynchronously())
         var fetches = 0
         var reconciliations = 0
+        let accessor = TreatmentEntryAccessor(coreDataManager: f.core)
+        let days = [today.date, yesterday.date]
         let list = TreatmentsViewModel(coreDataManager: f.core, clock: { f.mealDate },
-            loadTreatments: { fetches += 1; return [plan, today, yesterday, deleted] },
+            loadTreatments: {
+                guard fetches < days.count else {
+                    XCTFail("Unexpected diary fetch")
+                    return nil
+                }
+                defer { fetches += 1 }
+                return try? accessor.diaryTreatments(day: days[fetches], calendar: .current)
+            },
             reconcileReminders: { reconciliations += 1 })
         list.initializeViewIfNeeded()
         XCTAssertEqual(list.hiddenByFilters, 2)
@@ -292,7 +301,9 @@ import XCTest
         list.toggleShowAllForDay()
         XCTAssertTrue(list.filteredTreatments.isEmpty)
         list.toggleShowAllForDay()
+        XCTAssertEqual(fetches, 1, "Filter previews must reuse the loaded day")
         list.selectedDateChanged(yesterday.date)
+        XCTAssertEqual(fetches, 2, "Changing calendar day requires one bounded query")
         XCTAssertFalse(list.showingAllForDay)
         XCTAssertEqual(list.hiddenByFilters, 1)
         list.toggleShowAllForDay()
@@ -303,7 +314,7 @@ import XCTest
         list.toggleBasalInjectionFilter()
         XCTAssertEqual(list.hiddenByFilters, 0)
         XCTAssertEqual(list.filteredTreatments.map(\.rawValue), [2])
-        XCTAssertEqual(fetches, 1)
+        XCTAssertEqual(fetches, 2, "No extra reads on filter changes")
         XCTAssertEqual(reconciliations, 1)
     }
 

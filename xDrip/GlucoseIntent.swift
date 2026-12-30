@@ -16,6 +16,14 @@ struct GlucoseIntent: AppIntent {
     
     static var authenticationPolicy = IntentAuthenticationPolicy.alwaysAllowed
 
+    static func checkedAge(of timestamp: Date, now: Date) throws -> TimeInterval {
+        let age = now.timeIntervalSince(timestamp)
+        guard (0...1800).contains(age) else {
+            throw IntentError.message("Der er ingen aktuelle blodsukkermålinger.")
+        }
+        return age
+    }
+
     @MainActor
     func perform() async throws -> some ReturnsValue<Double> & ProvidesDialog & ShowsSnippetView {
         let coreDataManager = try await CoreDataManager.create(for: ConstantsCoreData.modelName)
@@ -24,9 +32,11 @@ struct GlucoseIntent: AppIntent {
         let bgReadings = bgReadingsAccessor.getLatestBgReadings(limit: nil, fromDate: Date(timeIntervalSinceNow: -14400), forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false).sorted { $0.timeStamp < $1.timeStamp }
         
         guard let latestBgReading = bgReadings.last else {
-            throw IntentError.message("No glucose data")
+            throw IntentError.message("Der er ingen aktuelle blodsukkermålinger.")
         }
         
+        // Throw before creating either the numeric Shortcuts result or the Siri snippet.
+        let age = try Self.checkedAge(of: latestBgReading.timeStamp, now: Date())
         let isMgDl = UserDefaults.standard.bloodGlucoseUnitIsMgDl
         
         let value = latestBgReading.finalValue.mgDlToMmol(mgDl: isMgDl)
@@ -51,12 +61,8 @@ struct GlucoseIntent: AppIntent {
         }
         
         var dialogString: IntentDialog = "Your blood glucose is currently \(valueString) and \(trendDescription)"
-        let minutesAgo = (bgReadingDates.last?.timeIntervalSinceNow ?? .greatestFiniteMagnitude) / 60
-        let minutesAgoString = abs(Int(minutesAgo))
-        
-        if minutesAgo < -30 {
-            dialogString = "Sorry, there are no recent blood glucose values."
-        } else if minutesAgo < -7 {
+        if age > 420 {
+            let minutesAgoString = Int(age / 60)
             dialogString = "\(minutesAgoString) minutes ago your blood glucose was \(valueString) "
         }
         
@@ -80,6 +86,31 @@ struct GlucoseIntent: AppIntent {
                 highContrast: nil
             )
         )
+    }
+}
+
+/// History is timestamped text, never an input masquerading as a current number.
+struct LastKnownGlucoseIntent: AppIntent {
+    static var title: LocalizedStringResource = "Sidste kendte blodsukker med tidspunkt"
+    static var authenticationPolicy = IntentAuthenticationPolicy.requiresAuthentication
+
+    static func report(value: Double, measuredAt: Date, isMgDl: Bool) -> String {
+        let number = value.mgDlToMmolAndToString(mgDl: isMgDl)
+        let date = measuredAt.formatted(date: .abbreviated, time: .shortened)
+        return "Sidste måling \(date) · \(number) \(isMgDl ? "mg/dL" : "mmol/L")"
+    }
+
+    @MainActor
+    func perform() async throws -> some ReturnsValue<String> & ProvidesDialog {
+        let core = try await CoreDataManager.create(for: ConstantsCoreData.modelName)
+        guard let reading = BgReadingsAccessor(coreDataManager: core).getLatestBgReadings(
+            limit: 1, fromDate: nil, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false
+        ).first, reading.timeStamp <= Date() else {
+            throw IntentError.message("Ingen blodsukkermålinger.")
+        }
+        let text = Self.report(value: reading.finalValue, measuredAt: reading.timeStamp,
+                               isMgDl: UserDefaults.standard.bloodGlucoseUnitIsMgDl)
+        return .result(value: text, dialog: "\(text)")
     }
 }
 

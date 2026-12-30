@@ -18,6 +18,7 @@ struct PhoneAlarmRepeats {
     struct Reservation: Equatable {
         let id = UUID()
         let kind: AlertKind
+        let includedTrend: AlertKind?
         let start: Date
         let sessionID: UUID?
     }
@@ -63,15 +64,16 @@ struct PhoneAlarmRepeats {
                 (raw == AlertKind.veryhigh.rawValue && kind == .high)
         }
         if pending.values.contains(where: {
-            $0.sessionID == sessionID && date.timeIntervalSince($0.start) < 15 && blocksKind($0.kind.rawValue)
+            $0.sessionID == sessionID && date.timeIntervalSince($0.start) < 15 &&
+                (blocksKind($0.kind.rawValue) || $0.includedTrend == kind)
         }) { return true }
         return Self.receipts(defaults, at: date).contains {
             ($0.sessionID == nil || $0.sessionID == sessionID) && blocksKind($0.kind)
         }
     }
 
-    mutating func reserve(_ kind: AlertKind, at date: Date, sessionID: UUID?) -> Reservation {
-        let token = Reservation(kind: kind, start: date, sessionID: sessionID)
+    mutating func reserve(_ kind: AlertKind, at date: Date, sessionID: UUID?, includedTrend: AlertKind? = nil) -> Reservation {
+        let token = Reservation(kind: kind, includedTrend: includedTrend, start: date, sessionID: sessionID)
         pending[kind] = token
         if kind == .verylow { pending[.low] = nil }
         if kind == .veryhigh { pending[.high] = nil }
@@ -88,6 +90,10 @@ struct PhoneAlarmRepeats {
         let until = token.start.addingTimeInterval(Double(ConstantsAlerts.defaultDelayBetweenAlertsOfSameKindInMinutes * 60))
         Self.record(.init(kind: token.kind.rawValue, id: token.id, until: until, sessionID: token.sessionID),
                     at: token.start, defaults: defaults)
+        if let trend = token.includedTrend {
+            Self.record(.init(kind: trend.rawValue, id: token.id, until: until, sessionID: token.sessionID),
+                        at: token.start, defaults: defaults)
+        }
     }
 }
 
@@ -480,8 +486,9 @@ public class AlertManager: NSObject {
                 // create helper to check and fire alerts
                 let checkAlertAndFireHelper = { (_ alertKind: AlertKind) -> Bool in self.checkAlertAndFire(alertKind: alertKind, lastBgReading: lastBgReading, lastButOneBgReading: lastButOneBgReading, lastCalibration: lastCalibration, transmitterBatteryInfo: transmitterBatteryInfo) }
                 
-                // Specify the order in which alerts should be checked and group those with related snoozes.
-                var alertGroupsByPreference: [[AlertKind]] = [[.verylow], [.fastdrop], [.low], [.fastrise], [.veryhigh, .high], [.calibration]]
+                // Check urgent conditions before warnings. Pauses of an urgent threshold
+                // also cover its ordinary threshold, but never pause a separate trend.
+                var priority: [AlertKind] = [.verylow, .fastdrop, .veryhigh, .low, .fastrise, .high, .calibration]
 
                 // Select exactly one persisted battery configuration from the received payload.
                 // The firing path therefore reads the G7 value from the G7 AlertEntry, the G5 value
@@ -489,24 +496,14 @@ public class AlertManager: NSObject {
                 // use the configured transmitter type here: a device change can temporarily leave
                 // that selection and the last received battery packet out of sync.
                 if let batteryAlertKind = AlertKind.batteryAlertKind(for: transmitterBatteryInfo) {
-                    alertGroupsByPreference.append([batteryAlertKind])
+                    priority.append(batteryAlertKind)
                 }
 
-                alertGroupsByPreference.append([.phonebatterylow])
-                
-                // only raise first alert group that's been tripped
-                // check the result to see if it's an alert kind that creates an immediate notification that contains the reading value
-                if let result = alertGroupsByPreference.first(where: { (alertGroup: [AlertKind]) -> Bool in
-                    checkAlertGroupAndFire(alertGroup, checkAlertAndFireHelper)
-                }) {
-                    // in this check were assuming that if there's one alertKind in a group that creates an immediate notification, then also the other(s) do(es)
-                    for alertKind in result {
-                        if alertKind.createsImmediateNotificationWithBGReading() {
-                            immediateNotificationCreated = true
-                        }
-                    }
+                priority.append(.phonebatterylow)
+                if let fired = priority.first(where: checkAlertAndFireHelper) {
+                    immediateNotificationCreated = fired.createsImmediateNotificationWithBGReading()
                 }
-                    
+
                 // the missed reading alert will be a future planned alert
                 _ = checkAlertAndFireHelper(.missedreading)
                 
@@ -1436,29 +1433,13 @@ public class AlertManager: NSObject {
 
     // MARK: - private helper functions
     
-    /// Checks group of alerts - Not to be used for alerts with delay (ie missedreading)
-    /// - parameters:
-    ///     - alertGroup : array of AlertKind, function loops through alerts, as soon as one of them is snoozed, returns false. This is for example to allow that low alert goes off while very low is snoozed. In this case the array will be .verylow, .low  .verylow will be checked first
-    ///     - checkAlertAndFireHelper : a function that will check the alert and if necessary fire (or plan it if for example missed reading alert)
-    /// - returns:
-    ///     - returns false early as soon as it finds a snoozed alert
-    ///     - if no alert is snoozed, then returns true if as soon as one of the  alerts in the array is triggered
-    private func checkAlertGroupAndFire(_ alertGroup: [AlertKind], _ checkAlertAndFireHelper: (_: AlertKind) -> Bool) -> Bool {
-        for alertKind in alertGroup {
-            // first check if the alert needs to fire, even if the alert would be snoozed, this will ensure logging.
-            if checkAlertAndFireHelper(alertKind) { return true }
-            
-            if let remainingSeconds = getSnoozeParameters(alertKind: alertKind).getSnoozeValue().remainingSeconds {
-                trace("in checkAlertGroupAndFire before calling getSnoozeValue for alert '%{public}@', remaining seconds = %{public}@", log: log, category: ConstantsLog.categoryAlertManager, type: .debug, alertKind.descriptionForLogging(), remainingSeconds.description)
-            }
-            
-            // if alertKind is snoozed then we don't want to check the next alert (example if verylow is snoozed then don't check low)
-            if getSnoozeParameters(alertKind: alertKind).getSnoozeValue().isSnoozed { return false }
-        }
-        
-        return false
+    // If a system sound is attached, iOS controls its haptic. In Discreet
+    // request a separate vibration only for silent, immediate foreground alerts.
+    static func directVibration(selected: Bool, delay: Int, discreet: Bool,
+                                systemSound: Bool, inForeground: Bool) -> Bool {
+        selected && delay == 0 && (!discreet || (inForeground && !systemSound))
     }
-    
+
     /// A notification action may arrive after a new reading or a Watch handoff.
     /// Rebuild from current rules and the latest stored value, even during a long gap.
     private func rescheduleMissedReadingAlert() {
@@ -1490,7 +1471,8 @@ public class AlertManager: NSObject {
 
         // Resolve the schedule and its deadline from the same clock reading.
         let scheduleDate = readingNotifications.scheduleDate()
-        if alertKind == .low && getSnoozeParameters(alertKind: .verylow).activeSnoozeUntil(at: scheduleDate) != nil {
+        if (alertKind == .low && getSnoozeParameters(alertKind: .verylow).activeSnoozeUntil(at: scheduleDate) != nil) ||
+            (alertKind == .high && getSnoozeParameters(alertKind: .veryhigh).getSnoozeValue().isSnoozed) {
             conditionIsSuppressedBySnooze = true
         }
         let (currentAlertEntry, nextAlertEntry) = alertEntriesAccessor.getCurrentAndNextAlertEntry(forAlertKind: alertKind, forWhen: scheduleDate, alertTypesAccessor: alertTypesAccessor)
@@ -1595,14 +1577,18 @@ public class AlertManager: NSObject {
             // Only glucose thresholds and rate-of-change alerts need glucose context.
             // Device, calibration and missing-data warnings remain text-only.
             let includesGlucose: Bool
-            if alertKind == .verylow, !quietPeriodSuppresses(.fastdrop),
-               !getSnoozeParameters(alertKind: .fastdrop).getSnoozeValue().isSnoozed {
-                let (drop, next) = alertEntriesAccessor.getCurrentAndNextAlertEntry(
-                    forAlertKind: .fastdrop, forWhen: scheduleDate, alertTypesAccessor: alertTypesAccessor)
-                if !drop.isDisabled, AlertKind.fastdrop.alertNeeded(currentAlertEntry: drop, nextAlertEntry: next,
+            var includedTrend: AlertKind?
+            let trend: AlertKind? = alertKind == .verylow ? .fastdrop : (alertKind == .veryhigh ? .fastrise : nil)
+            if let trend, !quietPeriodSuppresses(trend),
+               !getSnoozeParameters(alertKind: trend).getSnoozeValue().isSnoozed,
+               !repeats.blocks(trend, at: scheduleDate, defaults: silenceDefaults, sessionID: sessionID) {
+                let (rule, next) = alertEntriesAccessor.getCurrentAndNextAlertEntry(
+                    forAlertKind: trend, forWhen: scheduleDate, alertTypesAccessor: alertTypesAccessor)
+                if !rule.isDisabled, trend.alertNeeded(currentAlertEntry: rule, nextAlertEntry: next,
                     lastBgReading: lastBgReading, lastButOneBgReading, lastCalibration: lastCalibration,
                     transmitterBatteryInfo: transmitterBatteryInfo, scheduleDate: scheduleDate).alertNeeded {
-                    content.body = AlertKind.fastdrop.alertTitle()
+                    content.body = trend.alertTitle()
+                    includedTrend = trend
                 }
             }
             switch alertKind {
@@ -1805,11 +1791,16 @@ public class AlertManager: NSObject {
             } else {
                 offerHighReview = nil
             }
-            let reservation = immediate ? reserveImmediate(alertKind, at: scheduleDate, sessionID: sessionID) : nil
+            let reservation = immediate ? reserveImmediate(alertKind, at: scheduleDate,
+                sessionID: sessionID, includedTrend: includedTrend) : nil
             submitReadingAlert(notificationRequest, kind: alertKind, reservation: reservation,
                                context: quietRequest, onAccepted: offerHighReview)
 
-            if delayInSecondsToUse == 0, !discreet, currentAlertEntry.alertType.vibrate {
+            if Self.directVibration(selected: currentAlertEntry.alertType.vibrate, delay: delayInSecondsToUse,
+                                    discreet: discreet, systemSound: content.sound != nil,
+                                    inForeground: Thread.isMainThread && MainActor.assumeIsolated {
+                                        UIApplication.shared.applicationState == .active
+                                    }) {
                 AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
             }
             
@@ -1849,8 +1840,9 @@ public class AlertManager: NSObject {
     
     /// One reservation covers the initial add and, when needed, the image-free retry.
     /// A delayed reply may neither undo a later user action nor replace a newer request.
-    func reserveImmediate(_ kind: AlertKind, at date: Date, sessionID: UUID?) -> PhoneAlarmRepeats.Reservation {
-        repeats.reserve(kind, at: date, sessionID: sessionID)
+    func reserveImmediate(_ kind: AlertKind, at date: Date, sessionID: UUID?,
+                          includedTrend: AlertKind? = nil) -> PhoneAlarmRepeats.Reservation {
+        repeats.reserve(kind, at: date, sessionID: sessionID, includedTrend: includedTrend)
     }
 
     func submitReadingAlert(_ request: UNNotificationRequest, kind: AlertKind,
@@ -2106,7 +2098,7 @@ extension AlertManager {
         coreDataManager.saveChanges()
     }
 
-    private static func watchOwnsAlarm(_ kind: AlertKind) -> Bool {
+    static func watchOwnsAlarm(_ kind: AlertKind) -> Bool {
         guard let watchKind = LibreWatchAlarmKind(rawValue: kind.rawValue),
               [.watch, .releasingToPhone].contains(LibreWatchSessionStore.loadOwnership()),
               let session = LibreWatchSessionStore.loadSession(),

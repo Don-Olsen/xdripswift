@@ -771,6 +771,8 @@ enum MealNotificationRequest {
                             onStale()
                         } else if error != nil {
                             onIssue?("Påmindelsen kunne ikke oprettes. Kontrollér notifikationsindstillingerne.")
+                        } else if request.identifier.hasPrefix(PlannedMealReminder.identifierPrefix) {
+                            NotificationCenter.default.post(name: PlannedMealReminder.scheduleChanged, object: nil)
                         }
                     }
                 }
@@ -802,6 +804,40 @@ enum MealReminderIssueCenter {
 /// A notification asks for confirmation; it never makes a planned meal count as eaten.
 enum PlannedMealReminder {
     static let identifierPrefix = "xdrip.plannedMeal."
+    static let scheduleChanged = Notification.Name("xdrip.plannedMeal.scheduleChanged")
+    private static let dueKey = "plannedMealDue"
+
+    struct Notice: Equatable {
+        let due: Date
+        let followup: Bool
+    }
+
+    /// Show only an actual, pending request for this plan. A relative interval
+    /// must never restart just because the user reopens the diary.
+    static func next(uuid: String, mealDate: Date, pending: [UNNotificationRequest], now: Date) -> Notice? {
+        pending.compactMap { request -> Notice? in
+            guard tappedUUID(from: request) == uuid,
+                  let timestamp = request.content.userInfo[dueKey] as? Double, timestamp.isFinite else { return nil }
+            let followup = request.identifier == followupIdentifier(for: uuid)
+            let due = Date(timeIntervalSince1970: timestamp)
+            let expected = mealDate.addingTimeInterval(followup ? 900 : 0)
+            guard due > now, abs(due.timeIntervalSince(expected)) < 1 else { return nil }
+            return Notice(due: due, followup: followup)
+        }.min { $0.due < $1.due }
+    }
+
+    static func restriction(_ status: UNAuthorizationStatus, alerts: UNNotificationSetting,
+                            sound: UNNotificationSetting) -> String? {
+        switch status {
+        case .provisional: return "Foreløbig tilladelse. Påmindelsen kan komme lydløst."
+        case .ephemeral: return "Midlertidig tilladelse til påmindelser."
+        case .authorized:
+            if alerts != .enabled { return "Visning af varsler er begrænset." }
+            return sound == .enabled ? nil : "Lyd er slået fra for påmindelser."
+        default: return "Tillad notifikationer i Indstillinger for at få påmindelser."
+        }
+    }
+
     static let openRequested = Notification.Name("xdrip.plannedMeal.openRequested")
     static let uuidUserInfoKey = "plannedMealUUID"
     private static let pendingOpenKey = "plannedMealPendingOpenUUID"
@@ -824,7 +860,7 @@ enum PlannedMealReminder {
             content.body = "\(gramsText) g er planlagt nu. Tryk og bekræft, når du spiser."
         }
         content.sound = .default
-        content.userInfo = [uuidUserInfoKey: uuid]
+        content.userInfo = [uuidUserInfoKey: uuid, dueKey: date.timeIntervalSince1970]
         return UNNotificationRequest(identifier: identifier(for: uuid), content: content,
             trigger: UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false))
     }
@@ -838,7 +874,7 @@ enum PlannedMealReminder {
         let insulinText = MealReminderNumber.text(bolusUnits, minimumFractionDigits: 1, locale: locale)
         content.body = "Du har registreret \(insulinText) E, men måltidet er ikke bekræftet. Åbn xDrip og kontrollér planen."
         content.sound = .default
-        content.userInfo = [uuidUserInfoKey: uuid]
+        content.userInfo = [uuidUserInfoKey: uuid, dueKey: date.timeIntervalSince1970]
         return UNNotificationRequest(identifier: followupIdentifier(for: uuid), content: content,
             trigger: UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false))
     }
@@ -879,6 +915,7 @@ enum PlannedMealReminder {
         let id = followupIdentifier(for: uuid)
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+        NotificationCenter.default.post(name: scheduleChanged, object: nil)
     }
 
     static func cancel(uuid: String) {

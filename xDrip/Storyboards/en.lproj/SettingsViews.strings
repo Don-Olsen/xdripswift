@@ -616,3 +616,7 @@
 "settingsviews_insulinCurveSectionTitle" = "Insulin curve · IOB";
 "settingsviews_carbohydrateCurveSectionTitle" = "Carbohydrate absorption · COB";
 "settingsviews_forecastSettingsSectionFooter" = "These parameters belong to the forecast. Dose profile settings are separate, under Treatment and pen.";
+
+"mealQuiet.waiting.title" = "Meal quiet · Waiting for the next reading";
+"mealQuiet.waiting.detail" = "Entry saved. Waiting for the next reading. Meal quiet does not mute any alerts while waiting.";
+"mealQuiet.waiting.stop" = "Stop waiting";

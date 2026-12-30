@@ -1011,6 +1011,26 @@ final class LocalTreatmentPlanningTests: XCTestCase {
         XCTAssertEqual(entry.healthKitSyncVersion?.intValue, 2)
     }
 
+    func testNextReminderRequiresCurrentPendingPlanAndDistinguishesQuietAccess() throws {
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let uuid = UUID().uuidString
+        let meal = date.addingTimeInterval(600), check = date.addingTimeInterval(1500)
+        let first = try XCTUnwrap(PlannedMealReminder.request(uuid: uuid, grams: 40, bolusUnits: 1, at: meal, now: date))
+        let follow = try XCTUnwrap(PlannedMealReminder.followupRequest(uuid: uuid, bolusUnits: 1, at: check, now: date))
+        let pending = [follow, first]
+        XCTAssertEqual(PlannedMealReminder.next(uuid: uuid, mealDate: meal, pending: pending, now: date),
+                       .init(due: meal, followup: false))
+        XCTAssertEqual(PlannedMealReminder.next(uuid: uuid, mealDate: meal, pending: pending, now: meal),
+                       .init(due: check, followup: true))
+        XCTAssertNil(PlannedMealReminder.next(uuid: uuid, mealDate: meal, pending: pending, now: check))
+        XCTAssertNil(PlannedMealReminder.next(uuid: uuid, mealDate: check, pending: pending, now: date))
+        XCTAssertNil(PlannedMealReminder.next(uuid: UUID().uuidString, mealDate: meal, pending: pending, now: date))
+        XCTAssertNil(PlannedMealReminder.restriction(.authorized, alerts: .enabled, sound: .enabled))
+        XCTAssertNotNil(PlannedMealReminder.restriction(.provisional, alerts: .enabled, sound: .enabled))
+        XCTAssertNotNil(PlannedMealReminder.restriction(.authorized, alerts: .disabled, sound: .enabled))
+        XCTAssertNotNil(PlannedMealReminder.restriction(.authorized, alerts: .enabled, sound: .disabled))
+    }
+
     func testReminderRequiresFuturePlanAndCannotBeClearedAsGlucoseAlert() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let uuid = UUID().uuidString

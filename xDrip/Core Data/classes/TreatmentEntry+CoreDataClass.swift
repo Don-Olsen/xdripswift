@@ -170,6 +170,19 @@ public class TreatmentEntry: NSManagedObject, Comparable {
 		super.init(entity: entity, insertInto: context)
 	}
 	
+    /// Local component IDs append a type suffix to the complete (possibly hyphenated)
+    /// server ID. Legacy Exercise rows used the carbohydrate suffix.
+    var nightscoutServerID: String {
+        let suffix = treatmentType == .Exercise && id.hasSuffix(TreatmentType.Carbs.idExtension())
+            ? TreatmentType.Carbs.idExtension() : treatmentType.idExtension()
+        return id.hasSuffix(suffix) ? String(id.dropLast(suffix.count)) : id
+    }
+
+    var permitsNightscoutExport: Bool {
+        !isDeleted && managedObjectContext != nil && !isHealthKitImported && !isWatchLocalOnly &&
+            (treatmentType != .Carbs || isConfirmedMeal)
+    }
+
 	/// - get the dictionary representation required for creating a new treatment @ Nightscout using POST or updating an existing treatment @ Nightscout using PUT
     /// - splits of "-carbs" "-insulin" or "-exercise" from the id
 	func dictionaryRepresentationForNightscoutUpload(reuseDateFormatter: DateFormatter? = nil) -> [String: Any] {
@@ -182,10 +195,8 @@ public class TreatmentEntry: NSManagedObject, Comparable {
 			"eventTime": self.date.ISOStringFromDate(reuseDateFormatter: reuseDateFormatter),
 		]
 		
-        // if id exists, then add it also
-        // split off the "-carbs", "-insulin" or "-exercise"
-        if id != TreatmentEntry.EmptyId {
-            dict["_id"] = id.split(separator: "-")[0]
+        if !nightscoutServerID.isEmpty {
+            dict["_id"] = nightscoutServerID
         }
         
 		// Checks the treatmentType and add specific information.

@@ -10386,3 +10386,240 @@ extension LibreWatchValuePipelineTests {
         XCTAssertFalse(allows(old))
     }
 }
+
+extension LibreWatchValuePipelineTests {
+    func testWatchColdLaunchAcceptsEscalationBeforePermissionAndRetainsOnlyCurrentCandidate() throws {
+        let settings = alarmSettings()
+        let lease = alarmDelegation(settings)
+        var state = LibreWatchAlarmState()
+        state.use(settings)
+        let first = UUID()
+        _ = state.accept(id: first, measuredAt: receivedAt, glucose: 70, settings: settings,
+                         delegation: lease, watchOwnsSensor: true, now: receivedAt)
+        let episode = try XCTUnwrap(state.episode)
+        state.recordAutomaticThrottle(.low, readingID: first, until: receivedAt.addingTimeInterval(300))
+        var restored = try JSONDecoder().decode(LibreWatchAlarmState.self, from: JSONEncoder().encode(state))
+        var queue = WatchGlucoseDeliveryQueue()
+        let now = receivedAt.addingTimeInterval(60)
+        let urgent = UUID()
+        let rule = try XCTUnwrap(restored.accept(id: urgent, measuredAt: now, glucose: 38, settings: settings,
+            delegation: lease, watchOwnsSensor: true, now: now))
+        XCTAssertEqual(rule.kind, .veryLow)
+        let candidate = WatchGlucoseDeliveryQueue.Candidate(id: urgent, glucose: 38, measuredAt: now,
+            settings: settings, rule: rule, quietGeneration: 0, silenceGeneration: 0)
+        queue.holdForPermission(candidate)
+        XCTAssertNil(queue.submitting)
+        XCTAssertFalse(restored.snoozeNotification(kind: .low, session: settings.sessionID.uuidString,
+            reading: first, episodeID: episode.id, identifier: "libreWatchAlarm.1", baseline: nil,
+            settings: settings, delegation: lease, watchOwnsSensor: true, notificationsAuthorized: true, at: now))
+        XCTAssertTrue(restored.userSnoozes.isEmpty)
+        let waiting = try XCTUnwrap(queue.takeAfterPermission())
+        XCTAssertTrue(restored.glucoseNotificationIsCurrent(readingID: waiting.id, rule: waiting.rule,
+            submittedSettings: waiting.settings, currentSettings: settings, delegation: lease,
+            watchOwnsSensor: true, notificationsAuthorized: true, now: now))
+        XCTAssertNil(queue.takeAfterPermission())
+        queue.holdForPermission(candidate)
+        queue.holdForPermission(nil)
+        XCTAssertNil(queue.takeAfterPermission(), "Normalization must discard the waiting candidate")
+        queue.holdForPermission(candidate)
+        queue.cancel()
+        XCTAssertNil(queue.takeAfterPermission(), "Denial or handoff must discard the waiting candidate")
+    }
+
+    func testWatchPauseGenerationsSurviveRestartAndRetireOnlyAffectedEpisodes() throws {
+        let settings = alarmSettings()
+        let lease = alarmDelegation(settings)
+        for value in [38.0, 70, 190, 270] {
+            var state = LibreWatchAlarmState()
+            state.use(settings)
+            state.beganMealQuiet()
+            state.beganSelectiveSilence()
+            let id = UUID()
+            let rule = try XCTUnwrap(state.accept(id: id, measuredAt: receivedAt, glucose: value, settings: settings,
+                delegation: lease, watchOwnsSensor: true, now: receivedAt))
+            var restored = try JSONDecoder().decode(LibreWatchAlarmState.self, from: JSONEncoder().encode(state))
+            XCTAssertEqual(restored.mealQuietGeneration, 1)
+            XCTAssertEqual(restored.selectiveSilenceGeneration, 1)
+            var current = restored
+            XCTAssertTrue(current.snoozeNotification(kind: rule.kind, session: settings.sessionID.uuidString,
+                reading: id, episodeID: state.episode?.id, identifier: "libreWatchAlarm.\(rule.kind.rawValue)",
+                baseline: nil, settings: settings, delegation: lease, watchOwnsSensor: true,
+                notificationsAuthorized: true, at: receivedAt.addingTimeInterval(1)))
+            restored.beganMealQuiet()
+            XCTAssertEqual(restored.episode == nil, rule.kind == .high)
+            restored.beganSelectiveSilence()
+            XCTAssertEqual(restored.episode == nil, rule.kind == .high || rule.kind == .veryHigh)
+        }
+    }
+
+    func testWatchSnoozeRequiresContinuousCurrentEpisodeAndCurrentAuthority() throws {
+        let settings = alarmSettings()
+        let lease = alarmDelegation(settings)
+        let first = UUID()
+        var state = LibreWatchAlarmState()
+        state.use(settings)
+        state.beginWatchOwnership(at: receivedAt)
+        XCTAssertEqual(state.accept(id: first, measuredAt: receivedAt, glucose: 70, settings: settings,
+            delegation: lease, watchOwnsSensor: true, now: receivedAt)?.kind, .low)
+        let episodeID = try XCTUnwrap(state.episode?.id)
+        state.recordAutomaticThrottle(.low, readingID: first, until: receivedAt.addingTimeInterval(300))
+
+        func attempt(_ value: inout LibreWatchAlarmState, at seconds: TimeInterval = 90,
+                     owner: Bool = true, allowed: Bool = true, delegated: Bool = true) -> Bool {
+            value.snoozeNotification(kind: .low, session: settings.sessionID.uuidString, reading: first,
+                episodeID: episodeID, identifier: "libreWatchAlarm.1", baseline: nil, settings: settings,
+                delegation: delegated ? lease : nil, watchOwnsSensor: owner, notificationsAuthorized: allowed,
+                at: receivedAt.addingTimeInterval(seconds))
+        }
+
+        let original = state
+        XCTAssertFalse(attempt(&state, owner: false))
+        XCTAssertFalse(attempt(&state, allowed: false))
+        XCTAssertFalse(attempt(&state, delegated: false))
+        XCTAssertFalse(attempt(&state, at: 181))
+        XCTAssertEqual(state, original)
+        state.endWatchOwnership()
+        state.beginWatchOwnership(at: receivedAt.addingTimeInterval(60))
+        XCTAssertFalse(attempt(&state), "A new handoff cannot revive the previous owner's action")
+
+        for next in [38.0, 115, 270, 69] {
+            var restored = try JSONDecoder().decode(LibreWatchAlarmState.self, from: JSONEncoder().encode(original))
+            let when = receivedAt.addingTimeInterval(60)
+            _ = restored.accept(id: UUID(), measuredAt: when, glucose: next, settings: settings,
+                                delegation: lease, watchOwnsSensor: true, now: when)
+            let before = restored
+            XCTAssertEqual(attempt(&restored), next == 69)
+            if next == 69 {
+                XCTAssertEqual(restored.snoozedUntil(.veryLow, settings: settings), receivedAt.addingTimeInterval(990))
+                XCTAssertFalse(attempt(&restored), "The same action cannot extend a user pause")
+            } else {
+                XCTAssertEqual(restored, before, "Escalation or normalization makes the earlier low stale")
+                let again = receivedAt.addingTimeInterval(120)
+                _ = restored.accept(id: UUID(), measuredAt: again, glucose: 70, settings: settings,
+                                    delegation: lease, watchOwnsSensor: true, now: again)
+                XCTAssertFalse(attempt(&restored, at: 121), "A second low is a different episode")
+            }
+        }
+    }
+
+    func testWatchMissedActionRequiresTheCurrentlyScheduledBaselineAndDeadline() throws {
+        let fixture = try alarmReadinessFixture()
+        let settings = try XCTUnwrap(fixture.configuration.settings)
+        let id = try XCTUnwrap(fixture.state.scheduledMissedID)
+        var state = fixture.state
+        func attempt(at seconds: TimeInterval) -> Bool {
+            state.snoozeNotification(kind: .missed, session: settings.sessionID.uuidString, reading: nil,
+                episodeID: nil, identifier: id, baseline: receivedAt, settings: settings,
+                delegation: fixture.configuration.delegation, watchOwnsSensor: true,
+                notificationsAuthorized: true, at: receivedAt.addingTimeInterval(seconds))
+        }
+        XCTAssertFalse(attempt(at: 299))
+        XCTAssertTrue(attempt(at: 301))
+        XCTAssertFalse(attempt(at: 302))
+        state = fixture.state
+        state.lastReadingAt = receivedAt.addingTimeInterval(60)
+        XCTAssertFalse(attempt(at: 301))
+        XCTAssertTrue(state.userSnoozes.isEmpty)
+    }
+
+    func testWatchRejectedMissedReplacementRetainsLastDeadlineAndRechecksRetryAndLateReply() throws {
+        let fixture = try alarmReadinessFixture()
+        var state = fixture.state
+        let config = fixture.configuration
+        let now = receivedAt.addingTimeInterval(60)
+        state.lastReadingID = UUID()
+        state.lastReadingAt = now
+        let previous = state
+        func candidate(at seconds: TimeInterval) throws -> LibreWatchMissedDeadline {
+            try XCTUnwrap(LibreWatchMissedDeadline(state: state, configuration: config, watchOwnsSensor: true,
+                                                   authorized: true, now: now.addingTimeInterval(seconds)))
+        }
+        func evidence(_ request: LibreWatchMissedDeadline) -> LibreWatchAlarmPendingRequest {
+            .init(identifier: request.identifier, kind: .missed, sessionID: request.sessionID.uuidString,
+                  baseline: request.baseline, triggerInterval: request.interval, repeats: false)
+        }
+        let first = try candidate(at: 0)
+        XCTAssertNotEqual(first.identifier, previous.scheduledMissedID)
+        let fallbackID = try XCTUnwrap(previous.scheduledMissedID)
+        let firedAt = try XCTUnwrap(previous.scheduledMissedAt)
+        let atFallback = try candidate(at: firedAt.timeIntervalSince(now))
+        XCTAssertTrue(atFallback.needsReplacement(whenPresenting: fallbackID, baseline: receivedAt,
+            state: state, at: firedAt), "A stale foreground fallback must re-arm the current deadline")
+        XCTAssertFalse(atFallback.needsReplacement(whenPresenting: first.identifier, baseline: now,
+            state: state, at: firedAt))
+        XCTAssertFalse(atFallback.needsReplacement(whenPresenting: "unrelated", baseline: receivedAt,
+            state: state, at: firedAt))
+        XCTAssertFalse(first.confirm(nil, delivered: false, state: &state, configuration: config,
+            watchOwnsSensor: true, authorized: true, now: now))
+        XCTAssertEqual(state, previous, "Rejected add must leave the previous deadline intact")
+        XCTAssertEqual(LibreWatchMissedDeadline.retryDelays, [1, 4])
+        let retry = try candidate(at: 1)
+        XCTAssertEqual(retry.date, first.date, "Retry must not extend the deadline")
+        XCTAssertFalse(retry.confirm(evidence(first), delivered: false, state: &state, configuration: config,
+            watchOwnsSensor: true, authorized: true, now: now.addingTimeInterval(1)))
+        XCTAssertEqual(state, previous)
+        let last = try candidate(at: 5)
+        let accepted = evidence(last)
+        XCTAssertFalse(last.confirm(accepted, delivered: false, state: &state, configuration: config,
+            watchOwnsSensor: false, authorized: true, now: now.addingTimeInterval(5)))
+        XCTAssertFalse(last.confirm(accepted, delivered: false, state: &state, configuration: config,
+            watchOwnsSensor: true, authorized: false, now: now.addingTimeInterval(5)))
+        XCTAssertEqual(state, previous)
+        XCTAssertTrue(last.confirm(accepted, delivered: false, state: &state, configuration: config,
+            watchOwnsSensor: true, authorized: true, now: now.addingTimeInterval(5)))
+        XCTAssertEqual(state.scheduledMissedID, first.identifier)
+        XCTAssertEqual(state.scheduledMissedAt, first.date)
+        XCTAssertEqual(state.scheduledMissedInterval, 295)
+        state.lastReadingAt = now.addingTimeInterval(60)
+        let newer = state
+        XCTAssertFalse(first.confirm(evidence(first), delivered: false, state: &state, configuration: config,
+            watchOwnsSensor: true, authorized: true, now: now.addingTimeInterval(60)))
+        XCTAssertEqual(state, newer)
+    }
+
+    func testWatchMissedDeadlineSurvivesPendingDisableButStopsForConfirmedDisable() throws {
+        var fixture = try alarmReadinessFixture()
+        var disabled = alarmSettings(enabled: false)
+        disabled.revision += 1
+        XCTAssertTrue(fixture.configuration.propose(disabled, session: session))
+        XCTAssertNotNil(LibreWatchMissedDeadline(state: fixture.state, configuration: fixture.configuration,
+            watchOwnsSensor: true, authorized: true, now: receivedAt))
+        XCTAssertTrue(fixture.configuration.confirm(alarmDelegation(disabled), session: session))
+        XCTAssertNil(LibreWatchMissedDeadline(state: fixture.state, configuration: fixture.configuration,
+            watchOwnsSensor: true, authorized: true, now: receivedAt))
+        fixture.state.clearMissedNotification()
+        XCTAssertNil(fixture.state.scheduledMissedID)
+        XCTAssertNil(fixture.state.scheduledMissedConfirmed)
+        XCTAssertNil(fixture.state.scheduledMissedInterval)
+        XCTAssertNil(fixture.state.scheduledMissedAt)
+    }
+
+    func testWatchTapPolicyAndLocalProbeAreIndependentOfDiscreetAndRealAlarms() throws {
+        let defaults = isolatedDefaults()
+        for discreet in [false, true] {
+            if discreet { XCTAssertTrue(DiscreetAlertPeriod.start(minutes: 30, at: receivedAt, defaults: defaults)) }
+            XCTAssertEqual(DiscreetAlertPeriod.active(at: receivedAt, defaults: defaults), discreet)
+            for kind in LibreWatchAlarmKind.allCases {
+                for sound in [false, true] {
+                    for vibrate in [false, true] {
+                        let rule = LibreWatchAlarmRule(kind: kind, startMinute: 0, value: 1, enabled: true,
+                            snoozeMinutes: 15, allowsSnooze: true, soundEnabled: sound, vibrate: vibrate, title: "Test")
+                        XCTAssertFalse(rule.requestsForegroundTap(active: false))
+                        XCTAssertEqual(rule.requestsForegroundTap(active: true), kind != .missed && vibrate && !sound)
+                    }
+                }
+            }
+        }
+        for sound in [false, true] {
+            let probe = LibreWatchAlarmTest.request(sound: sound)
+            XCTAssertFalse(ForecastAlertDeliveryTest.isTest(probe.identifier))
+            XCTAssertFalse(probe.identifier.hasPrefix("libreWatchAlarm."))
+            XCTAssertTrue(probe.content.categoryIdentifier.isEmpty)
+            XCTAssertTrue(probe.content.userInfo.isEmpty)
+            XCTAssertEqual(probe.content.sound != nil, sound)
+            let trigger = try XCTUnwrap(probe.trigger as? UNTimeIntervalNotificationTrigger)
+            XCTAssertEqual(trigger.timeInterval, 15)
+            XCTAssertFalse(trigger.repeats)
+        }
+    }
+}

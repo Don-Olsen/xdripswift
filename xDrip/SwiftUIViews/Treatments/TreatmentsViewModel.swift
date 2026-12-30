@@ -45,20 +45,21 @@ import OSLog
     private let localSaveJournal: PenDoseLogJournal
     private let therapyMetricsManager: TherapyMetricsManager
     private let localSaveOverride: (() -> Bool)?
-    private let loadTreatments: () -> [TreatmentEntry]?
+    private let loadTreatments: (Date, Calendar) -> [TreatmentEntry]?
     private let reconcileReminders: () -> Void
     private let clock: () -> Date
     private let calendarProvider: () -> Calendar
     private var followsCurrentDay = true
     private let log = OSLog(subsystem: ConstantsLog.subSystem, category: ConstantsLog.categoryApplicationDataTreatments)
 
-    private var allTreatments: [TreatmentSnapshot] = []
+    private var daySnapshots: [TreatmentSnapshot] = []
     private var displayedMealLinkRevision: UInt?
     // Keep only this day's visible meals. No history-wide file scan or per-row body I/O.
     private var visiblePlans: [String: MealPlanMetadata] = [:]
     private var didInitializeView = false
     private var loadedTreatmentRevision: Int?
     private var loadedCalendar: Calendar?
+    private var snapshotDay: Date?
     private var lastSettings = ListSettings()
 
     /// Only source preferences require new treatment snapshots. Display settings reuse the loaded
@@ -119,7 +120,10 @@ import OSLog
         self.treatmentEntryAccessor = accessor
         let journal = localSaveJournal ?? .shared
         self.localSaveJournal = journal
-        self.loadTreatments = loadTreatments ?? { accessor.getLatestTreatmentsIfAvailable() }
+        self.loadTreatments = { date, calendar in
+            if let loadTreatments { return loadTreatments() }
+            return try? accessor.diaryTreatments(day: date, calendar: calendar)
+        }
         self.reconcileReminders = reconcileReminders ?? {
             MealPlanReminderCoordinator.reconcile(coreDataManager: coreDataManager,
                 journal: journal, onIssue: MealReminderIssueCenter.report)
@@ -143,7 +147,7 @@ import OSLog
             if !dayChanged, let loadedTreatmentRevision,
                loadedTreatmentRevision == therapyMetricsManager.treatmentChangeRevision,
                !therapyMetricsManager.hasUncommittedTreatmentChanges,
-               loadedCalendar == calendarProvider(),
+               snapshotDay == selectedDate, loadedCalendar == calendarProvider(),
                ListSettings().hasSameTreatmentSources(as: lastSettings) {
                 handleUserDefaultsDidChange()
                 reconcileReminders()
@@ -155,8 +159,11 @@ import OSLog
         reloadTreatments()
     }
 
-    /// Reloads the treatment history and reapplies the current filters.
     func reloadTreatments() {
+        reloadDay(reconcile: true)
+    }
+
+    private func reloadDay(reconcile: Bool) {
         updateSelectedDayIfNeeded()
         // The previous snapshots stay immutable until the parent save is durable. A day
         // rollover still filters those snapshots so yesterday's rows cannot appear under today.
@@ -166,7 +173,8 @@ import OSLog
         }
         let settings = ListSettings()
         let revision = therapyMetricsManager.treatmentChangeRevision
-        guard let fetched = loadTreatments() else {
+        let calendar = calendarProvider()
+        guard let fetched = loadTreatments(selectedDate, calendar) else {
             loadedTreatmentRevision = nil
             applyFilters()
             return
@@ -201,7 +209,7 @@ import OSLog
             let kind: HealthTherapyImportKind = entry.treatmentType == .Insulin ? .insulin : .carbohydrates
             return importer.isEnabled(kind) &&
                 entry.healthKitSourceBundleIdentifier == importer.selectedSource(kind)?.bundleIdentifier
-        }.sorted(by: { $0.date > $1.date })
+        }
 
         // Rows and edit routes retain object IDs rather than managed objects. Make those IDs
         // permanent before publication, even when the asynchronous parent save is still pending.
@@ -225,18 +233,19 @@ import OSLog
             applyFilters()
             return
         }
-        allTreatments = snapshots
+        daySnapshots = snapshots
         if lastSettings.filters != settings.filters { showingAllForDay = false }
         lastSettings = settings
         loadedTreatmentRevision = revision
-        loadedCalendar = calendarProvider()
+        loadedCalendar = calendar
+        snapshotDay = selectedDate
         syncFilterSettingsFromUserDefaults()
         applyFilters()
-        reconcileReminders()
+        if reconcile { reconcileReminders() }
     }
 
     func plannedMealSnapshot(uuid: String) -> TreatmentSnapshot? {
-        allTreatments.first { $0.localTreatmentUUID == uuid && $0.isPlannedMeal }
+        daySnapshots.first { $0.localTreatmentUUID == uuid && $0.isPlannedMeal }
     }
 
     func handleUserDefaultsDidChange() {
@@ -278,7 +287,11 @@ import OSLog
         selectedDate = calendar.startOfDay(for: min(newDate, now))
         followsCurrentDay = calendar.isDate(selectedDate, inSameDayAs: now)
         updateDayName()
-        applyFilters()
+        if snapshotDay != selectedDate || loadedCalendar != calendar {
+            reloadDay(reconcile: false)
+        } else {
+            applyFilters()
+        }
         datePickerReset = UUID()
     }
 
@@ -449,7 +462,7 @@ import OSLog
         let now = clock()
         let selectedDayIsToday = calendar.isDate(selectedDate, inSameDayAs: now)
 
-        let dayRows = allTreatments.filter { treatment in
+        let dayRows = daySnapshots.filter { treatment in
             calendar.isDate(treatment.date, inSameDayAs: selectedDate) ||
                 (treatment.isPlannedMeal && selectedDayIsToday)
         }

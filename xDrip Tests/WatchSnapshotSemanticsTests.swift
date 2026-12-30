@@ -6,6 +6,20 @@ import UIKit
 final class WatchSnapshotSemanticsTests: XCTestCase {
     private let date = Date(timeIntervalSince1970: 1_800_000_000)
 
+    @MainActor func testShortcutDoesNotReturnStaleNumberAndHistoryHasTimeAndUnits() throws {
+        for age in [0.0, 420, 1800] {
+            XCTAssertEqual(try GlucoseIntent.checkedAge(of: date.addingTimeInterval(-age), now: date), age)
+        }
+        for age in [-1.0, 1800.01, 14400] {
+            XCTAssertThrowsError(try GlucoseIntent.checkedAge(of: date.addingTimeInterval(-age), now: date))
+        }
+        for mg in [true, false] {
+            let text = LastKnownGlucoseIntent.report(value: 126, measuredAt: date, isMgDl: mg)
+            XCTAssertTrue(text.contains(date.formatted(date: .abbreviated, time: .shortened)))
+            XCTAssertTrue(text.hasSuffix(mg ? "mg/dL" : "mmol/L"))
+        }
+    }
+
     private final class Delivery {
         var requests: [UNNotificationRequest] = []
         var replies: [@Sendable (Error?) -> Void] = []
@@ -21,7 +35,7 @@ final class WatchSnapshotSemanticsTests: XCTestCase {
     }
 
     @MainActor private func measuredAlarm(_ delivery: Delivery, fastDrop: Bool = false,
-                                          value: Double = 38) throws -> (AlertManager, BgReading) {
+                                          value: Double = 38, highAlerts: Bool = false) throws -> (AlertManager, BgReading) {
         let defaults = UserDefaults.standard
         let keys = [UserDefaults.Key.isMaster.rawValue, UserDefaults.Key.snoozeAllAlertsUntilDate.rawValue]
         let previous = keys.map { defaults.object(forKey: $0) }
@@ -44,6 +58,10 @@ final class WatchSnapshotSemanticsTests: XCTestCase {
             entry.alertType.vibrate = false
             entry.value = kind == .verylow ? 50 : (kind == .fastdrop ? 10 : 80)
             entry.triggerValue = 120
+            if highAlerts {
+                entry.isDisabled = !(kind == .veryhigh || kind == .high || kind == .fastrise)
+                entry.value = kind == .veryhigh ? 250 : (kind == .fastrise ? 10 : 180)
+            }
         }
         let now = Date()
         func insert(_ offset: Double, _ value: Double) -> BgReading {
@@ -52,11 +70,57 @@ final class WatchSnapshotSemanticsTests: XCTestCase {
             reading.calculatedValue = value
             return reading
         }
-        for n in 1...36 { _ = insert(-300 * Double(n), 125) }
+        for n in 1...36 { _ = insert(-300 * Double(n) - 1, highAlerts ? 235 : 125) }
         let reading = insert(-1, value)
         core.saveChanges()
         return (AlertManager(coreDataManager: core, soundPlayer: nil, silenceDefaults: isolated,
                              readingNotifications: delivery.notifications), reading)
+    }
+
+    @MainActor func testHighThresholdWinsOverRiseWithIndependentPauses() throws {
+        for paused in [nil, AlertKind.fastrise, .veryhigh] {
+            let delivery = Delivery()
+            let (manager, _) = try measuredAlarm(delivery, value: 255, highAlerts: true)
+            if let paused {
+                manager.snooze(alertKind: paused, snoozePeriodInMinutes: 45, response: nil, notificationActionAt: Date())
+            }
+            XCTAssertTrue(manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: 180))
+            let winner: AlertKind = paused == .veryhigh ? .fastrise : .veryhigh
+            XCTAssertEqual(delivery.requests.map(\.identifier), [winner.notificationIdentifier()])
+            if winner == .veryhigh {
+                XCTAssertEqual(delivery.requests.first?.content.body.contains(AlertKind.fastrise.alertTitle()), paused == nil)
+            }
+        }
+    }
+
+    @MainActor func testCombinedAlarmReservesOnlyIncludedTrendForSameRepeatWindow() async throws {
+        for high in [true, false] {
+            let delivery = Delivery()
+            let (manager, _) = try measuredAlarm(delivery, fastDrop: !high, value: high ? 255 : 38, highAlerts: high)
+            XCTAssertTrue(manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: 180))
+            XCTAssertFalse(manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: 180))
+            XCTAssertEqual(delivery.requests.count, 1)
+            let callback = try XCTUnwrap(delivery.replies.first)
+            callback(nil)
+            await Task.yield()
+            XCTAssertFalse(manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: 180))
+            XCTAssertEqual(delivery.requests.count, 1)
+        }
+    }
+
+    func testDiscreetDirectVibrationDoesNotDuplicateSystemSound() {
+        for enabled in [false, true] {
+            for active in [false, true] {
+                for sound in [false, true] {
+                    for delay in [0, 60] {
+                        XCTAssertEqual(AlertManager.directVibration(selected: enabled, delay: delay, discreet: true,
+                            systemSound: sound, inForeground: active), enabled && active && !sound && delay == 0)
+                        XCTAssertEqual(AlertManager.directVibration(selected: enabled, delay: delay, discreet: false,
+                            systemSound: sound, inForeground: active), enabled && delay == 0)
+                    }
+                }
+            }
+        }
     }
 
     @MainActor func testMeasuredLowSubmissionBeforeChartWork() throws {

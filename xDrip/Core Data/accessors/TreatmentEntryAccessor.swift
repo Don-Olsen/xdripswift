@@ -44,6 +44,39 @@ class TreatmentEntryAccessor {
         fetchTreatmentsIfAvailable(limit: nil, fromDate: nil)
     }
 
+    private enum DiaryReadError: Error { case invalidCalendarDay }
+
+    /// One calendar day (including midnight, excluding the next one) plus open plans.
+    /// A Health import on that day may duplicate an origin recorded on a different day.
+    /// Resolve only those origins before applying the ordinary source rules.
+    @MainActor func diaryTreatments(day: Date, calendar: Calendar) throws -> [TreatmentEntry] {
+        guard let interval = calendar.dateInterval(of: .day, for: day) else { throw DiaryReadError.invalidCalendarDay }
+        let context = coreDataManager.mainManagedObjectContext
+        let request: NSFetchRequest<TreatmentEntry> = TreatmentEntry.fetchRequest()
+        request.predicate = NSPredicate(
+            format: "(treatmentdeleted == NO OR treatmentdeleted == nil) AND ((date >= %@ AND date < %@) OR (treatmentType == %d AND plannedMealStateRaw == %@))",
+            interval.start as NSDate, interval.end as NSDate, TreatmentType.Carbs.rawValue, TreatmentMealState.planned.rawValue)
+        request.sortDescriptors = [NSSortDescriptor(key: #keyPath(TreatmentEntry.date), ascending: false)]
+        request.returnsObjectsAsFaults = false
+        var rows = try context.fetch(request)
+        let origins = Array(Set(rows.filter(\.isHealthKitImported).flatMap {
+            [$0.healthKitExternalUUID, $0.healthKitSyncIdentifier].compactMap { $0 }
+        }))
+        guard !origins.isEmpty else { return rows }
+        var seen = Set(rows.map(\.objectID))
+        for start in stride(from: 0, to: origins.count, by: 150) {
+            let ids = Array(origins[start...].prefix(150))
+            let typed = ids.flatMap { [$0, $0 + TreatmentType.Insulin.idExtension(), $0 + TreatmentType.Carbs.idExtension()] }
+            request.predicate = NSPredicate(
+                format: "(treatmentdeleted == NO OR treatmentdeleted == nil) AND healthKitSampleUUID == nil AND (id IN %@ OR careLinkSourceIdentifier IN %@)",
+                typed, ids)
+            for match in try context.fetch(request) where seen.insert(match.objectID).inserted {
+                rows.append(match)
+            }
+        }
+        return rows
+    }
+
     typealias LocalIdentityFetch = (NSManagedObjectContext, NSFetchRequest<TreatmentEntry>) throws -> [TreatmentEntry]
 
     /// Identity checks must include pending edits/inserts and soft-deleted rows in
@@ -76,6 +109,39 @@ class TreatmentEntryAccessor {
     /// applying Nightscout's limit so they cannot crowd out treatments waiting to sync.
     func getLatestTreatmentsForNightscout(limit: Int) -> [TreatmentEntry] {
         fetchTreatments(limit: limit, fromDate: nil, excludingExternalLocalOnly: true)
+    }
+
+    /// Select unsent work before limiting the fetch. A deletion without a server ID
+    /// needs no request. If an outstanding POST returns an ID it becomes eligible then.
+    func pendingNightscoutTreatments(limit: Int, excluding deferred: [TreatmentEntry] = []) throws -> [TreatmentEntry] {
+        let request = TreatmentEntry.fetchRequest()
+        var predicates = [
+            NSPredicate(format: "uploaded == NO AND (treatmentdeleted == NO OR treatmentdeleted == nil OR id != '')"),
+            NSPredicate(format: "healthKitSampleUUID == nil AND watchSourceUUID == nil"),
+            NSPredicate(format: "treatmentType != %d OR plannedMealStateRaw == nil OR plannedMealStateRaw == %@",
+                        TreatmentType.Carbs.rawValue, TreatmentMealState.confirmed.rawValue)
+        ]
+        if !deferred.isEmpty { predicates.append(NSPredicate(format: "NOT (SELF IN %@)", deferred)) }
+        request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
+        request.sortDescriptors = ["date", "id", "localTreatmentUUID", "careLinkSourceIdentifier", "treatmentType"]
+            .map { NSSortDescriptor(key: $0, ascending: true) }
+        request.fetchLimit = limit
+        request.returnsObjectsAsFaults = false
+        let context = coreDataManager.mainManagedObjectContext
+        return try context.performAndWait { try context.fetch(request) }
+    }
+
+    /// Fail closed if siblings cannot be fetched. Treating an error as an empty result
+    /// could DELETE a combined record while another local component is still active.
+    func nightscoutComponents(serverID: String) throws -> [TreatmentEntry] {
+        guard !serverID.isEmpty else { return [] }
+        let request = TreatmentEntry.fetchRequest()
+        request.predicate = NSPredicate(format: "id == %@ OR id BEGINSWITH %@", serverID, serverID + "-")
+        request.sortDescriptors = [NSSortDescriptor(key: "id", ascending: true)]
+        let context = coreDataManager.mainManagedObjectContext
+        return try context.performAndWait {
+            try context.fetch(request).filter { $0.nightscoutServerID == serverID && $0.permitsNightscoutExport }
+        }
     }
 
     /// Gives treatments with maximumDays old

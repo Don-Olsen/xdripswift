@@ -6,6 +6,303 @@ import SwiftUI
 /// These tests drive the real durable manager and its suspended forecast task. Only external
 /// inputs are substituted; the start, expiry, policy, revision and persistence decisions run normally.
 final class MealQuietTests: XCTestCase {
+    @MainActor func testPersistedMealBetweenReadingsUsesRealForecastAndOriginalExpiry() async throws {
+        enum Path { case success, stop, sensorChange, edit }
+        for path in [Path.success, .stop, .sensorChange, .edit] {
+            let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+            let context = core.mainManagedObjectContext
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let store = MealPlanMetadataStore(directory: folder)
+            let operation = PenDoseLogOperation()
+            let logged = Date(timeIntervalSince1970: 1_800_000_060)
+            var now = logged
+            let sensor = Sensor(startDate: logged.addingTimeInterval(-3600), nsManagedObjectContext: context)
+            func addReading(_ minute: Int, sensor: Sensor) {
+                let reading = BgReading(timeStamp: logged.addingTimeInterval(Double(minute * 60)), sensor: sensor,
+                    calibration: nil, rawData: 125, deviceName: "Synthetic", nsManagedObjectContext: context)
+                reading.calculatedValue = 125
+            }
+            for minute in -31 ... -1 { addReading(minute, sensor: sensor) }
+            XCTAssertTrue(core.saveChangesSynchronously())
+            let therapy = TherapyMetricsManager()
+            therapy.configure(coreDataManager: core, externalStatus: { nil })
+            let adapter = GlucoseForecastDataAdapter(coreDataManager: core, therapyManager: therapy)
+            var forecasts = [GlucoseForecastResult]()
+            var cleared = 0
+            let overrides = MealQuietManager.InputOverrides(
+                currentRules: { _ in .init(low: 65, high: 180, urgentHigh: 250) },
+                inputState: {
+                    let state = therapy.mealQuietInputs
+                    return .init(token: state.pending ? nil : String(state.revision),
+                        treatmentRevision: therapy.treatmentChangeRevision, hasUncommitted: state.pending)
+                }, contextSignature: { "synthetic" }, forecast: { core, date in
+                    await MainActor.run {
+                        // Real committed rows + sensor history; no shared profile, HealthKit, ML or alert delivery.
+                        let rows = try? MealPlanReminderCoordinator.storedTreatments(coreDataManager: core,
+                            uuids: [operation.mealUUID, operation.bolusUUID])
+                        let treatments = (rows ?? []).map {
+                            TherapyTreatment(date: $0.date, amount: $0.value, isIOB: $0.type == .Insulin,
+                                knownAt: $0.date, isAppLocal: true, stableIdentity: "local:" + $0.uuid)
+                        }
+                        XCTAssertEqual(treatments.count, 2)
+                        let input = PenDoseInputSnapshot.make(capturedAt: date,
+                            glucose: adapter.recentGlucose(at: date) ?? [], treatments: treatments,
+                            therapySettings: .init(), treatmentRevision: therapy.treatmentChangeRevision)
+                        guard case .success(let snapshot) = input else {
+                            XCTFail("Missing synthetic input")
+                            return .init(result: .init(points: [], referenceDate: nil, reason: .dataUnavailable),
+                                         referenceGlucoseMgdl: nil, activeInsulinUnits: nil, slope15MgdlPerMinute: nil)
+                        }
+                        let outcome = GlucoseForecastDataAdapter.engineOnlyOutcome(snapshot: snapshot, at: date,
+                            sensitivityMgdlPerUnit: 36, carbohydrateRatioGramsPerUnit: 10)
+                        forecasts.append(outcome.result)
+                        return outcome
+                    }
+                }, metadataStore: store)
+            let manager = MealQuietManager(directory: folder, inputOverrides: overrides,
+                clock: { now }, clearHighSoon: { cleared += 1 })
+            manager.setDurationMinutes(30)
+            manager.setEnabled(true)
+            let receipt = PenDoseTreatmentLogger.log(coreDataManager: core, insulinUnits: 1,
+                carbohydrateGrams: 15, mealKind: .normal, plannedDate: nil, operation: operation, now: logged,
+                journal: PenDoseLogJournal(directory: folder), penSettings: PenDoseProfile.prefilledUnconfirmed.settings,
+                pizzaSettings: PizzaSplitSettings(isEnabled: false, percentageNow: 70, reminderMinutes: 90),
+                metadataStore: store, considerMealQuiet: { meal, bolus, eating, event, allowed in
+                    manager.considerCommittedMeal(coreDataManager: core, mealID: meal, bolusID: bolus,
+                        eatingAt: eating, eventAt: event, allowsStart: allowed)
+                })
+            guard case .success = receipt else { return XCTFail("Synthetic pair was not committed") }
+            await waitUntil { manager.waitingUntil != nil }
+            XCTAssertEqual(forecasts.first?.reason, .awaitingNextReading)
+            XCTAssertNil(manager.watchState.period)
+            for kind in AlertKind.allCases { XCTAssertFalse(manager.shouldSuppress(kind, at: now)) }
+            XCTAssertFalse(manager.shouldSuppressHighSoon(at: now))
+            XCTAssertEqual(cleared, 0)
+            let rows = try context.fetch(TreatmentEntry.fetchRequest())
+            let meal = try XCTUnwrap(rows.first { $0.localTreatmentUUID == operation.mealUUID })
+            let bolus = try XCTUnwrap(rows.first { $0.localTreatmentUUID == operation.bolusUUID })
+            let token = manager.inputRevisionToken()
+            meal.healthKitSyncStateRaw = "synced"
+            XCTAssertTrue(core.saveChangesSynchronously())
+            XCTAssertEqual(manager.inputRevisionToken(), token)
+            manager.refreshMeasuredBasis(at: now)
+            if path == .stop { manager.end(reason: "Stop", at: now) }
+            if path == .edit {
+                meal.value += 1
+                meal.uploaded = true
+                XCTAssertTrue(core.saveChangesSynchronously())
+                XCTAssertNotEqual(manager.inputRevisionToken(), token)
+            }
+            now = logged.addingTimeInterval(60)
+            let nextSensor = path == .sensorChange ? Sensor(startDate: now, nsManagedObjectContext: context) : sensor
+            addReading(1, sensor: nextSensor)
+            if path == .success {
+                manager.refreshMeasuredBasis(at: now)
+                await Task.yield()
+                XCTAssertEqual(forecasts.count, 1, "An unsaved reading cannot release the wait")
+                XCTAssertTrue(manager.document.hasPending)
+            }
+            XCTAssertTrue(core.saveChangesSynchronously())
+            for _ in 0..<4 { manager.refreshMeasuredBasis(at: now) }
+            await waitUntil { !manager.document.hasPending }
+            XCTAssertNil(manager.waitingUntil)
+            if path == .success {
+                XCTAssertEqual(forecasts.count, 2)
+                XCTAssertNil(forecasts.last?.reason)
+                XCTAssertEqual(manager.activePeriod(at: now)?.until, logged.addingTimeInterval(1800))
+                XCTAssertEqual(cleared, 1)
+                bolus.id = "synthetic-123-insulin"
+                bolus.uploaded = true
+                XCTAssertTrue(core.saveChangesSynchronously())
+                XCTAssertEqual(manager.inputRevisionToken(), token)
+                XCTAssertTrue(manager.shouldSuppress(.high, at: now))
+                bolus.value += 1
+                XCTAssertTrue(core.saveChangesSynchronously())
+                XCTAssertFalse(manager.shouldSuppress(.high, at: now))
+            } else {
+                XCTAssertEqual(forecasts.count, 1)
+                XCTAssertEqual(cleared, 0)
+            }
+            manager.considerCommittedMeal(coreDataManager: core, mealID: operation.mealUUID,
+                bolusID: operation.bolusUUID, eatingAt: logged, eventAt: now)
+            XCTAssertNil(manager.activePeriod(at: now))
+            XCTAssertFalse(manager.document.hasPending)
+        }
+    }
+
+    @MainActor func testNightscoutAcknowledgementThatCouldDeduplicateHealthKitInvalidatesQuiet() {
+        for suffix in [true, false] {
+            let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+            let context = core.mainManagedObjectContext
+            let therapy = TherapyMetricsManager()
+            therapy.configure(coreDataManager: core, externalStatus: { nil })
+            let local = TreatmentEntry(date: .now, value: 1, treatmentType: .Insulin,
+                nightscoutEventType: nil, enteredBy: "Synthetic", nsManagedObjectContext: context)
+            local.localTreatmentUUID = UUID().uuidString
+            let imported = TreatmentEntry(date: .now, value: 1, treatmentType: .Insulin,
+                nightscoutEventType: nil, enteredBy: "Synthetic", nsManagedObjectContext: context)
+            imported.healthKitSampleUUID = UUID().uuidString
+            if suffix { imported.healthKitExternalUUID = "same-123-insulin" }
+            else { imported.healthKitSyncIdentifier = "same-123" }
+            XCTAssertTrue(core.saveChangesSynchronously())
+            let before = therapy.mealQuietInputs.revision
+            local.id = "same-123-insulin"
+            local.uploaded = true
+            XCTAssertTrue(core.saveChangesSynchronously())
+            XCTAssertNotEqual(therapy.mealQuietInputs.revision, before)
+            XCTAssertFalse(therapy.mealQuietInputs.pending)
+        }
+    }
+
+    @MainActor func testSQLiteBatchAcknowledgementLeavesOnlyMealQuietRevisionUnchanged() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = try CoreDataManager(testModelName: ConstantsCoreData.modelName,
+            persistentStoreURL: directory.appendingPathComponent("Synthetic.sqlite"))
+        defer { try? core.disconnectPersistentStoresForTesting() }
+        let therapy = TherapyMetricsManager()
+        therapy.configure(coreDataManager: core, externalStatus: { nil })
+        let rows = (0..<50).map { index -> TreatmentEntry in
+            let entry = TreatmentEntry(date: .now, value: 1,
+                treatmentType: index.isMultiple(of: 2) ? .Insulin : .Carbs,
+                nightscoutEventType: nil, enteredBy: "Synthetic", nsManagedObjectContext: core.mainManagedObjectContext)
+            entry.localTreatmentUUID = UUID().uuidString
+            return entry
+        }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let ordinary = therapy.forecastInputChangeRevision
+        let quiet = therapy.mealQuietInputs.revision
+        for (index, row) in rows.enumerated() {
+            row.id = "synthetic-\(index / 2)" + row.treatmentType.idExtension()
+            row.uploaded = true
+        }
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertNotEqual(therapy.forecastInputChangeRevision, ordinary)
+        XCTAssertEqual(therapy.mealQuietInputs.revision, quiet)
+        XCTAssertFalse(therapy.mealQuietInputs.pending)
+    }
+
+    @MainActor func testExplicitLocalConfirmationAllowsFiveMinutesWithoutExtendingOrRevivingOfflineEvents() async {
+        for seconds in [29, 30, 31, 45, 300, 301] {
+            for explicit in [false, true] {
+                let inputs = MealQuietInputs()
+                let manager = inputs.manager()
+                let logged = inputs.now.addingTimeInterval(-Double(seconds))
+                manager.considerCommittedMeal(coreDataManager: inputs.core, mealID: "meal", bolusID: "bolus",
+                    eatingAt: logged, eventAt: logged, phoneConfirmedAt: explicit ? inputs.now : nil)
+                if seconds <= (explicit ? 300 : 30) {
+                    await waitUntil { inputs.requests == 1 }
+                    inputs.complete()
+                    await waitUntil { inputs.returned == 1 }
+                    XCTAssertEqual(manager.activePeriod(at: inputs.now)?.until, logged.addingTimeInterval(1800))
+                } else {
+                    XCTAssertEqual(manager.document.records["meal"]?.decision, .rejected)
+                    XCTAssertNotNil(manager.latestExplanation)
+                    XCTAssertEqual(inputs.requests, 0)
+                }
+            }
+        }
+    }
+
+    @MainActor func testWaitingStopsOnUnsafeChangesAndNeverRetriesTwice() async {
+        let mutations: [(MealQuietInputs) -> Void] = [
+            { $0.token = nil }, { $0.rules = nil }, { $0.pairValid = false }, { $0.sample = nil },
+            { $0.signature = "changed" }, { $0.now = $0.now.addingTimeInterval(331) },
+            { $0.sample = .init(date: $0.now, glucoseMgdl: 69, sensorID: "sensor-A") },
+            { $0.sample = .init(date: $0.now, glucoseMgdl: 121, sensorID: "sensor-A") }
+        ]
+        for change in mutations {
+            let inputs = MealQuietInputs()
+            let manager = inputs.manager()
+            inputs.consider(manager)
+            await waitUntil { inputs.requests == 1 }
+            inputs.complete(inputs.waiting())
+            await waitUntil { inputs.returned == 1 }
+            XCTAssertNotNil(manager.waitingUntil)
+            change(inputs)
+            manager.refreshMeasuredBasis(at: inputs.now)
+            XCTAssertEqual(manager.document.records["meal"]?.decision, .rejected)
+            XCTAssertNil(manager.waitingUntil)
+            XCTAssertEqual(inputs.requests, 1)
+        }
+        for risk in [true, false] {
+            let inputs = MealQuietInputs()
+            let manager = inputs.manager()
+            inputs.consider(manager)
+            await waitUntil { inputs.requests == 1 }
+            let first = inputs.waiting()
+            inputs.now = inputs.now.addingTimeInterval(60)
+            inputs.sample = .init(date: inputs.now, glucoseMgdl: 120, sensorID: "sensor-A")
+            inputs.complete(first) // reading arrived while the first calculation was in flight
+            await waitUntil { inputs.requests == 2 }
+            for _ in 0..<3 { manager.refreshMeasuredBasis(at: inputs.now) }
+            inputs.complete(risk ? inputs.outcome(risk: true) : inputs.waiting())
+            await waitUntil { inputs.returned == 2 }
+            inputs.consider(manager)
+            manager.refreshMeasuredBasis(at: inputs.now)
+            XCTAssertEqual(manager.document.records["meal"]?.decision, .rejected)
+            XCTAssertNil(manager.waitingUntil)
+            XCTAssertEqual(inputs.requests, 2)
+            XCTAssertEqual(inputs.clearCalls, 0)
+        }
+    }
+
+    @MainActor func testWaitingStopsOnConcurrentSavedLowForecastAndStaysClosedOnRestart() async {
+        let inputs = MealQuietInputs()
+        let manager = inputs.manager()
+        inputs.consider(manager)
+        await waitUntil { inputs.requests == 1 }
+        inputs.complete(inputs.waiting())
+        await waitUntil { manager.waitingUntil != nil }
+        inputs.now = inputs.now.addingTimeInterval(60)
+        inputs.sample = .init(date: inputs.now, glucoseMgdl: 120, sensorID: "sensor-A")
+        manager.refreshMeasuredBasis(at: inputs.now)
+        await waitUntil { inputs.requests == 2 }
+        manager.acceptSafetyOutcome(inputs.outcome(risk: true), token: inputs.token, at: inputs.now)
+        inputs.complete()
+        await waitUntil { inputs.returned == 2 }
+        XCTAssertNil(manager.waitingUntil)
+        XCTAssertNil(manager.watchState.period)
+        XCTAssertEqual(manager.document.records["meal"]?.decision, .rejected)
+        let restored = inputs.manager(configured: false)
+        inputs.consider(restored)
+        XCTAssertEqual(restored.document.records["meal"]?.decision, .rejected)
+        XCTAssertEqual(inputs.requests, 2)
+        XCTAssertEqual(inputs.clearCalls, 0)
+    }
+
+    @MainActor func testDurableDecisionCostWithOneThreeAndFiveYearsOfSyntheticMeals() throws {
+        for years in [1, 3, 5] {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let file = folder.appendingPathComponent("PenDose/MealQuiet/state.json")
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var document = MealQuietDocument()
+            document.enabled = true
+            document.durationMinutes = 30
+            let date = Date(timeIntervalSince1970: 1_800_000_000)
+            for i in 1...(365 * 3 * years) {
+                let meal = UUID().uuidString
+                let eaten = date.addingTimeInterval(-Double(i) * 28800)
+                document.records[meal] = .init(mealID: meal, bolusID: UUID().uuidString, eatingAt: eaten,
+                    until: eaten.addingTimeInterval(1800), decision: .ended, reason: "Synthetic",
+                    endedAt: eaten.addingTimeInterval(1800))
+            }
+            try JSONEncoder().encode(document).write(to: file)
+            let manager = MealQuietManager(directory: folder, clock: { date }, clearHighSoon: {})
+            let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+            let start = ProcessInfo.processInfo.systemUptime
+            manager.considerCommittedMeal(coreDataManager: core, mealID: "new", bolusID: "test",
+                eatingAt: date, eventAt: date, allowsStart: false)
+            let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
+            let saved = try Data(contentsOf: file)
+            print("MealQuiet synthetic years=\(years) count=\(document.records.count) bytes=\(saved.count) mainMs=\(elapsed)")
+            XCTAssertEqual(try JSONDecoder().decode(MealQuietDocument.self, from: saved).records.count, document.records.count + 1)
+        }
+    }
+
     @MainActor func testDisabledAndUnselectedDurationCannotStart() {
         let inputs = MealQuietInputs()
         let manager = inputs.manager(configured: false)
@@ -721,8 +1018,13 @@ final class MealQuietTests: XCTestCase {
 
     @MainActor private func waitUntil(_ condition: @escaping () -> Bool,
                                      file: StaticString = #filePath, line: UInt = #line) async {
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
-        await fulfillment(of: [ready], timeout: 3)
+        // Predicate expectations poll only once per second. A two-second SwiftUI
+        // expiry just after the second poll would race the three-second deadline.
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(3))
+        while !condition() && clock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(10)) } catch { break }
+        }
         XCTAssertTrue(condition(), file: file, line: line)
     }
 }
@@ -844,6 +1146,12 @@ final class MealQuietTests: XCTestCase {
         guard let continuation else { XCTFail("No forecast request is waiting"); return }
         self.continuation = nil
         continuation.resume(returning: supplied ?? outcome())
+    }
+
+    func waiting() -> GlucoseForecastSafetyOutcome {
+        .init(result: .init(points: [], referenceDate: sample?.date, reason: .awaitingNextReading),
+              referenceGlucoseMgdl: sample?.glucoseMgdl, activeInsulinUnits: nil,
+              slope15MgdlPerMinute: nil, observationSamples: sample.map { [$0] } ?? [])
     }
 
     func outcome(risk: Bool = false, unavailable: Bool = false) -> GlucoseForecastSafetyOutcome {

@@ -62,6 +62,13 @@ struct MealQuietRules: Equatable {
     static let shared = MealQuietManager()
     static let changed = Notification.Name("xdrip.mealQuiet.changed")
     static let validDurationMinutes = [15, 30, 45, 60, 90]
+    static let waitingTitle = NSLocalizedString("mealQuiet.waiting.title", tableName: "SettingsViews",
+        value: "Måltidsro · Afventer næste måling", comment: "Meal quiet pending a fresh sensor reading")
+    static let waitingDetail = NSLocalizedString("mealQuiet.waiting.detail", tableName: "SettingsViews",
+        value: "Registreringen er gemt. Afventer næste måling. Måltidsro dæmper ingen alarmer imens.",
+        comment: "Meal quiet never suppresses alarms while waiting")
+    static let stopWaitingTitle = NSLocalizedString("mealQuiet.waiting.stop", tableName: "SettingsViews",
+        value: "Afbryd ventetid", comment: "Cancel pending meal quiet")
 
     /// Narrow dependencies for exercising the production asynchronous lifecycle without
     /// changing global therapy settings or delivering real notifications in tests.
@@ -77,8 +84,25 @@ struct MealQuietRules: Equatable {
         var currentRules: ((Date) -> MealQuietRules?)?
         var inputState: (() -> InputState)?
         var contextSignature: (() -> String)?
-        var forecast: ((CoreDataManager, Date) async -> GlucoseForecastSafetyOutcome)?
+        var forecast: (@MainActor (CoreDataManager, Date) async -> GlucoseForecastSafetyOutcome)?
+        var metadataStore: MealPlanMetadataStore?
     }
+
+    /// Only the first engine response may arm a wait. The durable decision remains
+    /// pending throughout, so a crash, stop or restart cannot grant a second attempt.
+    private struct Start {
+        let record: MealQuietRecord
+        let token: String
+        let rules: MealQuietRules
+        let signature: String
+        let measured: GlucoseForecastSample
+        var awaiting = false
+        var next: GlucoseForecastSample?
+    }
+
+    private var start: Start?
+    @Published private(set) var waitingUntil: Date?
+    private var waitTimeout: Task<Void, Never>?
 
     @Published private(set) var revision: Int
     @Published private(set) var isEnabled: Bool
@@ -208,7 +232,11 @@ struct MealQuietRules: Equatable {
     func setEnabled(_ enabled: Bool) {
         var next = document
         next.enabled = enabled
-        if !enabled { terminateRecords(&next, mealID: nil, reason: "Slået fra") }
+        if !enabled {
+            cancelStart()
+            safety = nil
+            terminateRecords(&next, mealID: nil, reason: "Slået fra")
+        }
         if persist(next) { refreshMeasuredBasis(at: clock()) }
     }
 
@@ -249,11 +277,18 @@ struct MealQuietRules: Equatable {
         }) else { return }
         var next = document
         terminateRecords(&next, mealID: mealID, reason: reason, at: now)
-        generation &+= 1
-        startTask?.cancel()
+        cancelStart()
         safety = nil
         _ = persist(next)
         activity(reason)
+    }
+
+    private func cancelStart() {
+        generation &+= 1
+        startTask?.cancel()
+        waitTimeout?.cancel()
+        start = nil
+        if waitingUntil != nil { waitingUntil = nil }
     }
 
     private func terminateRecords(_ state: inout MealQuietDocument, mealID: String?, reason: String, at now: Date? = nil) {
@@ -289,6 +324,7 @@ struct MealQuietRules: Equatable {
             // An unsuccessful pending/active write is terminal in this process as well.
             // A later settings save must not revive it or leave every new meal blocked.
             terminateRecords(&next, mealID: nil, reason: "Lagring af måltidsro mislykkedes")
+            cancelStart()
             document = next
             storageAvailable = false
             safety = nil
@@ -307,7 +343,8 @@ struct MealQuietRules: Equatable {
     /// Only explicit durable registration/confirmation calls this. A retry cannot create a new
     /// start decision; disabled mode has no side effects in ordinary treatment registration.
     func considerCommittedMeal(coreDataManager: CoreDataManager, mealID: String, bolusID: String,
-                               eatingAt: Date, eventAt: Date, allowsStart: Bool = true) {
+                               eatingAt: Date, eventAt: Date, allowsStart: Bool = true,
+                               phoneConfirmedAt: Date? = nil) {
         guard isEnabled, document.records[mealID] == nil else { return }
         self.coreDataManager = coreDataManager
         let now = clock()
@@ -326,7 +363,11 @@ struct MealQuietRules: Equatable {
         else if document.records.values.contains(where: { $0.endedAt.map { eventAt <= $0 } ?? false }) {
             rejection = "Registreringen begyndte før den forrige periode var afsluttet"
         }
-        else if !eventAt.timeIntervalSince1970.isFinite || !(0...30).contains(now.timeIntervalSince(eventAt)) ||
+        // Keep the original Log time for overlap checks and expiry. Only the local frozen
+        // draft supplies an explicit confirmation; Watch transport and retries cannot.
+        else if !eventAt.timeIntervalSince1970.isFinite ||
+                    !(0...300).contains((phoneConfirmedAt ?? eventAt).timeIntervalSince(eventAt)) ||
+                    !(0...30).contains(now.timeIntervalSince(phoneConfirmedAt ?? eventAt)) ||
                     !record.period.isActive(at: now) || eatingAt > eventAt { rejection = "Måltidets starttid er ikke aktuel" }
         else if !pairIsValid(record) { rejection = "Gemte mad- og insulinregistreringer kunne ikke bekræftes" }
         else { rejection = nil }
@@ -341,34 +382,96 @@ struct MealQuietRules: Equatable {
             end(mealID: mealID, reason: "Måling, alarmregler eller behandlingsgrundlag er ikke egnet til start", at: now)
             return
         }
+        start = Start(record: record, token: token, rules: rules, signature: contextSignature(), measured: measured)
+        evaluateStart(at: now)
+    }
+
+    private func evaluateStart(at now: Date) {
+        guard let coreDataManager, let start else { return }
         generation &+= 1
         let attempt = generation
         startTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, generation == attempt else { return }
             let outcome = await forecast(coreDataManager: coreDataManager, at: now)
             guard !Task.isCancelled, generation == attempt,
-                  document.records[mealID]?.decision == .pending else { return }
-            let finishedAt = clock()
-            guard token == inputRevisionToken(), latestGlucose() == measured,
-                  pairIsValid(record), let rules = currentRules(at: finishedAt),
-                  rules.permitsCurrent(measured.glucoseMgdl, starting: true),
-                  record.period.isActive(at: finishedAt),
-                  let risk = validatedRisk(outcome, at: finishedAt), !risk else {
-                end(mealID: mealID, reason: "Start afvist: lavrisiko eller ufuldstændigt/ændret grundlag", at: finishedAt)
-                return
+                  document.records[start.record.mealID]?.decision == .pending else { return }
+            finishStart(start, outcome: outcome, at: clock())
+        }
+    }
+
+    private func validStartMeasurement(_ start: Start, at now: Date) -> GlucoseForecastSample? {
+        let reason: String
+        if !storageAvailable || !isEnabled || !start.record.period.isActive(at: now) {
+            reason = "Tiden for måltidsro er udløbet"
+        } else if start.token != inputRevisionToken() || start.signature != contextSignature() ||
+                    !pairLinkIsValid(start.record) {
+            reason = "Måltidet, insulin eller beregningsgrundlaget er ændret"
+        } else if currentRules(at: now) != start.rules {
+            reason = "Alarmreglerne er ændret eller mangler"
+        } else if let latest = latestGlucose(), fresh(latest, at: now),
+                  latest.sensorID == start.measured.sensorID,
+                  latest == start.measured || latest.date > start.measured.date {
+            if !start.rules.permitsCurrent(latest.glucoseMgdl, starting: true) {
+                reason = "Målingen er uden for området for start"
+            } else if let next = start.next, next != latest {
+                reason = "Den nye måling er ændret"
+            } else if latest.date.timeIntervalSince(start.measured.date) > 330 {
+                reason = "Der gik for lang tid mellem målingerne"
+            } else { return latest }
+        } else { reason = "Målingen mangler, er for gammel eller sensoren er ændret" }
+        end(mealID: start.record.mealID, reason: reason, at: now)
+        return nil
+    }
+
+    private func finishStart(_ attempt: Start, outcome: GlucoseForecastSafetyOutcome, at now: Date) {
+        let mealID = attempt.record.mealID
+        guard let latest = validStartMeasurement(attempt, at: now) else { return }
+        let measured = attempt.next ?? attempt.measured
+        guard pairIsValid(attempt.record), outcome.result.referenceDate == measured.date,
+              outcome.referenceGlucoseMgdl == measured.glucoseMgdl else {
+            end(mealID: mealID, reason: "Måltid eller måling kunne ikke bekræftes", at: now)
+            return
+        }
+        // safetyForecast returns no sensor ID on the early awaitingNextReading path.
+        // Validate its measured input and the original sensor before arming a single retry.
+        if outcome.result.reason == .awaitingNextReading, !attempt.awaiting,
+           outcome.result.referenceSensorID.map({ $0 == measured.sensorID }) ?? true,
+           outcome.observationSamples.last == measured || (outcome.observationSamples.isEmpty &&
+               outcome.result.referenceSensorID == measured.sensorID) {
+            start?.awaiting = true
+            let deadline = min(attempt.record.until, measured.date.addingTimeInterval(331))
+            waitingUntil = deadline
+            let delay = max(0, deadline.timeIntervalSince(now))
+            waitTimeout = Task { @MainActor [weak self] in
+                do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                catch { return }
+                guard let self, !Task.isCancelled, self.start?.record.mealID == mealID else { return }
+                self.refreshMeasuredBasis(at: self.clock())
             }
-            var approved = document
-            approved.records[mealID]?.decision = .active
-            approved.records[mealID]?.reason = "Startet efter gemt mad og insulin"
-            approved.records[mealID]?.decisionAt = finishedAt
-            approved.records[mealID]?.sourceSignature = contextSignature()
-            approved.records[mealID]?.sensorID = measured.sensorID
-            safety = (outcome, token)
-            checkedPairRevision = inputState().treatmentRevision
-            if persist(approved) {
-                clearHighSoon()
-                activity("Startet efter gemt mad og insulin")
-            }
+            refreshMeasuredBasis(at: now)
+            return
+        }
+        guard latest == measured, outcome.result.referenceSensorID == measured.sensorID,
+              let risk = validatedRisk(outcome, at: now) else {
+            end(mealID: mealID, reason: "Prognosen for den aktuelle måling kunne ikke bekræftes", at: now)
+            return
+        }
+        guard !risk else {
+            end(mealID: mealID, reason: "Risiko for lavt blodsukker", at: now)
+            return
+        }
+        var approved = document
+        approved.records[mealID]?.decision = .active
+        approved.records[mealID]?.reason = "Startet efter gemt mad og insulin"
+        approved.records[mealID]?.decisionAt = now
+        approved.records[mealID]?.sourceSignature = attempt.signature
+        approved.records[mealID]?.sensorID = measured.sensorID
+        cancelStart()
+        safety = (outcome, attempt.token)
+        checkedPairRevision = inputState().treatmentRevision
+        if persist(approved) {
+            clearHighSoon()
+            activity("Startet efter gemt mad og insulin")
         }
     }
 
@@ -385,21 +488,35 @@ struct MealQuietRules: Equatable {
         let therapy = TherapyMetricsManager.shared
         let importer = HealthKitTherapyImportManager.shared
         let defaults = UserDefaults.standard
-        guard !therapy.hasUncommittedForecastInputChanges,
+        let quiet = therapy.mealQuietInputs
+        guard !quiet.pending,
               !importer.localInputIsIncomplete(.insulin), !importer.localInputIsIncomplete(.carbohydrates),
               TherapyMetricsManager.doseSourceIsReady(defaults.dataFlowPolicy,
                   cutover: TreatmentSourceCutover.current(defaults: defaults), defaults: defaults) else {
             return .init(token: nil, treatmentRevision: therapy.treatmentChangeRevision,
-                         hasUncommitted: therapy.hasUncommittedForecastInputChanges)
+                         hasUncommitted: quiet.pending)
         }
-        return .init(token: "\(therapy.treatmentChangeRevision)|\(therapy.forecastInputChangeRevision)|" +
+        return .init(token: "\(quiet.revision)|" +
             contextSignature(), treatmentRevision: therapy.treatmentChangeRevision, hasUncommitted: false)
     }
 
     /// Called from the existing saved-reading safety pipeline, before alert enable/snooze checks.
     /// A stale result cannot stop a newer period or regain permission to suppress.
     func acceptSafetyOutcome(_ outcome: GlucoseForecastSafetyOutcome, token: String?, at now: Date = .now) {
-        guard document.active != nil, let token, token == inputRevisionToken() else { return }
+        guard let token, token == inputRevisionToken() else { return }
+        // The saved-reading alarm path may finish before our start worker. A current low
+        // forecast must close the attempt, but cannot independently grant suppression.
+        if let attempt = start, attempt.token == token, let measured = latestGlucose(),
+           outcome.result.referenceDate == measured.date,
+           outcome.result.referenceSensorID == measured.sensorID,
+           outcome.referenceGlucoseMgdl == measured.glucoseMgdl,
+           validatedRisk(outcome, at: now) == true {
+            end(mealID: attempt.record.mealID, reason: "Risiko for lavt blodsukker", at: now)
+            return
+        }
+        guard document.active != nil else { return }
+        if let reference = outcome.result.referenceDate, let latest = latestGlucose(),
+           reference < latest.date { return }
         guard outcome.result.reason == nil else {
             end(reason: "Prognosegrundlaget kunne ikke bekræftes", at: now); return
         }
@@ -416,13 +533,52 @@ struct MealQuietRules: Equatable {
         NotificationCenter.default.post(name: Self.changed, object: self)
     }
 
+    /// Alert checks can see an unsaved reading on the main context. Only the durable
+    /// writer save can release a wait. Never skip over an intervening reading or choose
+    /// arbitrarily between two samples with the same timestamp.
+    private func firstSavedReading(_ latest: GlucoseForecastSample, after original: Date) -> Bool? {
+        if inputOverrides.latestGlucose != nil { return true }
+        guard let coordinator = coreDataManager?.privateManagedObjectContext.persistentStoreCoordinator,
+              !coordinator.persistentStores.isEmpty else { return false }
+        let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        return context.performAndWait {
+            let request: NSFetchRequest<BgReading> = BgReading.fetchRequest()
+            request.predicate = NSPredicate(format: "timeStamp > %@ AND isSuppressedByFiveMinuteCadence == NO",
+                                            original as NSDate)
+            request.fetchLimit = 2
+            guard let rows = try? context.fetch(request) else { return false }
+            guard let row = rows.first else { return nil }
+            return rows.count == 1 && row.isValidForDownstream && row.timeStamp == latest.date &&
+                row.finalValue == latest.glucoseMgdl && row.sensor?.id == latest.sensorID
+        }
+    }
+
     /// No polling. A still-fresh, previously validated forecast can bridge a newer reading
     /// while the existing worker finishes. Changed treatments/settings/sensor or a revised
     /// anchor never reuse it. Measured low/urgent high stops the period synchronously.
     func refreshMeasuredBasis(at now: Date = .now) {
-        guard !refreshing, let active = document.active else { return }
+        guard !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
+        if let attempt = start {
+            guard let latest = validStartMeasurement(attempt, at: now),
+                  attempt.awaiting, attempt.next == nil, latest.date > attempt.measured.date else { return }
+            guard fresh(attempt.measured, at: now) else {
+                end(mealID: attempt.record.mealID, reason: "Ventetiden på en ny måling er udløbet", at: now)
+                return
+            }
+            guard let matches = firstSavedReading(latest, after: attempt.measured.date) else { return }
+            guard matches else {
+                end(mealID: attempt.record.mealID, reason: "Den første nye måling kunne ikke bekræftes", at: now)
+                return
+            }
+            start?.next = latest
+            waitTimeout?.cancel()
+            evaluateStart(at: now)
+            return
+        }
+        guard let active = document.active else { return }
         guard active.period.isActive(at: now), isEnabled, storageAvailable else {
             end(reason: "Perioden er afsluttet", at: now); return
         }
@@ -528,14 +684,14 @@ struct MealQuietRules: Equatable {
 
     private func pairLinkIsValid(_ record: MealQuietRecord) -> Bool {
         if let override = inputOverrides.pairIsValid { return override(record) }
-        guard let metadata = try? MealPlanMetadataStore.shared.metadata(for: record.mealID) else { return false }
+        guard let metadata = try? (inputOverrides.metadataStore ?? .shared).metadata(for: record.mealID) else { return false }
         return metadata.bolusUUID == record.bolusID
     }
 
     private func pairIsValid(_ record: MealQuietRecord) -> Bool {
         if let override = inputOverrides.pairIsValid { return override(record) }
         guard let coreDataManager, record.mealID != record.bolusID,
-              let metadata = try? MealPlanMetadataStore.shared.metadata(for: record.mealID),
+              let metadata = try? (inputOverrides.metadataStore ?? .shared).metadata(for: record.mealID),
               metadata.bolusUUID == record.bolusID,
               let rows = try? MealPlanReminderCoordinator.storedTreatments(coreDataManager: coreDataManager,
                   uuids: [record.mealID, record.bolusID]), rows.count == 2,

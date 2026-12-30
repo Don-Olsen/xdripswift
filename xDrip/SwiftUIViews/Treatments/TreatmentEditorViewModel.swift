@@ -2966,7 +2966,7 @@ struct PenDoseScenarioForecast {
                     self?.statusMessage = "Registreret – påmindelsen kunne ikke oprettes"
                     MealReminderIssueCenter.report(message)
                 }
-            })
+            }, phoneConfirmedAt: requiresLogConfirmation ? now : nil)
         // The logger is synchronous. Unlock before rolling back a recoverable
         // failure so cancelLogConfirmation can release the frozen operation.
         isSaving = false
@@ -3782,6 +3782,7 @@ struct PenDoseLogIntent: Codable, Equatable {
                     saveOverride: (() -> Bool)? = nil,
                     existingTreatmentFetch: TreatmentEntryAccessor.LocalIdentityFetch? = nil,
                     allowsMealQuietStart: Bool = true,
+                    phoneConfirmedAt: Date? = nil,
                     considerMealQuiet: ((String, String, Date, Date, Bool) -> Void)? = nil)
         -> Result<PenDoseLogReceipt, PenDoseLogError> {
         let journal = journal ?? .shared
@@ -3900,7 +3901,8 @@ struct PenDoseLogIntent: Codable, Equatable {
             } else {
                 MealQuietManager.shared.considerCommittedMeal(coreDataManager: coreDataManager,
                     mealID: operation.mealUUID, bolusID: operation.bolusUUID,
-                    eatingAt: now, eventAt: now, allowsStart: allowsMealQuietStart)
+                    eatingAt: now, eventAt: now, allowsStart: allowsMealQuietStart,
+                    phoneConfirmedAt: phoneConfirmedAt)
             }
         }
         let reminderWarning = carbohydrateGrams > 0 ? MealPlanReminderCoordinator.refresh(
