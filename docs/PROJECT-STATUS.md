@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4424:start -->
+### TestFlight 7.1.1 (4424)
+
+- Kildecommit og tag: `66302822cacad534dffcc437b862c9fef644278c` / `testflight-7.1.1-4424`.
+- Tests: 2746/2746 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2027-01-01T11:09:28.208975+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/44d98b1f-43ea-4adb-81ca-381b37928ca7).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4424:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Gennemgang efter 4423 · 1. januar 2027
 
 - Tre fejl blev genskabt og rettet. En usikker gemning af basal kan ikke gentages med et ekstra tryk. Brugeren får besked om at kontrollere historikken. Ved overdragelse af en individuel pause af Lav er Meget lav fortsat aktiv. Ved en læsefejl viser maddagbogen en fejl og mulighed for at prøve igen, uden et gammelt tal eller en forkert total på 0 g.
