@@ -95,11 +95,11 @@ extension XDripWidget.Entry {
 
         func hasFreshGlucose(at date: Date) -> Bool {
             guard let bgReadingDate, bgValueInMgDl != nil else { return false }
-            return bgReadingDate > date.addingTimeInterval(-ConstantsWidgetExtension.bgReadingDateStaleInMinutes)
+            return bgReadingDate <= date && bgReadingDate > date.addingTimeInterval(-ConstantsWidgetExtension.bgReadingDateStaleInMinutes)
         }
 
         func bgValueForDisplay(at date: Date) -> Double? {
-            guard let bgReadingDate,
+            guard let bgReadingDate, bgReadingDate <= date,
                   bgReadingDate > date.addingTimeInterval(-ConstantsWidgetExtension.bgReadingDateVeryStaleInMinutes) else { return nil }
             return bgValueInMgDl
         }
@@ -225,7 +225,7 @@ extension XDripWidget.Entry {
         /// convert the optional delta change int (in mg/dL) to a formatted change value in the user chosen unit making sure all zero values are shown as a positive change to follow Nightscout convention
         /// - Returns: a string holding the formatted delta change value (i.e. +0.4 or -6)
         func deltaChangeStringInUserChosenUnit(at date: Date) -> String {
-            if let deltaValueInUserUnit = deltaValueInUserUnit, bgValueForDisplay(at: date) != nil {
+            if let deltaValueInUserUnit = deltaValueInUserUnit, hasFreshGlucose(at: date) {
                 let deltaSign: String = deltaValueInUserUnit > 0 ? "+" : ""
                 let deltaValueAsString = isMgDl ? deltaValueInUserUnit.mgDlToMmolAndToString(mgDl: isMgDl) : deltaValueInUserUnit.mmolToString()
                 
@@ -241,7 +241,7 @@ extension XDripWidget.Entry {
         ///  returns a string holding the trend arrow
         /// - Returns: trend arrow string (i.e.  "↑")
         func trendArrow(at date: Date) -> String {
-            if bgValueForDisplay(at: date) != nil {
+            if hasFreshGlucose(at: date) {
                 switch slopeOrdinal {
                 case 7:
                     return "\u{2193}\u{2193}" // ↓↓

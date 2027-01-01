@@ -44,13 +44,15 @@ class TreatmentEntryAccessor {
         fetchTreatmentsIfAvailable(limit: nil, fromDate: nil)
     }
 
-    private enum DiaryReadError: Error { case invalidCalendarDay }
+    private enum DiaryReadError: Error { case invalidCalendarDay, unavailableStore }
 
     /// One calendar day (including midnight, excluding the next one) plus open plans.
     /// A Health import on that day may duplicate an origin recorded on a different day.
     /// Resolve only those origins before applying the ordinary source rules.
     @MainActor func diaryTreatments(day: Date, calendar: Calendar) throws -> [TreatmentEntry] {
         guard let interval = calendar.dateInterval(of: .day, for: day) else { throw DiaryReadError.invalidCalendarDay }
+        guard let coordinator = coreDataManager.privateManagedObjectContext.persistentStoreCoordinator,
+              !coordinator.persistentStores.isEmpty else { throw DiaryReadError.unavailableStore }
         let context = coreDataManager.mainManagedObjectContext
         let request: NSFetchRequest<TreatmentEntry> = TreatmentEntry.fetchRequest()
         request.predicate = NSPredicate(

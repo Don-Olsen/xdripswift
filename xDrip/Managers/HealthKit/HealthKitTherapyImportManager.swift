@@ -1096,6 +1096,7 @@ final class HealthKitLocalTherapyWriter {
     }
 
     private let store: HealthLocalTherapyWriting
+    private let didReadEmptyQueue: (() -> Void)?
     private let defaults: UserDefaults
     private let statusStore: HealthKitExportStatusStore
     private let pendingCount: (NSManagedObjectContext, NSFetchRequest<TreatmentEntry>) throws -> Int
@@ -1109,6 +1110,7 @@ final class HealthKitLocalTherapyWriter {
     private var protectedDataObserver: NSObjectProtocol?
     private var authorizationObserver: NSObjectProtocol?
     private var inFlight = false
+    private var recheckIfEmpty = false
     private var failedOnce = false
     private var retryScheduled = false
     // Owned by queue, independently of the actual export/retry worker.
@@ -1123,10 +1125,12 @@ final class HealthKitLocalTherapyWriter {
              PenDoseLogJournal.shared.recoveryState(coreDataManager: $0) == .ready
          },
          statusStore: HealthKitExportStatusStore = .shared,
+         didReadEmptyQueue: (() -> Void)? = nil,
          pendingCount: @escaping (NSManagedObjectContext, NSFetchRequest<TreatmentEntry>) throws -> Int = {
              try $0.count(for: $1)
          }) {
         self.store = store
+        self.didReadEmptyQueue = didReadEmptyQueue
         self.defaults = defaults
         self.statusStore = statusStore
         self.pendingCount = pendingCount
@@ -1287,8 +1291,12 @@ final class HealthKitLocalTherapyWriter {
     }
 
     private func attemptNext() {
-        guard !inFlight, let coreDataManager,
+        // A durable save can arrive between an empty background fetch and its
+        // reply on this queue. Coalesce such signals into one more lookup.
+        guard !inFlight else { recheckIfEmpty = true; return }
+        guard let coreDataManager,
               let coordinator = coreDataManager.privateManagedObjectContext.persistentStoreCoordinator else { return }
+        recheckIfEmpty = false
         inFlight = true // Reserve the worker before the asynchronous Core Data fetch.
         // A fresh coordinator-backed context sees only committed local rows. A child-context
         // mutation whose parent save failed must never trigger a Health deletion.
@@ -1304,10 +1312,19 @@ final class HealthKitLocalTherapyWriter {
                     next = .write(write)
                 } else {
                     next = nil
+                    self.didReadEmptyQueue?()
                 }
-            } catch { next = nil }
+            } catch {
+                // A failed read is not proof of an empty queue. Wait for a future trigger.
+                self.queue.async { self.inFlight = false }
+                return
+            }
             self.queue.async {
-                guard let next else { self.inFlight = false; return }
+                guard let next else {
+                    self.inFlight = false
+                    if self.recheckIfEmpty { self.attemptNext() }
+                    return
+                }
                 switch next {
                 case .write(let write):
                     self.store.save(write) { success, error in

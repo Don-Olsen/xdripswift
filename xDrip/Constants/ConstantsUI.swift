@@ -10,8 +10,12 @@ enum ConstantsUI {
     /// color for section header icons in SwiftUI settings views
     static let settingsSectionHeaderIconColor = Color(red: 0.30, green: 0.55, blue: 0.75)
     
-    /// List background color
+    /// Navigation titles and the status bar follow the system appearance.
+    #if os(iOS)
+    static let listBackGroundColor = Color(uiColor: .systemGroupedBackground)
+    #else
     static let listBackGroundColor = Color.black
+    #endif
 
     /// Background color for active rows in SwiftUI grouped lists.
     static let activeRowBackgroundColor = Color.green.opacity(0.24)

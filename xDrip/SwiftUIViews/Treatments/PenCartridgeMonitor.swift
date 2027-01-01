@@ -4,12 +4,17 @@ import Foundation
 import UserNotifications
 
 @MainActor protocol PenCartridgeNotificationDelivery {
+    func authorizationStatus() async -> UNAuthorizationStatus
     func contains(identifier: String, snoozeID: UUID?) async -> Bool
     func add(_ request: UNNotificationRequest) async throws
     func remove(_ identifiers: [String])
 }
 
 private struct SystemCartridgeNotifications: PenCartridgeNotificationDelivery {
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
     func contains(identifier: String, snoozeID: UUID?) async -> Bool {
         func matches(_ request: UNNotificationRequest) -> Bool {
             request.identifier == identifier && request.content.userInfo["snooze"] as? String == snoozeID?.uuidString
@@ -49,16 +54,21 @@ struct PenCartridgeAllocationRequest: Identifiable {
     nonisolated static let identifierPrefix = "xdrip.penCartridge."
     nonisolated static let categoryID = identifierPrefix + "actions"
     nonisolated static let laterActionID = identifierPrefix + "later"
+    nonisolated static let packedActionID = identifierPrefix + "packed"
+    private static let testIdentifier = identifierPrefix + "test"
     static let snoozeInterval: TimeInterval = 60 * 60
 
     nonisolated static var category: UNNotificationCategory {
         let later = UNNotificationAction(identifier: laterActionID, title: "Mind mig senere (1 time)", options: [])
-        return UNNotificationCategory(identifier: categoryID, actions: [later], intentIdentifiers: [], options: [])
+        let packed = UNNotificationAction(identifier: packedActionID, title: "Jeg har en ekstra ampul med", options: [])
+        return UNNotificationCategory(identifier: categoryID, actions: [later, packed], intentIdentifiers: [], options: [])
     }
 
     /// The threshold exists only after the user saves it together with a physical count.
     private static let thresholdKey = "penCartridge.threshold.v1"
     private static let reminderKey = "penCartridge.reminder.v1"
+
+    private enum Level: String, Codable { case carry, nearEmpty }
 
     private struct Reminder: Codable, Equatable {
         let cartridgeID: UUID
@@ -71,6 +81,22 @@ struct PenCartridgeAllocationRequest: Identifiable {
         var snoozeID: UUID?
         var lastTapID: String?
         var wantsDetails = false
+
+        // Version 4423 only had the carry reminder. Its outstanding actions and deadline
+        // stay valid, but neither a snooze nor its receipt can cover the second level.
+        var forecastBalance: Double?
+        var activeLevel: Level?
+        var nearEmptySubmitted: Bool?
+        var packedAt: Date?
+        var submittedAt: Date?
+        var level: Level { activeLevel ?? .carry }
+        var hasSubmitted: Bool { level == .nearEmpty ? nearEmptySubmitted == true : initialSubmitted }
+
+        mutating func recordSubmission(at date: Date?) {
+            if !hasSubmitted { submittedAt = date }
+            initialSubmitted = true
+            if level == .nearEmpty { nearEmptySubmitted = true }
+        }
     }
 
     private let inventory: PenCartridgeInventory
@@ -104,12 +130,36 @@ struct PenCartridgeAllocationRequest: Identifiable {
     @Published private(set) var issueMessage: String?
     @Published private(set) var pendingOpenID: UUID?
     var isEnabled: Bool { threshold != nil }
-    var isLow: Bool {
-        guard let threshold, let remaining = snapshot.remainingUnits else { return false }
-        return remaining <= threshold
+    var nearEmptyThreshold: Double? { threshold.map { min(10, $0 / 2) } }
+    private func level(for value: PenCartridgeSnapshot) -> Level? {
+        guard let threshold, let nearEmptyThreshold, let remaining = value.remainingUnits else { return nil }
+        if remaining <= nearEmptyThreshold { return .nearEmpty }
+        return remaining <= threshold || value.mayRunOutToday ? .carry : nil
     }
+    /// An explicit one-hour follow-up can outlive today's forecast window.
+    /// Keep it distinct from the current stock warning. An increased balance,
+    /// new count, changed cartridge or escalation supersedes the earlier request.
+    private func reminderLevel(for value: PenCartridgeSnapshot) -> Level? {
+        if let current = level(for: value) { return current }
+        guard isEnabled, let reminder, reminder.level == .carry,
+              reminder.cartridgeID == value.cartridgeID, reminder.baselineID == value.baselineID,
+              let due = reminder.snoozeDue, clock().timeIntervalSince(due) < Self.snoozeInterval,
+              let forecast = reminder.forecastBalance, let remaining = value.remainingUnits,
+              remaining <= forecast else { return nil }
+        return .carry
+    }
+
+    var isLow: Bool { level(for: snapshot) != nil }
+    var isNearEmpty: Bool { level(for: snapshot) == .nearEmpty }
+    var lastSubmittedAt: Date? { reminder?.cartridgeID == snapshot.cartridgeID ? reminder?.submittedAt : nil }
+    var packedAt: Date? { reminder?.cartridgeID == snapshot.cartridgeID ? reminder?.packedAt : nil }
+    private var hasActiveReminder: Bool {
+        guard let reminder, reminder.baselineID == snapshot.baselineID else { return false }
+        return reminder.level == reminderLevel(for: snapshot)
+    }
+    var canConfirmSpare: Bool { hasActiveReminder && packedAt == nil }
     var canRemindLater: Bool {
-        isLow && reminder?.baselineID == snapshot.baselineID && snoozedUntil == nil
+        hasActiveReminder && snoozedUntil == nil && (isNearEmpty || packedAt == nil)
     }
 
     init(defaults: UserDefaults = .standard,
@@ -358,8 +408,9 @@ struct PenCartridgeAllocationRequest: Identifiable {
                 if self.isEnabled, let coreDataManager = self.coreDataManager {
                     let inventory = self.inventory
                     let now = self.clock()
+                    let threshold = self.threshold
                     let latest = await Task.detached(priority: .utility) {
-                        inventory.snapshot(coreDataManager: coreDataManager, now: now)
+                        inventory.snapshot(coreDataManager: coreDataManager, now: now, forecastAbove: threshold)
                     }.value
                     if checked == self.revision {
                         if self.snapshot != latest { self.snapshot = latest }
@@ -381,21 +432,27 @@ struct PenCartridgeAllocationRequest: Identifiable {
                 "Kontrollér dosisfordelingen i Behandlinger. En manglende eller ændret registrering gør ampulresten usikker."
             return
         }
-        issueMessage = nil
-        guard isLow else { invalidateRequests(); return }
-
-        if reminder?.cartridgeID != cartridgeID {
+        if issueMessage != nil { issueMessage = nil }
+        if let prior = reminder, prior.cartridgeID != cartridgeID {
             invalidateRequests()
-            reminder = Reminder(cartridgeID: cartridgeID, baselineID: baselineID)
-        } else if reminder?.baselineID != baselineID {
+            reminder = nil
+        }
+        guard let level = reminderLevel(for: snapshot) else { invalidateRequests(); return }
+        if reminder?.baselineID != baselineID || reminder?.level != level {
+            // Escalation invalidates the first notification and any one-hour snooze,
+            // even though the physical count's ID is unchanged.
             invalidateRequests()
-            reminder?.baselineID = baselineID
+            var current = reminder ?? Reminder(cartridgeID: cartridgeID, baselineID: baselineID)
+            current.baselineID = baselineID
+            current.forecastBalance = snapshot.mayRunOutToday ? snapshot.remainingUnits : nil
+            current.activeLevel = level
+            current.initialActionAvailable = !current.hasSubmitted
+            reminder = current
         }
 
-        if reminder?.initialSubmitted == false, reminder?.initialActionAvailable == true {
+        if reminder?.hasSubmitted == false, reminder?.initialActionAvailable == true {
             do {
                 guard try await ensureRequest(baselineID, snoozeID: nil, due: nil) else { return }
-                reminder?.initialSubmitted = true
             } catch {
                 issueMessage = "Påmindelsen kunne ikke sendes."
                 return
@@ -423,39 +480,78 @@ struct PenCartridgeAllocationRequest: Identifiable {
     /// The durable intent precedes the iOS request. An interrupted submission checks
     /// both system queues before retrying the same identifier and the original deadline.
     private func ensureRequest(_ baseline: UUID, snoozeID: UUID?, due: Date?) async throws -> Bool {
-        let id = Self.identifier(baseline, snooze: due != nil)
+        guard let level = reminder?.level else { return false }
+        let id = Self.identifier(baseline, snooze: due != nil, level: level)
+        func stillRelevant() -> Bool {
+            guard let reminder, reminder.baselineID == baseline, reminder.level == level else { return false }
+            return snoozeID.map { $0 == reminder.snoozeID } ?? reminder.initialActionAvailable
+        }
         let checked = revision
         let exists = await delivery.contains(identifier: id, snoozeID: snoozeID)
-        guard revision == checked, reminder?.baselineID == baseline else { return false }
+        guard revision == checked, stillRelevant() else { return false }
         if !exists {
-            try await delivery.add(Self.request(baseline: baseline, delay: due?.timeIntervalSince(clock()), snoozeID: snoozeID))
+            // A disabled or undecided permission must not consume this cartridge's alert.
+            let status = await delivery.authorizationStatus()
+            guard revision == checked, stillRelevant() else { return false }
+            guard BasalReminderPermission.isAvailable(status) else {
+                issueMessage = "Tillad notifikationer for at få ampulpåmindelser."
+                return false
+            }
+            try await delivery.add(Self.request(baseline: baseline, delay: due?.timeIntervalSince(clock()),
+                                                snoozeID: snoozeID, level: level, forecast: due == nil && snapshot.mayRunOutToday))
         }
-        guard reminder?.baselineID == baseline else {
+        guard stillRelevant() else {
             delivery.remove([id])
             return false
+        }
+        if due == nil {
+            // Recovered notifications have no known submission time.
+            reminder?.recordSubmission(at: exists ? nil : clock())
+        } else if !exists {
+            reminder?.submittedAt = clock()
         }
         return true
     }
 
-    private static func identifier(_ baseline: UUID, snooze: Bool) -> String {
-        identifierPrefix + (snooze ? "later." : "low.") + baseline.uuidString
+    private static func identifier(_ baseline: UUID, snooze: Bool, level: Level) -> String {
+        identifierPrefix + (level == .nearEmpty ? "empty." : "") + (snooze ? "later." : "low.") + baseline.uuidString
     }
 
-    static func request(baseline: UUID, delay: TimeInterval?, snoozeID: UUID? = nil) -> UNNotificationRequest {
+    private static func request(baseline: UUID, delay: TimeInterval?, snoozeID: UUID?, level: Level,
+                                forecast: Bool) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        content.title = "Husk en ekstra ampul"
-        content.body = "Kontrollér pennen, og tag en ekstra ampul med."
+        if level == .nearEmpty {
+            content.title = "Ampullen er næsten tom"
+            content.body = "Tjek restmængden i pennen."
+        } else {
+            content.title = "Husk en ekstra ampul"
+            content.body = forecast ? "Med dit sædvanlige forbrug kan ampullen løbe tør i dag." :
+                "Kontrollér pennen, og tag en ekstra ampul med."
+        }
         content.sound = .default
         if delay == nil { content.categoryIdentifier = categoryID }
         content.userInfo = ["baseline": baseline.uuidString]
         if let snoozeID { content.userInfo["snooze"] = snoozeID.uuidString }
-        return UNNotificationRequest(identifier: identifier(baseline, snooze: delay != nil), content: content,
+        return UNNotificationRequest(identifier: identifier(baseline, snooze: delay != nil, level: level), content: content,
             trigger: delay.map { UNTimeIntervalNotificationTrigger(timeInterval: max(1, $0), repeats: false) })
     }
 
+    /// Separate identifier and no actions. Testing cannot acknowledge a real reminder.
+    func testReminder() async throws {
+        guard BasalReminderPermission.isAvailable(await delivery.authorizationStatus()) else {
+            throw UNError(.notificationsNotAllowed)
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "Test af ampulpåmindelse"
+        content.body = "Kun en test. Restmængden er uændret."
+        content.sound = .default
+        try await delivery.add(UNNotificationRequest(identifier: Self.testIdentifier, content: content, trigger: nil))
+    }
+
     private func invalidateRequests() {
-        if let baseline = reminder?.baselineID {
-            delivery.remove([Self.identifier(baseline, snooze: false), Self.identifier(baseline, snooze: true)])
+        if let baseline = reminder?.baselineID, let level = reminder?.level {
+            delivery.remove([Self.identifier(baseline, snooze: false, level: level),
+                             Self.identifier(baseline, snooze: true, level: level)])
             if var revoked = reminder {
                 revoked.baselineID = nil
                 revoked.initialActionAvailable = false
@@ -472,6 +568,21 @@ struct PenCartridgeAllocationRequest: Identifiable {
         wakeTask = nil
     }
 
+    func confirmSpare() {
+        guard canConfirmSpare, let baseline = snapshot.baselineID, inventory.baselineID == baseline else { return }
+        confirmSpareForCurrentLevel()
+        refresh()
+    }
+
+    private func confirmSpareForCurrentLevel() {
+        guard var current = reminder else { return }
+        current.packedAt = current.packedAt ?? clock()
+        current.initialSubmitted = true
+        if current.level == .nearEmpty { current.nearEmptySubmitted = true }
+        reminder = current
+        invalidateRequests()
+    }
+
     func remindLater() {
         guard canRemindLater, let baseline = snapshot.baselineID,
               baseline == reminder?.baselineID else { return }
@@ -482,6 +593,9 @@ struct PenCartridgeAllocationRequest: Identifiable {
     private func postpone() {
         guard var updated = reminder else { return }
         if let due = updated.snoozeDue, due > clock() { return }
+        if let baseline = updated.baselineID, updated.initialActionAvailable {
+            delivery.remove([Self.identifier(baseline, snooze: false, level: updated.level)])
+        }
         updated.initialActionAvailable = false
         updated.snoozeDue = clock().addingTimeInterval(Self.snoozeInterval)
         updated.snoozeID = UUID()
@@ -504,12 +618,12 @@ struct PenCartridgeAllocationRequest: Identifiable {
     }
 
     private func currentBaseline(for request: UNNotificationRequest) -> UUID? {
-        guard isEnabled, let baseline = reminder?.baselineID, baseline == inventory.baselineID,
+        guard isEnabled, let baseline = reminder?.baselineID, let level = reminder?.level, baseline == inventory.baselineID,
               request.content.userInfo["baseline"] as? String == baseline.uuidString else { return nil }
-        if request.identifier == Self.identifier(baseline, snooze: false), reminder?.initialActionAvailable == true {
+        if request.identifier == Self.identifier(baseline, snooze: false, level: level), reminder?.initialActionAvailable == true {
             return baseline
         }
-        if request.identifier == Self.identifier(baseline, snooze: true),
+        if request.identifier == Self.identifier(baseline, snooze: true, level: level),
            let snooze = reminder?.snoozeID, request.content.userInfo["snooze"] as? String == snooze.uuidString {
             return baseline
         }
@@ -518,30 +632,34 @@ struct PenCartridgeAllocationRequest: Identifiable {
 
     /// A delivery in the foreground is rechecked against the committed treatment store.
     func willPresent(_ request: UNNotificationRequest, completion: @escaping (UNNotificationPresentationOptions) -> Void) {
+        if request.identifier == Self.testIdentifier { completion([.banner, .list, .sound]); return }
         guard let id = currentBaseline(for: request), let coreDataManager else { completion([]); return }
         let inventory = self.inventory
         let now = clock()
+        let threshold = self.threshold
         Task {
             let latest = await Task.detached(priority: .utility) {
-                inventory.snapshot(coreDataManager: coreDataManager, now: now)
+                inventory.snapshot(coreDataManager: coreDataManager, now: now, forecastAbove: threshold)
             }.value
-            guard latest.baselineID == id, let amount = latest.remainingUnits, let threshold,
-                  amount <= threshold, currentBaseline(for: request) == id else { completion([]); return }
+            guard latest.baselineID == id, reminderLevel(for: latest) == reminder?.level,
+                  currentBaseline(for: request) == id else { completion([]); return }
             completion([.banner, .list, .sound])
         }
     }
 
     func handleResponse(request: UNNotificationRequest, action: String, completion: @escaping () -> Void) -> Bool {
         guard request.identifier.hasPrefix(Self.identifierPrefix) else { return false }
-        guard let baseline = currentBaseline(for: request) else { completion(); return true }
+        guard let baseline = currentBaseline(for: request), let level = reminder?.level else { completion(); return true }
         // A response also proves that iOS accepted this request if the app stopped
         // between submission and recording the successful return.
-        if request.identifier == Self.identifier(baseline, snooze: false) {
-            reminder?.initialSubmitted = true
+        if request.identifier == Self.identifier(baseline, snooze: false, level: level) {
+            reminder?.recordSubmission(at: nil)
         } else {
             reminder?.snoozeSubmitted = true
         }
-        if action == Self.laterActionID, request.identifier == Self.identifier(baseline, snooze: false) {
+        if action == Self.packedActionID {
+            confirmSpareForCurrentLevel()
+        } else if action == Self.laterActionID, request.identifier == Self.identifier(baseline, snooze: false, level: level) {
             postpone()
         } else if action == UNNotificationDefaultActionIdentifier {
             let tapID = request.content.userInfo["snooze"] as? String ?? request.identifier

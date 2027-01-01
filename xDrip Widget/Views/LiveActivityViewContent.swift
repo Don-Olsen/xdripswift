@@ -231,7 +231,7 @@ struct LiveActivityViewContentState: View {
             // Minimal presentation with no chart.
             ZStack {
                 HStack(alignment: .center) {
-                    Text("\(state.bgValueStringInUserChosenUnit()) \(state.trendArrow())")
+                    Text("\(state.bgValueStringInUserChosenUnit()) \(state.trendArrow(isStale: isStale))")
                         .font(.largeTitle).bold()
                         .foregroundStyle(state.bgTextColor(isStale: isStale))
                         .lineLimit(1)
@@ -264,7 +264,7 @@ struct LiveActivityViewContentState: View {
             // Normal presentation with compact chart.
             HStack(spacing: 12) {
                 VStack(spacing: 0) {
-                    Text("\(state.bgValueStringInUserChosenUnit())\(state.trendArrow())")
+                    Text("\(state.bgValueStringInUserChosenUnit())\(state.trendArrow(isStale: isStale))")
                         .font(.largeTitle).bold()
                         .foregroundStyle(state.bgTextColor(isStale: isStale))
                         .lineLimit(1)
@@ -316,7 +316,7 @@ struct LiveActivityViewContentState: View {
             ZStack {
                 VStack(spacing: 0) {
                     HStack(alignment: .center, spacing: 10) {
-                        Text("\(state.bgValueStringInUserChosenUnit()) \(state.trendArrow())")
+                        Text("\(state.bgValueStringInUserChosenUnit()) \(state.trendArrow(isStale: isStale))")
                             .font(.largeTitle).fontWeight(.bold)
                             .foregroundStyle(state.bgTextColor(isStale: isStale))
                             .lineLimit(1)
@@ -409,7 +409,7 @@ struct LiveActivityViewContentState: View {
     }
 
     private func deltaText(font: Font) -> Text {
-        Text(state.deltaChangeStringInUserChosenUnit())
+        Text(state.deltaChangeStringInUserChosenUnit(isStale: isStale))
             .font(font).fontWeight(.semibold)
             .foregroundColor(state.deltaChangeTextColor(isStale: isStale))
     }

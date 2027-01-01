@@ -23,6 +23,20 @@ import AppIntents
 struct WidgetTimelinePublication {
     private var last: (model: WidgetSharedUserDefaultsModel, data: Data, at: Date)?
 
+    /// Use the actual pair selected for Home, not the downsampled chart.
+    static func displayDelta(_ readings: [BgReading], isMgDl: Bool) -> Double? {
+        guard readings.count >= 2 else { return nil }
+        let interval = readings[0].timeStamp.timeIntervalSince(readings[1].timeStamp)
+        guard interval > 0, interval <= Double(ConstantsBGGraphBuilder.maxSlopeInMinutes * 60) else { return nil }
+        func displayed(_ reading: BgReading) -> Double {
+            let value = reading.finalValue.mgDlToMmol(mgDl: isMgDl)
+            return isMgDl ? value : (value * 10).rounded() / 10
+        }
+        let delta = displayed(readings[0]) - displayed(readings[1])
+        guard delta.isFinite, abs(delta.mmolToMgdl(mgDl: isMgDl)) <= 100 else { return nil }
+        return delta
+    }
+
     mutating func publish(_ model: WidgetSharedUserDefaultsModel, to defaults: UserDefaults?,
                           key: String, now: Date, force: Bool = false) -> Bool {
         if !force, let last, model.aidStatus == nil,
@@ -824,8 +838,10 @@ struct InitialCalibrationRequestGate {
                 // set licenseInfoAccepted to true
                 UserDefaults.standard.licenseInfoAccepted = true
 
-                // create info screen about transmitters
-                self.presentAlert(title: Texts_HomeView.info, message: Texts_HomeView.transmitterInfo)
+                // Home already offers the same action directly on a new local install.
+                if !self.rootHomeStateModel.state.offersSensorSetup && UserDefaults.standard.isMaster {
+                    self.presentAlert(title: Texts_HomeView.info, message: Texts_HomeView.transmitterInfo)
+                }
             }
 
         }
@@ -3279,24 +3295,10 @@ struct InitialCalibrationRequestGate {
 
             if (bgReadings.count > 0 && !latestBgReadings.isEmpty) || sensorWarmupEndDate != nil {
                 let slopeOrdinal = latestBgReadings.first?.slopeOrdinal() ?? 0
-                var deltaValueInUserUnit: Double = 0
+                let deltaValueInUserUnit = WidgetTimelinePublication.displayDelta(latestBgReadings, isMgDl: isMgDl)
                 var bgReadingValues: [Double] = []
                 var bgReadingDates: [Date] = []
-                
-                // add delta if available
-                if latestBgReadings.count > 1 {
-                    var previousValueInUserUnit: Double = latestBgReadings[1].finalValue.mgDlToMmol(mgDl: isMgDl)
-                    var actualValueInUserUnit: Double = latestBgReadings[0].finalValue.mgDlToMmol(mgDl: isMgDl)
-                    
-                    // if the values are in mmol/L, then round them to the nearest decimal point in order to get the same precision out of the next operation
-                    if !isMgDl {
-                        previousValueInUserUnit = (previousValueInUserUnit * 10).rounded() / 10
-                        actualValueInUserUnit = (actualValueInUserUnit * 10).rounded() / 10
-                    }
-                    
-                    deltaValueInUserUnit = actualValueInUserUnit - previousValueInUserUnit
-                }
-                
+
                 for bgReading in bgReadings {
                     bgReadingValues.append(bgReading.finalValue)
                     bgReadingDates.append(bgReading.timeStamp)
@@ -3348,6 +3350,7 @@ struct InitialCalibrationRequestGate {
                     // create the contentState that will update the dynamic attributes of the Live Activity Widget
                     var contentState = XDripWidgetAttributes.ContentState( bgReadingValues: bgReadingValues, bgReadingDates: bgReadingDates, isMgDl: UserDefaults.standard.bloodGlucoseUnitIsMgDl, slopeOrdinal: slopeOrdinal, deltaValueInUserUnit: deltaValueInUserUnit, urgentLowLimitInMgDl: UserDefaults.standard.urgentLowMarkValue, lowLimitInMgDl: UserDefaults.standard.lowMarkValue, highLimitInMgDl: UserDefaults.standard.highMarkValue, urgentHighLimitInMgDl: UserDefaults.standard.urgentHighMarkValue, liveActivityType: UserDefaults.standard.liveActivityType, carPlayLiveActivityType: UserDefaults.standard.carPlayLiveActivityType, dataSourceDescription: dataSourceDescription, followerPatientName: !UserDefaults.standard.isMaster ? UserDefaults.standard.followerPatientName : nil, sensorNoiseStateRawValue: sensorNoiseStateRawValue, aidStatus: aidStatus, therapyMetrics: resolvedTherapyMetrics)
                     
+                    contentState.hasDelta = deltaValueInUserUnit != nil
                     contentState.showIOBCOB = UserDefaults.standard.liveActivityShowIOBCOB
                     contentState.sensorWarmupEndDate = sensorWarmupEndDate
                     if UserDefaults.standard.isMaster,
@@ -3365,7 +3368,7 @@ struct InitialCalibrationRequestGate {
                     date.timeIntervalSince1970
                 }
                 
-                let widgetSharedUserDefaultsModel = WidgetSharedUserDefaultsModel(bgReadingValues: bgReadingValues, bgReadingDatesAsDouble: bgReadingDatesAsDouble, isMgDl: UserDefaults.standard.bloodGlucoseUnitIsMgDl, slopeOrdinal: slopeOrdinal, deltaValueInUserUnit: deltaValueInUserUnit, urgentLowLimitInMgDl: UserDefaults.standard.urgentLowMarkValue, lowLimitInMgDl: UserDefaults.standard.lowMarkValue, highLimitInMgDl: UserDefaults.standard.highMarkValue, urgentHighLimitInMgDl: UserDefaults.standard.urgentHighMarkValue, dataSourceDescription: dataSourceDescription, followerPatientName: !UserDefaults.standard.isMaster ? UserDefaults.standard.followerPatientName : nil, aidStatus: aidStatus, therapyMetrics: resolvedTherapyMetrics, allowStandByHighContrast: UserDefaults.standard.allowStandByHighContrast, forceStandByBigNumbers: UserDefaults.standard.forceStandByBigNumbers)
+                let widgetSharedUserDefaultsModel = WidgetSharedUserDefaultsModel(bgReadingValues: bgReadingValues, bgReadingDatesAsDouble: bgReadingDatesAsDouble, isMgDl: UserDefaults.standard.bloodGlucoseUnitIsMgDl, slopeOrdinal: slopeOrdinal, deltaValueInUserUnit: deltaValueInUserUnit ?? 0, urgentLowLimitInMgDl: UserDefaults.standard.urgentLowMarkValue, lowLimitInMgDl: UserDefaults.standard.lowMarkValue, highLimitInMgDl: UserDefaults.standard.highMarkValue, urgentHighLimitInMgDl: UserDefaults.standard.urgentHighMarkValue, dataSourceDescription: dataSourceDescription, followerPatientName: !UserDefaults.standard.isMaster ? UserDefaults.standard.followerPatientName : nil, aidStatus: aidStatus, therapyMetrics: resolvedTherapyMetrics, allowStandByHighContrast: UserDefaults.standard.allowStandByHighContrast, forceStandByBigNumbers: UserDefaults.standard.forceStandByBigNumbers, hasDelta: deltaValueInUserUnit != nil)
                 
                 // store the model in the shared user defaults using a name that is uniquely specific to this copy of the app as installed on
                 // the user's device - this allows several copies of the app to be installed without cross-contamination of widget data

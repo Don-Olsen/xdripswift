@@ -62,11 +62,11 @@ struct LiveActivityViewContentActivityFamiliesState: View {
         VStack(spacing: 3) {
             HStack(alignment: .center) {
                 HStack(alignment: .center, spacing: 3) {
-                    Text("\(state.bgValueStringInUserChosenUnit())\(state.trendArrow()) ")
+                    Text("\(state.bgValueStringInUserChosenUnit())\(state.trendArrow(isStale: isStale)) ")
                         .font(.headline)
                         .foregroundStyle(state.bgTextColor(isStale: isStale))
 
-                    Text(state.deltaChangeStringInUserChosenUnit())
+                    Text(state.deltaChangeStringInUserChosenUnit(isStale: isStale))
                         .font(.subheadline)
                         .foregroundStyle(state.deltaChangeTextColor(isStale: isStale))
                         .lineLimit(1)
@@ -139,9 +139,9 @@ struct LiveActivityViewContentActivityFamiliesState: View {
     }
 
     private var basicReadingText: Text {
-        Text("\(state.bgValueStringInUserChosenUnit()) \(state.trendArrow())")
+        Text("\(state.bgValueStringInUserChosenUnit()) \(state.trendArrow(isStale: isStale))")
             .foregroundColor(state.bgTextColor(isStale: isStale))
-            + Text("\u{2003}\(state.deltaChangeStringInUserChosenUnit())")
+            + Text("\u{2003}\(state.deltaChangeStringInUserChosenUnit(isStale: isStale))")
             .foregroundColor(state.deltaChangeTextColor(isStale: isStale))
     }
 

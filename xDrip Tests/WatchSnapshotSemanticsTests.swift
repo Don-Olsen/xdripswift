@@ -6,6 +6,23 @@ import UIKit
 final class WatchSnapshotSemanticsTests: XCTestCase {
     private let date = Date(timeIntervalSince1970: 1_800_000_000)
 
+    @MainActor func testUnknownSlopeIsNeverSpokenAsStable() {
+        XCTAssertNil(GlucoseIntent.trendDescription(slope: 0, hidden: true))
+        XCTAssertNil(GlucoseIntent.trendDescription(slope: .nan, hidden: false))
+        XCTAssertNotNil(GlucoseIntent.trendDescription(slope: 0, hidden: false))
+    }
+
+    func testWatchPresentationRejectsFutureEvenWithinTransportTolerance() {
+        for source in [ComplicationReadingSource.directLibre, .phone] {
+            let future = date.addingTimeInterval(1)
+            XCTAssertTrue(source.isCurrent(measuredAt: future, at: date))
+            XCTAssertFalse(source.canPresent(measuredAt: future, at: date))
+            XCTAssertFalse(source.showsColor(measuredAt: future, at: date))
+            XCTAssertTrue(source.canPresent(measuredAt: date, at: date))
+            XCTAssertFalse(source.showsColor(measuredAt: date, at: date.addingTimeInterval(421)))
+        }
+    }
+
     @MainActor func testShortcutDoesNotReturnStaleNumberAndHistoryHasTimeAndUnits() throws {
         for age in [0.0, 420, 1800] {
             XCTAssertEqual(try GlucoseIntent.checkedAge(of: date.addingTimeInterval(-age), now: date), age)
@@ -186,6 +203,114 @@ final class WatchSnapshotSemanticsTests: XCTestCase {
         XCTAssertEqual(AlertManager.foregroundOptions(for: silent), [.banner, .list])
         silent.sound = .default
         XCTAssertTrue(AlertManager.foregroundOptions(for: silent).contains(.sound))
+    }
+
+    @MainActor func testExplicitLowWatchToPhoneToWatchKeepsOriginalDeadlineAndUrgentRoute() throws {
+        let suite = "LowPauseRoundTrip." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let manager = AlertManager(coreDataManager: core, soundPlayer: nil, silenceDefaults: defaults)
+        let (session, _, _) = fixtures()
+        var watch = LibreWatchAlarmState(sessionID: session.id, sensorIdentity: session.redactedIdentity())
+        let deadline = date.addingTimeInterval(900)
+        watch.snoozeFromUser(.low, until: deadline, at: date)
+        let transmitted = try JSONDecoder().decode(LibreWatchAlarmState.self, from: JSONEncoder().encode(watch))
+        // An old Watch sends both entries with an identical deadline even for a Low tap.
+        var old = LibreWatchAlarmState(sessionID: session.id, sensorIdentity: session.redactedIdentity())
+        old.snoozes = [.init(kind: .veryLow, until: deadline), .init(kind: .low, until: deadline)]
+        let legacy = try JSONDecoder().decode(LibreWatchAlarmState.self, from: JSONEncoder().encode(old))
+        for (lag, incoming) in [(12.0, legacy), (60.0, transmitted)] {
+            let at = date.addingTimeInterval(lag)
+            AlertManager.applyLibreWatchAlarmState(incoming, session: session, coreDataManager: core,
+                silenceDefaults: defaults, now: at)
+            XCTAssertEqual(manager.getSnoozeParameters(alertKind: .low).activeSnoozeUntil(at: at), deadline)
+            XCTAssertNil(manager.getSnoozeParameters(alertKind: .verylow).activeSnoozeUntil(at: at))
+            let reply = AlertManager.makeLibreWatchAlarmSettings(session: session, coreDataManager: core,
+                silenceDefaults: defaults, now: at)
+            XCTAssertEqual(reply.individualLowUntil, deadline)
+            XCTAssertFalse(reply.snoozes.contains { $0.kind == .low || $0.kind == .veryLow })
+            let restored = try XCTUnwrap(LibreWatchAlarmStore.settings(defaults: defaults))
+            watch.acknowledgePhoneSnoozes(restored)
+            XCTAssertTrue(watch.userSnoozes.isEmpty)
+            XCTAssertEqual(watch.snoozedUntil(.low, settings: restored), deadline)
+            XCTAssertEqual(watch.snoozedUntil(.veryLow, settings: restored), .distantPast)
+        }
+    }
+
+    @MainActor func testDelayedWatchPauseCannotRestartAfterPhoneEndsItAndRestarts() throws {
+        let suite = "EndedWatchPause." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let manager = AlertManager(coreDataManager: core, soundPlayer: nil, silenceDefaults: defaults)
+        let (session, _, _) = fixtures()
+        var watch = LibreWatchAlarmState(sessionID: session.id, sensorIdentity: session.redactedIdentity())
+        let deadline = date.addingTimeInterval(900)
+        watch.snoozeFromUser(.low, until: deadline, at: date)
+        AlertManager.applyLibreWatchAlarmState(watch, session: session, coreDataManager: core,
+            silenceDefaults: defaults, now: date)
+        XCTAssertEqual(manager.getSnoozeParameters(alertKind: .low).activeSnoozeUntil(at: date), deadline)
+        manager.unSnooze(alertKind: .low)
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let stale = try JSONDecoder().decode(LibreWatchAlarmState.self, from: JSONEncoder().encode(watch))
+        AlertManager.applyLibreWatchAlarmState(stale, session: session, coreDataManager: core,
+            silenceDefaults: reopened, now: date.addingTimeInterval(60))
+        XCTAssertNil(manager.getSnoozeParameters(alertKind: .low).activeSnoozeUntil(at: date))
+        let reply = AlertManager.makeLibreWatchAlarmSettings(session: session, coreDataManager: core,
+            silenceDefaults: reopened, now: date.addingTimeInterval(60))
+        watch.acknowledgePhoneSnoozes(reply)
+        XCTAssertEqual(watch.snoozedUntil(.low, settings: reply), .distantPast, "Previous phone reply was lost")
+        let shorter = date.addingTimeInterval(450)
+        watch.snoozeFromUser(.low, until: shorter, at: date.addingTimeInterval(65))
+        AlertManager.applyLibreWatchAlarmState(watch, session: session, coreDataManager: core,
+            silenceDefaults: reopened, now: date.addingTimeInterval(70))
+        XCTAssertEqual(manager.getSnoozeParameters(alertKind: .low).activeSnoozeUntil(at: date), shorter)
+    }
+
+    @MainActor func testPhoneIndividualHighDoesNotMuteVeryHighAfterEndOfSharedPause() throws {
+        let suite = "HighOnly." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let manager = AlertManager(coreDataManager: core, soundPlayer: nil, silenceDefaults: defaults)
+        let (session, _, _) = fixtures()
+        let deadline = date.addingTimeInterval(900)
+        manager.getSnoozeParameters(alertKind: .high).snooze(snoozePeriodInMinutes: 15, at: date)
+        SelectiveAlarmSilence.start(until: deadline, at: date, defaults: defaults)
+        let active = AlertManager.makeLibreWatchAlarmSettings(session: session, coreDataManager: core,
+            silenceDefaults: defaults, now: date)
+        XCTAssertTrue(active.selectivelySuppresses(.veryHigh, at: date))
+        manager.endSharedPause()
+        let ended = AlertManager.makeLibreWatchAlarmSettings(session: session, coreDataManager: core,
+            silenceDefaults: defaults, now: date)
+        XCTAssertFalse(ended.selectivelySuppresses(.veryHigh, at: date))
+        XCTAssertTrue(ended.snoozes.isEmpty, "4423 treats a High entry in the old array as both thresholds")
+        let watch = LibreWatchAlarmState()
+        XCTAssertEqual(watch.snoozedUntil(.high, settings: ended), deadline)
+        XCTAssertEqual(watch.snoozedUntil(.veryHigh, settings: ended), .distantPast)
+        var legacy = ended
+        legacy.individualHighUntil = nil
+        legacy.snoozes = [.init(kind: .high, until: deadline)]
+        XCTAssertEqual(watch.snoozedUntil(.veryHigh, settings: legacy), .distantPast)
+    }
+
+    @MainActor func testPhoneAlarmEscalatesWhileOrdinaryLowIsPaused() throws {
+        let delivery = Delivery()
+        let (manager, _) = try measuredAlarm(delivery)
+        manager.snooze(alertKind: .low, snoozePeriodInMinutes: 45, response: nil)
+        XCTAssertTrue(manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: 180))
+        XCTAssertEqual(delivery.requests.map(\.identifier), [AlertKind.verylow.notificationIdentifier()])
+    }
+
+    func testAlarmTestDistinguishesSchedulingDeliveryAndAnUnconfirmedTap() {
+        let due = date.addingTimeInterval(15)
+        XCTAssertEqual(AlarmProbeDelivery.status(due: due, now: date, deliveredAt: nil), .scheduled)
+        XCTAssertEqual(AlarmProbeDelivery.status(due: due, now: due, deliveredAt: nil), .unverified)
+        XCTAssertEqual(AlarmProbeDelivery.status(due: due, now: due, deliveredAt: date), .unverified)
+        XCTAssertEqual(AlarmProbeDelivery.status(due: due, now: due, deliveredAt: due), .delivered)
+        XCTAssertEqual(AlarmProbeDelivery.status(due: due, now: due, deliveredAt: due.addingTimeInterval(1)), .unverified)
+        XCTAssertFalse(AlarmProbeDelivery.delivered.message.contains("mærket"))
     }
 
     @MainActor func testAutomaticReceiptsBothDirectionsSurviveRestartAndPreserveEscalation() throws {

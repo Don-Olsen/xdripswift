@@ -128,6 +128,63 @@ final class LiveActivityWarmupTests: XCTestCase {
         }
     }
 
+    func testLiveActivityTimestampCannotWrapOrRoundFutureGlucoseIntoThePresent() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        for seconds in [65_476.0, 0.125] {
+            let future = now.addingTimeInterval(seconds)
+            let previous = now.addingTimeInterval(-300)
+            var source = makeState(values: [120, 115], dates: [future, previous])
+            source.slopeOrdinal = 3
+            source.deltaValueInUserUnit = 5
+            let data = try JSONEncoder().encode(source)
+            let state = try JSONDecoder().decode(XDripWidgetAttributes.ContentState.self, from: data)
+            XCTAssertEqual(state.bgReadingDate, future)
+            XCTAssertEqual(state.bgReadingValues, seconds > 65_000 ? [120] : [120, 115])
+            XCTAssertEqual(state.bgReadingValues.count, state.bgReadingDates.count)
+            XCTAssertNotEqual(state.bgValueStringInUserChosenUnit(at: now), "120")
+            XCTAssertEqual(state.trendArrow(at: now), "")
+            XCTAssertEqual(state.deltaChangeStringInUserChosenUnit(at: now), "-")
+            XCTAssertNotEqual(state.bgTextColor(at: now), .green)
+        }
+        let oldest = now.addingTimeInterval(-Double(UInt16.max))
+        let exact = makeState(values: [120, 115], dates: [now, oldest])
+        XCTAssertEqual(exact.bgReadingDates, [now, oldest])
+    }
+
+    func testLegacyLiveActivityDoesNotPresentSingleUnknownDeltaAsZero() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var state = makeState(values: [120], dates: [now])
+        state.deltaValueInUserUnit = 0
+        let legacy = try JSONEncoder().encode(state)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: legacy) as? [String: Any])
+        XCTAssertNil(object["hasDelta"])
+        let decoded = try JSONDecoder().decode(XDripWidgetAttributes.ContentState.self, from: legacy)
+        XCTAssertEqual(decoded.deltaChangeStringInUserChosenUnit(at: now), "-")
+        state.hasDelta = true
+        XCTAssertEqual(state.deltaChangeStringInUserChosenUnit(at: now), "+0")
+        state.hasDelta = false
+        XCTAssertEqual(state.deltaChangeStringInUserChosenUnit(at: now), "-")
+        var pair = makeState(values: [120, 120], dates: [now, now.addingTimeInterval(-300)])
+        pair.deltaValueInUserUnit = 0
+        XCTAssertEqual(pair.deltaChangeStringInUserChosenUnit(at: now), "+0")
+    }
+
+    func testFutureAndStaleLiveActivityNeverShowCurrentTrend() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var state = makeState(values: [120], dates: [now])
+        state.slopeOrdinal = 3
+        state.deltaValueInUserUnit = 6
+        XCTAssertEqual(state.trendArrow(at: now), "↗")
+        XCTAssertEqual(state.trendArrow(isStale: true, at: now), "")
+        let early = now.addingTimeInterval(-1)
+        XCTAssertNotEqual(state.bgValueStringInUserChosenUnit(at: early), "120")
+        XCTAssertNotEqual(state.bgTextColor(at: early), .green)
+        for date in [early, now.addingTimeInterval(ConstantsWidgetExtension.bgReadingDateStaleInMinutes)] {
+            XCTAssertEqual(state.trendArrow(at: date), "")
+            XCTAssertEqual(state.deltaChangeStringInUserChosenUnit(at: date), "-")
+        }
+    }
+
     func testLiveActivityAgeFollowsReadingThroughRefreshAndRenewal() {
         let reading = Date(timeIntervalSinceReferenceDate: 750_000_000)
         let stale = reading.addingTimeInterval(ConstantsWidgetExtension.bgReadingDateStaleInMinutes)

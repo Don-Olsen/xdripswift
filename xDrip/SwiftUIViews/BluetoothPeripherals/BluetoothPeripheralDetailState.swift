@@ -1346,7 +1346,11 @@ private extension BluetoothPeripheralDetailState {
 
         case .unauthorized:
             trace("in handleScanningResult, scanning not started. Scanning result = unauthorized", log: log, category: ConstantsLog.categoryBluetoothPeripheralViewController, type: .error)
-            pendingAlert = BluetoothPeripheralDetailAlert(title: Texts_Common.warning, message: Texts_HomeView.bluetoothIsNotAuthorized)
+            pendingAlert = BluetoothPeripheralDetailAlert(
+                title: Texts_Common.warning, message: Texts_HomeView.bluetoothIsNotAuthorized,
+                primaryButtonTitle: Texts_HomeView.openSettings, primaryAction: {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }, secondaryButtonTitle: Texts_Common.Cancel)
 
         case .unknown:
             trace("in handleScanningResult, scanning not started. This always happens when a BluetoothTransmitter starts scanning. We should now see a new call to handleScanningResult", log: log, category: ConstantsLog.categoryBluetoothPeripheralViewController, type: .info)

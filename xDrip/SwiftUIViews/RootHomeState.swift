@@ -89,6 +89,12 @@ enum RootHomeNumberFormatting {
 ///
 /// The values are independent of any individual view and can be shared by portrait and landscape.
 struct RootHomeState {
+    var offersSensorSetup = false
+
+    static func canOfferSensorSetup(local: Bool, hasReadings: Bool, hasSensor: Bool, configured: Bool) -> Bool {
+        local && !hasReadings && !hasSensor && !configured
+    }
+
 
     var glucose = RootHomeGlucoseState()
     var pump = RootHomePumpState()
@@ -108,9 +114,23 @@ struct RootHomeState {
 
 /// Formatted glucose value, age and delta shown by portrait and landscape Home views.
 struct RootHomeGlucoseState {
+    var statusMessage: String?
+    static var emptyPeriod: Self { Self(statusMessage: "Ingen målinger i perioden", valueText: "") }
+    static var invalidTime: Self { Self(statusMessage: "Kontrollér tidspunkt", valueText: "") }
+
+    // One pass over matching pairs, including partially loaded or unsorted windows.
+    static func latestVisible(dates: [Date], values: [Double], start: Date, end: Date) -> (date: Date, valueInMgDl: Double)? {
+        var latest: (date: Date, valueInMgDl: Double)?
+        for (date, value) in zip(dates, values) where value.isFinite && value > 0 && date >= start && date <= end {
+            if let current = latest, current.date >= date { continue }
+            latest = (date, value)
+        }
+        return latest
+    }
+
     /// Display only. Home and Devices flag the same last reading as out of date.
     static func isStale(_ reading: Date, now: Date = .now) -> Bool {
-        reading < now.addingTimeInterval(-60 * 11)
+        reading > now || reading < now.addingTimeInterval(-60 * 11)
     }
 
     var currentReading: GlucoseForecastSample?
@@ -294,6 +314,13 @@ struct RootHomeVisibilityState {
     var showsSensor = false
     var showsDataSource = false
     var showsClock = false
+
+    mutating func presentSensorSetup() {
+        // With no readings, an empty chart overview and "0% in range" imply data we do not have.
+        showsStatistics = false
+        showsMiniChart = false
+        showsDataSource = false
+    }
 }
 
 /// Values used by Home controls which are not part of the clinical status sections.
@@ -526,7 +553,13 @@ final class RootHomeStateModel: ObservableObject {
         self.bgPostProcessingManager = bgPostProcessingManager
     }
 
-    /// Rebuilds the complete lightweight presentation state from the latest manager values.
+    private static func sensorSetupAvailable(local: Bool, hasReadings: Bool, hasSensor: Bool,
+                                             manager: BluetoothPeripheralManager?, hasTransmitter: Bool) -> Bool {
+        guard let manager, !hasReadings else { return false }
+        return RootHomeState.canOfferSensorSetup(local: local, hasReadings: hasReadings, hasSensor: hasSensor,
+            configured: hasTransmitter || manager.getBluetoothPeripherals().contains { $0.bluetoothPeripheralType().category() == .CGM })
+    }
+
     func refresh(activeSensor: Sensor?, isScreenLocked: Bool, usesScreenLockNightLayout: Bool) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async {
@@ -561,6 +594,11 @@ final class RootHomeStateModel: ObservableObject {
 
         var newState = state
         newState.glucose = glucoseState(from: latestReadings)
+        // The manager already has the peripherals in memory. Include disabled devices.
+        newState.offersSensorSetup = Self.sensorSetupAvailable(
+            local: dataFlowPolicy.isMaster, hasReadings: !latestReadings.isEmpty,
+            hasSensor: activeSensor != nil, manager: bluetoothPeripheralManager,
+            hasTransmitter: cgmTransmitter != nil)
         newState.pump = pumpState(deviceStatus: deviceStatus, latestSiteChangeDate: latestSiteChangeDate)
         if dataFlowPolicy.importsTherapyFromCareLink {
             newState.loop = careLinkLoopState(snapshot: careLinkSnapshot)
@@ -582,6 +620,9 @@ final class RootHomeStateModel: ObservableObject {
             careLinkSnapshot: careLinkSnapshot,
             usesScreenLockNightLayout: usesScreenLockNightLayout
         )
+        if newState.offersSensorSetup && !isScreenLocked {
+            newState.visibility.presentSensorSetup()
+        }
         newState.controls = controlsState(alertManager: alertManager, bgPostProcessingManager: bgPostProcessingManager)
         newState.isScreenLocked = isScreenLocked
         newState.usesScreenLockNightLayout = usesScreenLockNightLayout
@@ -865,6 +906,7 @@ final class RootHomeStateModel: ObservableObject {
         guard let latestReading = latestReadings.first else { return RootHomeGlucoseState() }
 
         let isMgDl = UserDefaults.standard.bloodGlucoseUnitIsMgDl
+        guard latestReading.timeStamp <= Date() else { return .invalidTime }
         let isStale = RootHomeGlucoseState.isStale(latestReading.timeStamp)
         var valueText = RootHomeNumberFormatting.glucoseText(latestReading.unitizedString(unitIsMgDl: isMgDl), isMgDl: isMgDl)
 

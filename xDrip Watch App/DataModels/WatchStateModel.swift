@@ -478,7 +478,7 @@ final class WatchStateModel: NSObject, ObservableObject {
     /// returns blood glucose value as a string in the user-defined measurement unit. Will check and display also high, low and error texts as required.
     /// - Returns: a String with the formatted value/unit or error text
     func bgValueStringInUserChosenUnit() -> String {
-        if let bgReadingDate = bgReadingDate(),
+        if let bgReadingDate = bgReadingDate(), bgReadingDate <= Date(),
            let bgValueInMgDl = bgValueInMgDl(),
            (isShowingDirectLibreReading && libreWatchOwnership == .watch) ||
            (isShowingDirectLibreReading ? directLibreReadingIsCurrent() : bgReadingDate > Date().addingTimeInterval(-60 * 20)) {
@@ -554,6 +554,7 @@ final class WatchStateModel: NSObject, ObservableObject {
     /// - Returns: string representation of last reading time as "x mins ago"
     func lastUpdatedMinsAgoString(at date: Date = Date()) -> String {
         if let bgReadingDate = bgReadingDate() {
+            guard bgReadingDate <= date else { return "Tjek tidspunkt" }
             let diffComponents = Calendar.current.dateComponents([.hour], from: bgReadingDate, to: date)
 
             if let hours = diffComponents.hour, hours >= 1 {
@@ -562,13 +563,14 @@ final class WatchStateModel: NSObject, ObservableObject {
                 return bgReadingDate.daysAndHoursAgoFull(appendAgo: true)
             }
         } else {
-            return "Waiting..."
+            return "Venter…"
         }
     }
 
     /// Color dependant on how long ago the last BG reading was
     /// - Returns: a Color either normal (gray) or yellow/red if the reading was several minutes ago and hasn't been updated
     func lastUpdatedTimeColor() -> Color {
+        if let measured = bgReadingDate(), measured > Date() { return .colorTertiary }
         if let bgReadingDate = bgReadingDate(), bgReadingDate > Date().addingTimeInterval(-60 * 7) {
             return .colorSecondary
         } else if let bgReadingDate = bgReadingDate(), bgReadingDate > Date().addingTimeInterval(-60 * 12) {
@@ -583,9 +585,8 @@ final class WatchStateModel: NSObject, ObservableObject {
     ///  returns a string holding the trend arrow
     /// - Returns: trend arrow string (i.e.  "↑")
     func trendArrow() -> String {
-        if let bgReadingDate = bgReadingDate(),
-           (!isShowingDirectLibreReading || directLibreReadingIsCurrent()),
-           isShowingDirectLibreReading || bgReadingDate > Date().addingTimeInterval(-60 * 20) {
+        if let bgReadingDate = bgReadingDate(), glucoseDisplaySource.showsColor(measuredAt: bgReadingDate, at: .now),
+           !isShowingDirectLibreReading || directLibreReadingIsCurrent() {
             switch slopeOrdinal {
             case 7:
                 return "\u{2193}\u{2193}" // ↓↓
@@ -610,8 +611,8 @@ final class WatchStateModel: NSObject, ObservableObject {
     }
 
     func deltaChangeStringInUserChosenUnit() -> String {
-        guard let date = bgReadingDate(),
-              isShowingDirectLibreReading ? directLibreReadingIsCurrent() : date > Date().addingTimeInterval(-60 * 20)
+        guard let date = bgReadingDate(), glucoseDisplaySource.showsColor(measuredAt: date, at: .now),
+              !isShowingDirectLibreReading || directLibreReadingIsCurrent()
         else { return "-" }
         return WatchGlucoseDelta.formatted(deltaValueInUserUnit, isMgDl: isMgDl) ?? "-"
     }

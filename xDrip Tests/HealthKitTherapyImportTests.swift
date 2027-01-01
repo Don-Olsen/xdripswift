@@ -2116,6 +2116,39 @@ final class HealthKitTherapyImportTests: XCTestCase {
         return state
     }
 
+    @MainActor func testDurableDeletionDuringEmptyHealthFetchIsNotLost() throws {
+        let defaults = try pendingCountDefaults()
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let row = pendingTherapy(core)
+        row.healthKitSyncStateRaw = "synced"
+        let uuid = try XCTUnwrap(row.localTreatmentUUID)
+        XCTAssertTrue(core.saveChangesSynchronously())
+        let empty = expectation(description: "Initial lookup has already observed an empty queue")
+        let first = DispatchSemaphore(value: 0)
+        first.signal() // One initial permit without an outstanding wait at teardown.
+        let resume = DispatchSemaphore(value: 0)
+        let store = FakeWriteStore()
+        let writer = HealthKitLocalTherapyWriter(store: store, defaults: defaults,
+            deletionIsVerified: { _ in true }, statusStore: HealthKitExportStatusStore(defaults: defaults),
+            didReadEmptyQueue: {
+                guard first.wait(timeout: .now()) == .success else { return }
+                empty.fulfill()
+                XCTAssertEqual(resume.wait(timeout: .now() + 5), .success)
+            })
+        writer.configure(coreDataManager: core)
+        wait(for: [empty], timeout: 5)
+        // The parent save enqueues the observer before the old fetch can return.
+        // No subsequent save, foreground event or explicit retry may be needed.
+        row.treatmentdeleted = true
+        XCTAssertTrue(core.saveChangesSynchronously())
+        resume.signal()
+        waitUntil("committed deletion picked up after stale empty result") {
+            self.persistedSyncState(uuid, in: core) == HealthLocalTherapySyncState.deleted
+        }
+        XCTAssertEqual(store.deletionRequests.map(\.localUUID), [uuid])
+        XCTAssertTrue(store.requests.isEmpty)
+    }
+
     @MainActor func testListAndEditorDeletionRemoveOnlyTheirStableHealthIdentities() throws {
         let suite = "HealthTherapyDeleteUI.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

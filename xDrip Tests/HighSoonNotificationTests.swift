@@ -1000,6 +1000,7 @@ final class HighSoonNotificationTests: XCTestCase {
                 var confirmations = 0
                 let picker = harness.manager.createPickerViewData(forAlertKind: kind, content: content,
                     actionHandler: { confirmations += 1 }, cancelHandler: nil)
+                XCTAssertEqual(picker.pauseScope, AlarmPauseScope.group)
                 XCTAssertNil(SelectiveAlarmSilence.until(defaults: harness.defaults),
                     "Opening a picker must not silence anything")
                 picker.actionHandler(try XCTUnwrap(ConstantsAlerts.snoozeValueMinutes.firstIndex(of: 30)))
@@ -1179,6 +1180,43 @@ final class HighSoonNotificationTests: XCTestCase {
             "An existing supported one-week snooze is not silently shortened")
     }
 
+    func testDelayedMissingAndLowSoonActionsCannotStopNewerVeryLowSound() throws {
+        let player = PreviewSoundPlayer()
+        let harness = Harness(soundPlayer: player)
+        defer { harness.finish() }
+        harness.type.soundname = nil
+        harness.manager.applyImmediatePresentation(from: harness.type, to: UNMutableNotificationContent(), kind: .verylow)
+        for kind in [AlertKind.missedreading, .lowSoon, .sensorTransmitterFailure] {
+            let picker = harness.manager.createPickerViewData(forAlertKind: kind,
+                content: UNMutableNotificationContent(), actionHandler: nil, cancelHandler: nil)
+            picker.cancelHandler?()
+            XCTAssertTrue(player.isPlaying())
+        }
+        let urgent = harness.manager.createPickerViewData(forAlertKind: .verylow,
+            content: UNMutableNotificationContent(), actionHandler: nil, cancelHandler: nil)
+        urgent.cancelHandler?()
+        XCTAssertEqual(player.stopCount, 1)
+        XCTAssertFalse(player.isPlaying())
+    }
+
+    func testOldLowPickerCannotSilenceNewVeryLowSoundOnCancelOrConfirm() throws {
+        let player = PreviewSoundPlayer()
+        let harness = Harness(soundPlayer: player)
+        defer { harness.finish() }
+        let picker = harness.manager.createPickerViewData(forAlertKind: .low,
+            content: UNMutableNotificationContent(), actionHandler: nil, cancelHandler: nil)
+        XCTAssertEqual(picker.pauseScope, AlarmPauseScope.low)
+        harness.type.soundname = nil
+        harness.manager.applyImmediatePresentation(from: harness.type, to: UNMutableNotificationContent(), kind: .verylow)
+        XCTAssertTrue(player.isPlaying())
+        picker.cancelHandler?()
+        picker.actionHandler(try XCTUnwrap(ConstantsAlerts.snoozeValueMinutes.firstIndex(of: 30)))
+        XCTAssertEqual(player.stopCount, 0)
+        XCTAssertTrue(player.isPlaying())
+        XCTAssertFalse(harness.manager.getSnoozeParameters(alertKind: .verylow).getSnoozeValue().isSnoozed)
+        XCTAssertTrue(harness.manager.getSnoozeParameters(alertKind: .low).getSnoozeValue().isSnoozed)
+    }
+
     func testStaleHighPickerConfirmationAndCancelPreserveNewerProtectedAlarmSound() throws {
         for highKind in [AlertKind.high, .veryhigh, .fastrise] {
             for playingKind in [AlertKind.low, .verylow, .lowSoon, .missedreading, .sensorTransmitterFailure] {
@@ -1248,10 +1286,11 @@ final class HighSoonNotificationTests: XCTestCase {
             for protected in [AlertKind.low, .verylow, .lowSoon, .missedreading, .sensorTransmitterFailure] {
                 XCTAssertFalse(harness.manager.quietPeriodSuppresses(protected))
             }
-            // Ending a shared-only row must immediately end the shared pause, but may not
-            // erase the original alarm's individual deadline or another independent snooze.
+            // Only the explicit group control ends the group. A row changes only itself.
             let other: AlertKind = trigger == .high ? .fastrise : .high
             model.handleAlertToggleChanged(alertKind: other, isOn: false)
+            XCTAssertEqual(SelectiveAlarmSilence.until(defaults: harness.defaults), until)
+            model.endSharedPause()
             XCTAssertNil(SelectiveAlarmSilence.until(defaults: harness.defaults))
             XCTAssertFalse(harness.manager.getSnoozeParameters(alertKind: other).getSnoozeValue().isSnoozed)
             XCTAssertTrue(harness.manager.getSnoozeParameters(alertKind: trigger).getSnoozeValue().isSnoozed)

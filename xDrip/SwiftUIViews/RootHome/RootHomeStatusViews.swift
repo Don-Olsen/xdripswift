@@ -139,14 +139,14 @@ struct RootHomeEntryActions: View {
     let openCalculator: () -> Void
     let openFoodCamera: () -> Void
     let openMeals: () -> Void
-    let longPressFeedback: () -> Void
+    let openInsulin: () -> Void
     var currentReading: GlucoseForecastSample? = nil
     @ObservedObject private var help = HomeCarbohydrateMonitor.shared
     @ObservedObject private var lows = LowHelpMonitor.shared
     var body: some View {
         let advice = lows.facts().priority ? nil : help.result(for: currentReading)
         RootHomeEntryButtons(openCalculator: openCalculator, openFoodCamera: openFoodCamera,
-                             openMeals: openMeals, longPressFeedback: longPressFeedback,
+                             openMeals: openMeals, openInsulin: openInsulin,
                              estimateGrams: advice?.grams, riskWithoutGrams: advice != nil && advice?.grams == nil)
         .onReceive(NotificationCenter.default.publisher(for: TherapyMetricsManager.changed)
             .receive(on: RunLoop.main)) { _ in help.invalidateIfNeeded() }
@@ -166,7 +166,7 @@ struct RootHomeEntryButtons: View {
     let openCalculator: () -> Void
     let openFoodCamera: () -> Void
     let openMeals: () -> Void
-    let longPressFeedback: () -> Void
+    let openInsulin: () -> Void
     let estimateGrams: Int?
     var riskWithoutGrams: Bool = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -190,20 +190,12 @@ struct RootHomeEntryButtons: View {
                 .accessibilityHint(RootHomeText.label("homeFoodPhoto", "Food photo"))
                 .accessibilityIdentifier("home.foodCamera")
 
-                let insulin = RootHomeText.label("homeInsulinEntry", "Insulin")
-                entryLabel("plus.forwardslash.minus", text: insulin)
-                    .gesture(LongPressGesture(minimumDuration: 0.35).exclusively(before: TapGesture())
-                        .onEnded { result in
-                            RootHomeCalculatorShortcutPolicy.perform(result, calculator: openCalculator,
-                                                                     camera: openFoodCamera, haptic: longPressFeedback)
-                        })
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(insulin)
-                    .accessibilityHint(RootHomeText.label("homeCalculator", "Calculator"))
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { openCalculator() }
-                    .accessibilityAction(named: Text(RootHomeText.label("homeFoodPhoto", "Food photo"))) { openFoodCamera() }
-                    .accessibilityIdentifier("home.bolusCalculator")
+                Button(action: openInsulin) {
+                    entryLabel("plus.forwardslash.minus", text: RootHomeText.label("homeInsulinEntry", "Insulin"))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Åbner Bolus med insulin først")
+                .accessibilityIdentifier("home.bolusCalculator")
 
                 WalkPlanRow(onHome: true)
             }
@@ -331,18 +323,6 @@ struct RootHomePumpView: View {
 /// Only an authoritative local treatment boundary can open the pen calculator from Home.
 /// Source identity, rather than metric availability, keeps external IOB/COB out of this action.
 enum RootHomeCalculatorShortcutPolicy {
-    static func perform(_ result: ExclusiveGesture<LongPressGesture, TapGesture>.Value,
-                        calculator: () -> Void, camera: (() -> Void)?, haptic: () -> Void) {
-        switch result {
-        case .first(let completed):
-            guard completed, let camera else { return }
-            haptic()
-            camera()
-        case .second:
-            calculator()
-        }
-    }
-
     static func isVisible(policy: DataFlowPolicy, cutover: TreatmentSourceCutover?,
                           iobSource: TherapyMetricSource?, cobSource: TherapyMetricSource?,
                           isHistorical: Bool, localInputsComplete: Bool = true,
@@ -431,29 +411,14 @@ struct RootHomeLoopView: View {
         static let calculatorTouchSize: CGFloat = 44
     }
 
-    @ViewBuilder private var calculatorShortcut: some View {
-        let icon = Image(systemName: "plus.circle.fill")
-            .font(.system(size: 24, weight: .medium))
-            .foregroundStyle(ConstantsAppColors.accent)
-            .frame(width: Layout.calculatorTouchSize, height: Layout.calculatorTouchSize)
-            .contentShape(Rectangle())
-        if let onFoodCamera {
-            // A completed hold consumes the touch, including the subsequent release.
-            icon.gesture(LongPressGesture(minimumDuration: 0.35)
-                .exclusively(before: TapGesture())
-                .onEnded { handleCalculatorGesture($0) })
-                .accessibilityElement()
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { onBolusCalculator() }
-                .accessibilityAction(named: Text("Scan mad")) { onFoodCamera() }
-        } else {
-            Button(action: onBolusCalculator) { icon }
+    private func shortcut(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(ConstantsAppColors.accent)
+                .frame(width: Layout.calculatorTouchSize, height: Layout.calculatorTouchSize)
+                .contentShape(Rectangle())
         }
-    }
-
-    func handleCalculatorGesture(_ result: ExclusiveGesture<LongPressGesture, TapGesture>.Value) {
-        RootHomeCalculatorShortcutPolicy.perform(result, calculator: onBolusCalculator,
-                                                 camera: onFoodCamera, haptic: actions.toolbarLongPressActivated)
     }
 
     // The local phone layout has dedicated action buttons directly below it. Keep
@@ -506,8 +471,14 @@ struct RootHomeLoopView: View {
             }
 
             if showsCalculatorShortcut {
-                calculatorShortcut
-                    .accessibilityLabel("Bolusberegner")
+                if let onFoodCamera {
+                    shortcut("camera", action: onFoodCamera)
+                        .accessibilityLabel("Kamera")
+                        .accessibilityIdentifier("home.foodCamera")
+                        .layoutPriority(1)
+                }
+                shortcut("plus.circle.fill", action: onBolusCalculator)
+                    .accessibilityLabel("Insulin")
                     .accessibilityIdentifier("home.bolusCalculator")
                     .layoutPriority(1)
             }

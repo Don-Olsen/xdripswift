@@ -152,11 +152,13 @@ struct PenCartridgeSplitEditor: View {
 struct PenCartridgeHomeRow: View {
     let remaining: Double?
     let isLow: Bool
+    var isNearEmpty = false
     let isHistorical: Bool
     let baselineID: UUID?
     let openDetails: () -> Void
     let replace: (UUID?) -> Bool
     var splitDuringDose: ((UUID?) -> Bool)? = nil
+    private var warningColor: Color { isNearEmpty ? .red : .orange }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -174,7 +176,7 @@ struct PenCartridgeHomeRow: View {
         .font(.subheadline)
         .padding(.horizontal, 10)
         .background(RoundedRectangle(cornerRadius: ConstantsHomeView.standardCornerRadius)
-            .fill(isLow ? Color.orange.opacity(0.14) : Color(uiColor: .secondarySystemBackground)))
+            .fill(isLow ? warningColor.opacity(0.14) : Color(uiColor: .secondarySystemBackground)))
         .buttonStyle(.plain)
     }
 
@@ -182,7 +184,8 @@ struct PenCartridgeHomeRow: View {
         Button(action: openDetails) {
             HStack(spacing: 6) {
                 if isLow || remaining == nil {
-                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+                    Image(systemName: isNearEmpty ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill")
+                        .foregroundStyle(warningColor)
                         .accessibilityHidden(true)
                 }
                 Text("\(isHistorical ? "Ampul nu" : "Ampul") · \(remaining == nil ? "ukendt" : PenCartridgeDisplay.balance(remaining))")
@@ -192,7 +195,7 @@ struct PenCartridgeHomeRow: View {
             .contentShape(Rectangle())
         }
         .accessibilityLabel("\(isHistorical ? "Ampul nu" : "Ampul") · \(PenCartridgeDisplay.balance(remaining))")
-        .accessibilityValue(isLow ? "Lav restmængde" : "")
+        .accessibilityValue(isNearEmpty ? "Næsten tom" : isLow ? "Lav restmængde" : "")
         .accessibilityHint("Åbner ampuloplysninger")
         .accessibilityIdentifier("home.penCartridge")
     }
@@ -206,6 +209,7 @@ struct PenCartridgeHomeRow: View {
 
 private struct PenCartridgeReplacementButton: View {
     let baselineID: UUID?
+    var label = "Ny ampul"
     let replace: (UUID?) -> Bool
     var splitDuringDose: ((UUID?) -> Bool)? = nil
     @State private var showsConfirmation = false
@@ -217,7 +221,7 @@ private struct PenCartridgeReplacementButton: View {
             expectedBaseline = baselineID
             showsConfirmation = true
         } label: {
-            Text("Ny ampul").frame(minHeight: 44).contentShape(Rectangle())
+            Text(label).frame(minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityIdentifier("penCartridge.replace")
         .alert("Ny ampul på 300 E?", isPresented: $showsConfirmation) {
@@ -227,7 +231,7 @@ private struct PenCartridgeReplacementButton: View {
                     failed = !splitDuringDose(expectedBaseline)
                 }
             }
-            Button("Start ny ampul") {
+            Button("Jeg har skiftet ampul") {
                 failed = !replace(expectedBaseline)
             }
         } message: {
@@ -249,9 +253,11 @@ struct PenCartridgeDetailView: View {
     @FocusState private var focusedField: Field?
     @State private var isVisible = false
     @State private var authorization: UNAuthorizationStatus?
+    @State private var testingReminder = false
+    @State private var testStatus: String?
     @State private var startsFull = false
     @State private var remainingText = ""
-    @State private var thresholdText = ""
+    @State private var thresholdText = "20"
     @State private var editing: Field?
     @State private var editingBaseline: UUID?
     @State private var showsDisableConfirmation = false
@@ -298,7 +304,8 @@ struct PenCartridgeDetailView: View {
                 editing = nil
                 startsFull = false
                 remainingText = ""
-                thresholdText = monitor.threshold.map(PenDoseDisplayFormatter.profileInput) ?? ""
+                thresholdText = "20"
+                testStatus = nil
                 error = nil
             }
         } message: {
@@ -308,9 +315,6 @@ struct PenCartridgeDetailView: View {
             isVisible = true
             if let request = monitor.pendingOpenID { monitor.acknowledgeOpen(id: request) }
             monitor.refresh()
-            if !monitor.isEnabled, thresholdText.isEmpty, let threshold = monitor.threshold {
-                thresholdText = PenDoseDisplayFormatter.profileInput(threshold)
-            }
         }
         .task(id: scenePhase) {
             if scenePhase == .active { await refreshPermission() }
@@ -352,20 +356,39 @@ struct PenCartridgeDetailView: View {
             Text(PenCartridgeDisplay.balance(monitor.snapshot.remainingUnits))
                 .font(.headline)
             if monitor.isLow {
-                Label("Lav restmængde", systemImage: "exclamationmark.circle.fill")
-                    .foregroundStyle(.orange)
+                Label(monitor.isNearEmpty ? "Ampullen er næsten tom" :
+                        monitor.snapshot.mayRunOutToday ? "Kan løbe tør i dag" : "Lav restmængde",
+                      systemImage: monitor.isNearEmpty ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill")
+                    .foregroundStyle(monitor.isNearEmpty ? Color.red : Color.orange)
+            }
+            if let date = monitor.snapshot.lastReplacement {
+                LabeledContent("Seneste skift", value: date.formatted(date: .abbreviated, time: .shortened))
+            }
+            if let date = monitor.packedAt {
+                Label("Ekstra ampul med · \(date.formatted(date: .abbreviated, time: .shortened))",
+                      systemImage: "checkmark.circle")
+            } else if monitor.canConfirmSpare {
+                Button("Jeg har en ekstra ampul med") { monitor.confirmSpare() }
+                    .accessibilityHint("Ændrer ikke restmængden")
+                    .accessibilityIdentifier("penCartridge.packed")
+            }
+            if let date = monitor.snoozedUntil, date > Date() {
+                LabeledContent("Ny påmindelse", value: date.formatted(date: .abbreviated, time: .shortened))
+            } else if monitor.canRemindLater, let authorization, BasalReminderPermission.isAvailable(authorization) {
+                Button("Mind mig senere (1 time)") { monitor.remindLater() }
+                    .accessibilityIdentifier("penCartridge.later")
             }
             if editing == .remaining {
                 amountField("Aflæst rest · E", text: $remainingText, field: .remaining)
                 editorButtons(enabled: validRemaining != nil)
             } else {
-                Button("Ret restmængde") {
+                Button("Ret restmængden") {
                     editingBaseline = monitor.snapshot.baselineID
                     remainingText = ""
                     beginEditing(.remaining)
                 }
             }
-            PenCartridgeReplacementButton(baselineID: monitor.snapshot.baselineID) { expected in
+            PenCartridgeReplacementButton(baselineID: monitor.snapshot.baselineID, label: "Jeg har skiftet ampul") { expected in
                 guard monitor.isEnabled, monitor.snapshot.baselineID == expected else { return false }
                 let replaced = monitor.newCartridge()
                 if replaced { editing = nil }
@@ -393,10 +416,12 @@ struct PenCartridgeDetailView: View {
                     } ?? "Vælg grænse")
                 }
             }
-            if let date = monitor.snoozedUntil, date > Date() {
-                LabeledContent("Ny påmindelse", value: date.formatted(date: .abbreviated, time: .shortened))
-            } else if monitor.canRemindLater {
-                Button("Mind mig igen om 1 time") { monitor.remindLater() }
+            if let threshold = monitor.nearEmptyThreshold {
+                Text("Din seneste uges forbrug kan udløse en tidligere påmindelse. Ved \(PenDoseDisplayFormatter.insulin(threshold)) E eller mindre varsler vi særskilt, også hvis du har en ekstra med.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let date = monitor.lastSubmittedAt {
+                LabeledContent("Senest sendt til iOS", value: date.formatted(date: .abbreviated, time: .shortened))
             }
             permissionRow
             if let issue = monitor.issueMessage {
@@ -408,7 +433,23 @@ struct PenCartridgeDetailView: View {
     @ViewBuilder private var permissionRow: some View {
         if let authorization {
             if BasalReminderPermission.isAvailable(authorization) {
-                LabeledContent("Notifikationer", value: "Tilladt")
+                Button("Test ampulpåmindelse") {
+                    guard !testingReminder else { return }
+                    testingReminder = true
+                    testStatus = nil
+                    Task {
+                        defer { testingReminder = false }
+                        do {
+                            try await monitor.testReminder()
+                            testStatus = "Testen er sendt til iOS. Tjek, om varslet vises."
+                        } catch {
+                            testStatus = "Testen kunne ikke sendes. Prøv igen."
+                        }
+                    }
+                }
+                .disabled(testingReminder)
+                .accessibilityIdentifier("penCartridge.test")
+                if let testStatus { Text(testStatus).font(.footnote).foregroundStyle(.secondary) }
             } else if authorization == .notDetermined {
                 Button("Tillad notifikationer") {
                     Task {

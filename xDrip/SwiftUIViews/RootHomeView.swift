@@ -323,6 +323,7 @@ struct RootHomeView: View {
         case scan(FoodCameraPreparation, PenDoseCalculatorViewModel)
         case reviewed(PenDoseCalculatorViewModel)
     }
+    @State private var opensInsulinFirst = false
     @State private var foodLaunch: FoodLaunch?
     @State private var repeatMeal = RootHomeRepeatMeal()
     @State private var repeatMealChanged = false
@@ -744,6 +745,7 @@ struct RootHomeView: View {
         } message: { Text(foodSaveNotice ?? "") }
         .sheet(isPresented: $showsPenCalculator, onDismiss: {
             opensCalculatorForCartridgeChange = false
+            opensInsulinFirst = false
             foodLaunch = nil
             MealPlanReminderCoordinator.presentationFinished()
         }) {
@@ -978,7 +980,7 @@ struct RootHomeView: View {
                     RootHomeEntryActions(openCalculator: { showsPenCalculator = true },
                                          openFoodCamera: openFoodCamera,
                                          openMeals: openMeals,
-                                         longPressFeedback: actions.toolbarLongPressActivated,
+                                         openInsulin: { opensInsulinFirst = true; showsPenCalculator = true },
                                          currentReading: state.isScreenLocked || !scrollCoordinator.isShowingCurrentTimeRange
                                             ? nil : state.glucose.currentReading)
                         .task(id: key) {
@@ -995,13 +997,6 @@ struct RootHomeView: View {
                             openRepeatedMeal(meal, key: key)
                         }
                     }
-                } else if loop.isHistorical && !state.isScreenLocked {
-                    Button(action: resetChartsToNow) {
-                        Label(RootHomeText.label("homeReturnToNow", "Back to now"), systemImage: "clock.arrow.circlepath")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("home.returnToNow")
                 }
             }
 
@@ -1193,7 +1188,7 @@ struct RootHomeView: View {
             if showsTherapyRow(loop) {
                 RootHomeLoopView(state: loop, actions: actions,
                     showsCalculatorShortcut: showsCalculatorShortcut(loop),
-                    onBolusCalculator: { showsPenCalculator = true },
+                    onBolusCalculator: { opensInsulinFirst = true; showsPenCalculator = true },
                     onFoodCamera: openFoodCamera)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1271,6 +1266,25 @@ struct RootHomeView: View {
             .frame(maxWidth: .infinity)
             if state.usesScreenLockNightLayout {
                 reading
+            } else if state.offersSensorSetup && scrollCoordinator.isShowingCurrentTimeRange && !state.isScreenLocked {
+                Button(action: actions.showBluetooth) {
+                    Label("Tilslut sensor", systemImage: "sensor.tag.radiowaves.forward")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("home.connectSensor")
+            } else if !scrollCoordinator.isShowingCurrentTimeRange && !state.isScreenLocked {
+                Button(action: resetChartsToNow) {
+                    VStack(spacing: 0) {
+                        reading
+                        Label(RootHomeText.label("homeReturnToNow", "Back to now"), systemImage: "clock.arrow.circlepath")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(ConstantsAppColors.accent)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("home.returnToNow")
             } else {
                 Button(action: actions.showBgReadings) { reading.contentShape(Rectangle()) }
                     .buttonStyle(.plain)
@@ -1541,9 +1555,8 @@ struct RootHomeView: View {
     }
 
     private var glucoseDisplayState: RootHomeGlucoseState {
-        guard !scrollCoordinator.isShowingCurrentTimeRange, let pannedReading = latestVisibleReadingAtChartEndDate() else {
-            return state.glucose
-        }
+        guard !scrollCoordinator.isShowingCurrentTimeRange else { return state.glucose }
+        guard let pannedReading = latestVisibleReadingAtChartEndDate() else { return .emptyPeriod }
 
         let isMgDl = UserDefaults.standard.bloodGlucoseUnitIsMgDl
         let valueInUserUnit = pannedReading.valueInMgDl.mgDlToMmol(mgDl: isMgDl).bgValueRounded(mgDl: isMgDl)
@@ -1621,7 +1634,7 @@ struct RootHomeView: View {
                 refreshRequestRevision: penCalculatorQuickActionDeliveryRevision,
                 startsCartridgeChange: opensCalculatorForCartridgeChange,
                 startsWithCorrection: penCalculatorQuickActionRequest != nil,
-                startsWithInsulin: foodLaunch == nil,
+                startsWithInsulin: opensInsulinFirst && foodLaunch == nil,
                 startsInLibrary: startsInLibrary,
                 viewModel: reviewedFoodCalculator,
                 keepFoodDraft: { foodLaunch = .reviewed($0) },
@@ -1704,7 +1717,8 @@ struct RootHomeView: View {
     @ViewBuilder private var cartridgeRow: some View {
         if cartridge.isEnabled && !state.isScreenLocked {
             PenCartridgeHomeRow(remaining: cartridge.snapshot.remainingUnits,
-                isLow: cartridge.isLow, isHistorical: !scrollCoordinator.isShowingCurrentTimeRange,
+                isLow: cartridge.isLow,
+                isNearEmpty: cartridge.isNearEmpty, isHistorical: !scrollCoordinator.isShowingCurrentTimeRange,
                 baselineID: cartridge.snapshot.baselineID, openDetails: { showsCartridgeDetails = true },
                 replace: { expectedBaseline in
                     guard cartridge.isEnabled, cartridge.snapshot.baselineID == expectedBaseline else { return false }
@@ -1863,16 +1877,8 @@ struct RootHomeView: View {
     }
 
     private func latestVisibleReadingAtChartEndDate() -> (date: Date, valueInMgDl: Double)? {
-        let readings = zip(glucoseChartStateManager.state.bgReadingDates, glucoseChartStateManager.state.bgReadingValues)
-
-        return readings
-            .filter { date, value in
-                value > 0 && date >= startDate && date <= endDate
-            }
-            .max { lhs, rhs in
-                lhs.0 < rhs.0
-            }
-            .map { (date: $0.0, valueInMgDl: $0.1) }
+        RootHomeGlucoseState.latestVisible(dates: glucoseChartStateManager.state.bgReadingDates,
+            values: glucoseChartStateManager.state.bgReadingValues, start: startDate, end: endDate)
     }
 
     // MARK: - Actions

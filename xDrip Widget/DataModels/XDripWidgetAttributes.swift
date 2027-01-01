@@ -76,6 +76,9 @@ struct XDripWidgetAttributes: ActivityAttributes {
         var isMgDl: Bool
         var slopeOrdinal: Int
         var deltaValueInUserUnit: Double?
+        // The downsampled chart can contain one point even when the phone has
+        // a real comparison. Legacy single-reading zeroes were placeholders.
+        var hasDelta: Bool?
         var urgentLowLimitInMgDl: Double
         var lowLimitInMgDl: Double
         var highLimitInMgDl: Double
@@ -146,18 +149,24 @@ struct XDripWidgetAttributes: ActivityAttributes {
         /// The system may render the stale presentation in advance. A short-lived
         /// pen action expiring before the glucose deadline does not age the reading.
         private func freshGlucose(at now: Date, isStale: Bool) -> Bool {
-            guard let reading = bgReadingDate else { return false }
+            guard let reading = bgReadingDate, reading <= now else { return false }
             let deadline = reading.addingTimeInterval(ConstantsWidgetExtension.bgReadingDateStaleInMinutes)
             return now < deadline && (!isStale || (penAction?.validUntil ?? .distantFuture) < deadline)
         }
 
         init(bgReadingValues: [Double], bgReadingDates: [Date], isMgDl: Bool, slopeOrdinal: Int, deltaValueInUserUnit: Double?, urgentLowLimitInMgDl: Double, lowLimitInMgDl: Double, highLimitInMgDl: Double, urgentHighLimitInMgDl: Double, liveActivityType: LiveActivityType, carPlayLiveActivityType: CarPlayLiveActivityType? = nil, dataSourceDescription: String? = "", followerPatientName: String? = nil, sensorNoiseStateRawValue: Int? = nil, aidStatus: AIDStatus?, therapyMetrics: TherapyMetricsSnapshot? = nil) {
-            let readings = Array(zip(bgReadingValues, bgReadingDates))
+            // Keep the newest timestamp exact, including fractional seconds.
+            // A wrapped offset could make a far-future value appear fresh.
+            let newest = bgReadingDates.first ?? .now
+            let readings = Array(zip(bgReadingValues, bgReadingDates).prefix {
+                (0...Double(UInt16.max)).contains(newest.timeIntervalSince($0.1))
+            })
             self.bgReadingFloats = readings.map { Float16($0.0) }
 
-            let firstDate = readings.last?.1 ?? .now
+            let span = readings.reduce(0.0) { max($0, newest.timeIntervalSince($1.1)) }
+            let firstDate = readings.isEmpty ? Date() : newest.addingTimeInterval(-span.rounded(.up))
             self.firstDate = firstDate
-            self.secondsSinceFirstDate = readings.map { UInt16(truncatingIfNeeded: Int($0.1.timeIntervalSince(firstDate))) }
+            self.secondsSinceFirstDate = readings.map { UInt16($0.1.timeIntervalSince(firstDate).rounded()) }
             
             self.isMgDl = isMgDl
             self.slopeOrdinal = slopeOrdinal
@@ -218,8 +227,8 @@ struct XDripWidgetAttributes: ActivityAttributes {
         
         /// returns blood glucose value as a string in the user-defined measurement unit. Will check and display also high, low and error texts as required.
         /// - Returns: a String with the formatted value/unit or error text
-        func bgValueStringInUserChosenUnit() -> String {
-            if let bgReadingDate = bgReadingDate, bgReadingDate > Date().addingTimeInterval(-ConstantsWidgetExtension.bgReadingDateVeryStaleInMinutes), let bgValueInMgDl = bgValueInMgDl {
+        func bgValueStringInUserChosenUnit(at now: Date = .now) -> String {
+            if let bgReadingDate, bgReadingDate <= now, bgReadingDate > now.addingTimeInterval(-ConstantsWidgetExtension.bgReadingDateVeryStaleInMinutes), let bgValueInMgDl = bgValueInMgDl {
                 var returnValue: String
                 
                 if bgValueInMgDl >= 400 {
@@ -282,8 +291,10 @@ struct XDripWidgetAttributes: ActivityAttributes {
         
         /// convert the optional delta change int (in mg/dL) to a formatted change value in the user chosen unit making sure all zero values are shown as a positive change to follow Nightscout convention
         /// - Returns: a string holding the formatted delta change value (i.e. +0.4 or -6)
-        func deltaChangeStringInUserChosenUnit() -> String {
-            if let deltaValueInUserUnit = deltaValueInUserUnit, let bgReadingDate = bgReadingDate, bgReadingDate > Date().addingTimeInterval(-ConstantsWidgetExtension.bgReadingDateVeryStaleInMinutes) {
+        func deltaChangeStringInUserChosenUnit(isStale: Bool = false, at now: Date = .now) -> String {
+            if let deltaValueInUserUnit, deltaValueInUserUnit.isFinite,
+               hasDelta ?? (deltaValueInUserUnit != 0 || secondsSinceFirstDate.count > 1),
+               freshGlucose(at: now, isStale: isStale) {
                 let deltaSign: String = deltaValueInUserUnit > 0 ? "+" : ""
                 let deltaValueAsString = isMgDl ? deltaValueInUserUnit.mgDlToMmolAndToString(mgDl: isMgDl) : deltaValueInUserUnit.mmolToString()
                 
@@ -297,8 +308,8 @@ struct XDripWidgetAttributes: ActivityAttributes {
         
         ///  returns a string holding the trend arrow
         /// - Returns: trend arrow string (i.e.  "↑")
-        func trendArrow() -> String {
-            if let bgReadingDate = bgReadingDate, bgReadingDate > Date().addingTimeInterval(-ConstantsWidgetExtension.bgReadingDateVeryStaleInMinutes) {
+        func trendArrow(isStale: Bool = false, at now: Date = .now) -> String {
+            if freshGlucose(at: now, isStale: isStale) {
                 switch slopeOrdinal {
                 case 7:
                     return "\u{2193}\u{2193}" // ↓↓

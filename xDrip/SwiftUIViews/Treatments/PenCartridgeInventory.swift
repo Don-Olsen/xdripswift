@@ -8,6 +8,8 @@ struct PenCartridgeSnapshot: Equatable {
     /// Nil means there is no usable estimate.
     let remainingUnits: Double?
     let isConfigured: Bool
+    var lastReplacement: Date?
+    var mayRunOutToday = false
 
     static let unconfigured = Self(cartridgeID: nil, baselineID: nil, remainingUnits: nil, isConfigured: false)
 }
@@ -57,6 +59,11 @@ struct PenCartridgeInventory {
         var isNewCartridge: Bool?
         var allocation: PenCartridgeAllocation?
         var allocationSourceBaselineID: UUID?
+        var priorReplacement: Date?
+
+        var lastReplacement: Date? {
+            isNewCartridge == true && units == PenCartridgeInventory.capacity ? date : priorReplacement
+        }
 
         var isValid: Bool {
             date.timeIntervalSinceReferenceDate.isFinite && (0...PenCartridgeInventory.capacity).contains(units) &&
@@ -130,9 +137,10 @@ struct PenCartridgeInventory {
     private func setBaseline(_ units: Double, at date: Date, startsNewCartridge: Bool) -> Bool {
         Self.writeLock.lock()
         defer { Self.writeLock.unlock() }
-        let id = startsNewCartridge ? UUID() : cartridgeID ?? UUID()
-        let updated = Baseline(cartridgeID: id, baselineID: UUID(), date: date, units: units,
-                               historyIsIntact: true, isNewCartridge: startsNewCartridge)
+        let prior = startsNewCartridge ? nil : try? read()
+        let updated = Baseline(cartridgeID: prior?.cartridgeID ?? UUID(), baselineID: UUID(), date: date,
+                               units: units, historyIsIntact: true, isNewCartridge: startsNewCartridge,
+                               priorReplacement: prior?.lastReplacement)
         guard updated.isValid else { return false }
         do {
             try write(updated)
@@ -185,6 +193,16 @@ struct PenCartridgeInventory {
         } catch { return false }
     }
 
+    /// One unsplit injection debits exactly the same inventory as a committed local bolus.
+    /// No preview when the physical count is unknown or a cartridge change is needed.
+    static func projectedRemaining(after total: Double, remaining: Double?) -> Double? {
+        guard let remaining, (0...capacity).contains(remaining), total > 0, total <= capacity,
+              let balance = decimalUnits(remaining), let amount = decimalUnits(total) else { return nil }
+        let result = balance - amount - primingUnits
+        guard result >= 0 else { return nil }
+        return Double(NSDecimalNumber(decimal: result).stringValue)
+    }
+
     /// The balance includes priming. Quantize the usable portion to the actual pen
     /// step so an estimate never assigns a fraction the pen cannot deliver.
     static func suggestedOldUnits(total: Double, remaining: Double?, penStep: Double) -> Double? {
@@ -234,7 +252,8 @@ struct PenCartridgeInventory {
         NotificationCenter.default.post(name: Self.didChange, object: fileURL)
     }
 
-    func snapshot(coreDataManager: CoreDataManager, now: Date = .now) -> PenCartridgeSnapshot {
+    func snapshot(coreDataManager: CoreDataManager, now: Date = .now,
+                  forecastAbove threshold: Double? = nil) -> PenCartridgeSnapshot {
         let baseline: Baseline
         do {
             guard let stored = try read() else { return .unconfigured }
@@ -245,6 +264,7 @@ struct PenCartridgeInventory {
         let cutover = TreatmentSourceCutover.current(defaults: defaults)
         let policy = defaults.dataFlowPolicy
         var remaining: Double?
+        var mayRunOutToday = false
         if baseline.historyIsIntact, !defaults.bool(forKey: Self.invalidationKey),
            now.timeIntervalSinceReferenceDate.isFinite, now >= baseline.date,
            // A new source boundary inside the count interval could omit earlier doses.
@@ -258,10 +278,53 @@ struct PenCartridgeInventory {
             context.persistentStoreCoordinator = coordinator
             context.performAndWait {
                 remaining = Self.remaining(from: baseline, through: now, in: context)
+                // Never fetch extra history for a split, an unknown balance or a fixed-level alert.
+                if let threshold, let remaining, remaining > threshold, remaining < Self.capacity {
+                    mayRunOutToday = Self.usuallyEmpties(remaining, at: now, cutoff: cutover?.cutoff, in: context)
+                }
             }
         }
         return PenCartridgeSnapshot(cartridgeID: baseline.cartridgeID, baselineID: baseline.baselineID,
-                                    remainingUnits: remaining, isConfigured: true)
+                                    remainingUnits: remaining, isConfigured: true,
+                                    lastReplacement: baseline.lastReplacement.flatMap { $0 <= now ? $0 : nil },
+                                    mayRunOutToday: mayRunOutToday)
+    }
+
+    /// Early carry reminder only. Compare the rest of the local day with seven previous
+    /// days, never extrapolate from a single large injection or invent missing usage.
+    /// No historical dose, average or recommendation leaves this private context.
+    private static func usuallyEmpties(_ remaining: Double, at now: Date, cutoff: Date?,
+                                       in context: NSManagedObjectContext) -> Bool {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        guard (6..<22).contains(calendar.component(.hour, from: now)),
+              let start = calendar.date(byAdding: .day, value: -7, to: today),
+              let balance = decimalUnits(remaining) else { return false }
+        let request: NSFetchRequest<TreatmentEntry> = TreatmentEntry.fetchRequest()
+        request.predicate = NSPredicate(format: "treatmentType == %d AND date >= %@ AND date < %@",
+                                        TreatmentType.Insulin.rawValue, max(start, cutoff ?? start) as NSDate,
+                                        today as NSDate)
+        guard let entries = try? context.fetch(request) else { return false }
+        var daily = [Date: Decimal]()
+        var seen = [String: (date: Date, units: Double)]()
+        let minute = calendar.component(.hour, from: now) * 60 + calendar.component(.minute, from: now)
+        for entry in entries {
+            guard entry.isAppLocalTreatment, !entry.treatmentdeleted, entry.healthKitSourceBundleIdentifier == nil,
+                  entry.careLinkSourceIdentifier == nil, entry.nightscoutEventType == nil,
+                  let id = [entry.watchSourceUUID, entry.localTreatmentUUID].compactMap({ $0 })
+                    .first(where: { !$0.isEmpty }), entry.value > 0 else { continue }
+            let key = UUID(uuidString: id)?.uuidString ?? id
+            if let prior = seen[key] {
+                guard prior.date == entry.date, prior.units == entry.value else { return false }
+                continue
+            }
+            seen[key] = (entry.date, entry.value)
+            guard entry.value <= capacity, let units = decimalUnits(entry.value) else { return false }
+            let then = calendar.component(.hour, from: entry.date) * 60 + calendar.component(.minute, from: entry.date)
+            guard then >= minute else { continue }
+            daily[calendar.startOfDay(for: entry.date), default: 0] += units + primingUnits
+        }
+        return daily.values.filter { $0 >= balance }.count >= 4
     }
 
     // Use the decimal representation of each entered amount. Binary subtraction can turn

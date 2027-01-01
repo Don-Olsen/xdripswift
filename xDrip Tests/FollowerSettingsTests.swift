@@ -121,7 +121,8 @@ final class FollowerSettingsTests: XCTestCase {
         func search(_ query: String) -> SettingsRow? {
             SettingsRootSearch.result(row, sectionTitle: nil, sectionID: 20, terms: query.split(separator: " "))
         }
-        for query in ["MÅLTIDSRO", "Lydløs", "Højt om lidt", "alarmer    højt om lidt"] {
+        for query in ["MÅLTIDSRO", "Lydløs", "Højt om lidt", "alarmer    højt om lidt",
+                      "vibrationer", "haptik", "prik", "måltidsalarm", "Diskret", "test alarm", "alarmtest"] {
             let result = try XCTUnwrap(search(query))
             XCTAssertEqual(result.id, "alerts.alerts")
             XCTAssertEqual(result.detail, "Alarmer")

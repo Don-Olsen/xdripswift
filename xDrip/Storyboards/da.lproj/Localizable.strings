@@ -1,1 +1,12 @@
-
+/* Siri */
+"What's my glucose level" = "Hvad er mit blodsukker?";
+"Ask to read out your blood glucose level." = "Få læst dit blodsukker op.";
+"%lld minutes ago your blood glucose was %@ " = "For %lld minutter siden var dit blodsukker %@.";
+"Your blood glucose is currently %@ and %@" = "Dit blodsukker er %@ og %@.";
+"dropping fast" = "falder hurtigt";
+"dropping" = "falder";
+"slowly dropping" = "falder langsomt";
+"stable" = "er stabilt";
+"slowly rising" = "stiger langsomt";
+"rising" = "stiger";
+"rising fast" = "stiger hurtigt";

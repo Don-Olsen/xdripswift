@@ -179,6 +179,55 @@ private struct NightscoutTreatmentPost {
     }
 }
 
+/// A POST can be committed even when both its reply and the follow-up GET disappear.
+/// Keep only a local identity, dates and a fingerprint of the original wire fields.
+/// This is scoped to one store and destination and never adds fields to the remote record.
+private struct InterruptedTreatmentPost: Codable {
+    let date: Date
+    let modifiedAt: Date?
+    let fingerprint: String
+    let possibleInstants: [String]
+    var firstEmptyRead: Date?
+
+    static func instant(_ response: TreatmentNSResponse) -> String {
+        "\(response.eventType.rawValue)|\(response.createdAt.toMillisecondsAsInt64())"
+    }
+
+    /// Some servers discard the fractional second or round it. These candidates
+    /// prevent a duplicate but are deliberately never sufficient to confirm an ID.
+    static func possibleInstants(_ response: TreatmentNSResponse) -> [String] {
+        let exact = instant(response)
+        let ms = response.createdAt.toMillisecondsAsInt64()
+        let fraction = ms % 1000
+        guard fraction != 0 else { return [exact] }
+        let floor = ms - fraction
+        let type = response.eventType.rawValue
+        return [exact, "\(type)|\(floor)", "\(type)|\(floor + 1000)"]
+    }
+
+    static func fingerprint(_ response: TreatmentNSResponse) -> String {
+        let fields = [String(response.createdAt.toMillisecondsAsInt64()), String(response.eventType.rawValue),
+                      String(response.value), String(response.valueSecondary ?? 0),
+                      response.enteredBy, response.notes]
+        return fields.map { value in value.map { "\($0.utf8.count):\($0)" } ?? "-" }
+            .joined().sha256()
+    }
+
+    static func read(_ file: URL) throws -> [String: Self] {
+        do { return try JSONDecoder().decode([String: Self].self, from: Data(contentsOf: file)) }
+        catch CocoaError.fileReadNoSuchFile { return [:] }
+    }
+
+    static func write(_ pending: [String: Self], to file: URL) throws {
+        if pending.isEmpty {
+            try FileManager.default.removeItem(at: file)
+        } else {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(pending).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+}
+
 public class NightscoutSyncManager: NSObject, ObservableObject {
     
     struct NightscoutDeleteEntriesResponse: Decodable {
@@ -346,6 +395,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     /// A wall-clock timeout here could start a second POST before the first receipt returns.
     private var treatmentSyncTask: Task<Void, Never>?
     private var postingTreatmentIDs = Set<NSManagedObjectID>()
+    private let receiptClock: () -> Date
 
     /// a sync may have started, and while running, the user may have created a new treatment. In that case, a sync will not be restarted, but wait till the previous is finished. This variable is used to verify if a new sync is required after having finished one
     ///
@@ -374,7 +424,9 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     /// - parameters:
     ///     - coreDataManager : needed to get latest readings
     ///     - messageHandler : to show the result of the sync to the user. this closure will be called with title and message
-    init(coreDataManager: CoreDataManager, messageHandler: ((_ timessageHandlertle: String, _ message: String) -> Void)?, urlSession: URLSession = .shared, observesSettings: Bool = true) {
+    init(coreDataManager: CoreDataManager, messageHandler: ((_ timessageHandlertle: String, _ message: String) -> Void)?, urlSession: URLSession = .shared, observesSettings: Bool = true,
+         receiptClock: @escaping () -> Date = Date.init) {
+        self.receiptClock = receiptClock
         // init properties
         self.coreDataManager = coreDataManager
         self.urlSession = urlSession
@@ -1006,11 +1058,110 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         await treatmentSyncTask?.value
     }
 
+    private func receiptFile(_ source: TreatmentDownloadSource) -> URL? {
+        guard let store = coreDataManager.privateManagedObjectContext.persistentStoreCoordinator?.persistentStores.first,
+              let storeID = store.identifier, let site = source.siteURL else { return nil }
+        let root = store.type == NSInMemoryStoreType ? FileManager.default.temporaryDirectory :
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let key = "\(storeID)|\(site)|\(source.port)".sha256()
+        return root.appendingPathComponent("NightscoutReceipts").appendingPathComponent(key)
+    }
+
+    /// Check only a bounded window around the original event, even after an edit or deletion.
+    /// The export-only path never imports anything. Never retry a POST on a failed or partial GET.
+    @MainActor private func reconcileInterruptedPosts(_ source: TreatmentDownloadSource, file: URL) async throws
+        -> (rows: [TreatmentEntry], instants: Set<String>) {
+        var pending = try InterruptedTreatmentPost.read(file)
+        guard !pending.isEmpty else { return ([], []) }
+        let rows = try treatmentEntryAccessor.getTreatments(localUUIDs: Array(pending.keys))
+        let grouped = Dictionary(grouping: rows, by: { $0.localTreatmentUUID ?? "" })
+        var deferred = [TreatmentEntry]()
+        let formatter = Date.ISODateFormatter()
+        var windows = [Int: [TreatmentNSResponse]]()
+        var attempted = Set<Int>()
+        let key = UserDefaults.standard.nightscoutAPIKey
+        let token = UserDefaults.standard.nightscoutToken
+        var stillAuthorized: Bool {
+            !Task.isCancelled && source.canExport && key == UserDefaults.standard.nightscoutAPIKey &&
+                token == UserDefaults.standard.nightscoutToken
+        }
+        let owners = Dictionary(grouping: pending.values, by: \.fingerprint)
+        for (localID, var receipt) in pending {
+            guard let matches = grouped[localID], matches.count == 1, let row = matches.first,
+                  row.permitsNightscoutExport, row.id.isEmpty else {
+                if let matches = grouped[localID], matches.count > 1 { throw URLError(.cannotParseResponse) }
+                pending[localID] = nil
+                continue
+            }
+            // One GET per minute of interrupted entries, including a paired bolus and meal.
+            let minute = Int(receipt.date.timeIntervalSince1970 / 60)
+            if attempted.insert(minute).inserted {
+                let start = Date(timeIntervalSince1970: Double(minute) * 60)
+                let query = [
+                    URLQueryItem(name: "find[created_at][$gte]", value: formatter.string(from: start.addingTimeInterval(-2))),
+                    URLQueryItem(name: "find[created_at][$lte]", value: formatter.string(from: start.addingTimeInterval(62))),
+                    URLQueryItem(name: "count", value: "100")
+                ]
+                do {
+                    if let data = try await nightscoutRequest(path: nightscoutTreatmentPath, queryItems: query,
+                            responseType: Data.self, treatmentSource: source, checkingExport: true),
+                       let documents = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+                       documents.count < 100 {
+                        let responses = documents.map { TreatmentNSResponse.fromNightscout(dictionary: $0 as NSDictionary) }
+                        if !responses.contains(where: { $0.isEmpty }) { windows[minute] = responses.flatMap { $0 } }
+                    }
+                } catch {
+                    if error is CancellationError || (error as? URLError)?.code == .cancelled { throw error }
+                    // A write-only server may refuse receipt lookups. Leave this window unresolved.
+                }
+            }
+            guard stillAuthorized, row.permitsNightscoutExport, row.localTreatmentUUID == localID,
+                  row.id.isEmpty else { throw URLError(.cancelled) }
+            // Only a complete reply can count as empty. Keep the receipt and block its
+            // possible echoes, while unrelated records remain eligible for sync.
+            guard let window = windows[minute] else { deferred.append(row); continue }
+            let sameInstant = window.filter { receipt.possibleInstants.contains(InterruptedTreatmentPost.instant($0)) }
+            let request = TreatmentEntry.fetchRequest()
+            request.predicate = NSPredicate(format: "id IN %@", sameInstant.map(\.id))
+            let claimed = Set(try coreDataManager.mainManagedObjectContext.fetch(request).map(\.id))
+            let unclaimed = sameInstant.filter { !claimed.contains($0.id) }
+            let candidates = unclaimed.filter {
+                $0.id.count > $0.eventType.idExtension().count &&
+                    InterruptedTreatmentPost.fingerprint($0) == receipt.fingerprint
+            }
+            if candidates.count == 1, owners[receipt.fingerprint]?.count == 1, let id = candidates.first?.id {
+                let current = NightscoutTreatmentPost(row, formatter: formatter)
+                row.id = id
+                row.uploaded = !row.treatmentdeleted && row.modifiedAt == receipt.modifiedAt &&
+                    current.expected.map(InterruptedTreatmentPost.fingerprint) == receipt.fingerprint
+                pending[localID] = nil
+            } else if unclaimed.isEmpty, let first = receipt.firstEmptyRead,
+                      receiptClock().timeIntervalSince(first) >= 60 {
+                // A failed HTTP call is never an empty result. Give delayed writes time to arrive.
+                pending[localID] = nil
+            } else {
+                // A modified server payload at the same instant is ambiguous.
+                receipt.firstEmptyRead = unclaimed.isEmpty ? (receipt.firstEmptyRead ?? receiptClock()) : nil
+                pending[localID] = receipt
+                deferred.append(row)
+            }
+        }
+        let saved = await withCheckedContinuation { completion in
+            coreDataManager.saveChanges { completion.resume(returning: $0) }
+        }
+        guard saved, stillAuthorized else { throw URLError(.cancelled) }
+        try InterruptedTreatmentPost.write(pending, to: file)
+        return (deferred, Set(pending.values.flatMap(\.possibleInstants)))
+    }
+
     /// Keep imports independent of the outbox limit. Fetch another page only after the
     /// previous page has been processed. Failed rows remain pending for the next pass.
     @MainActor private func synchronizeTreatments(source: TreatmentDownloadSource) async -> Int {
         let limit = ConstantsNightscout.maxTreatmentsToUpload
-        var deferred = [TreatmentEntry]()
+        guard let file = receiptFile(source),
+              let interrupted = try? await reconcileInterruptedPosts(source, file: file),
+              source.canExport else { return 0 }
+        var deferred = interrupted.rows
         var written = Set<NSManagedObjectID>()
         var uncertain = [NightscoutTreatmentPost]()
         while source.canExport {
@@ -1020,14 +1171,32 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             let posts = page.filter {
                 $0.permitsNightscoutExport && $0.id.isEmpty && !$0.treatmentdeleted && !postingTreatmentIDs.contains($0.objectID)
             }.map { NightscoutTreatmentPost($0, formatter: formatter) }
-            if !posts.isEmpty {
+            // Simultaneous identical meals are real independent actions. Keep them out of
+            // the same POST so the server's unordered reply has a unique owner for every ID.
+            var batches = [[NightscoutTreatmentPost]]()
+            var occurrences = [String: Int]()
+            for post in posts {
+                if let expected = post.expected, interrupted.instants.contains(InterruptedTreatmentPost.instant(expected)) {
+                    continue
+                }
+                let key = post.expected.map(InterruptedTreatmentPost.fingerprint) ?? UUID().uuidString
+                let index = occurrences[key, default: 0]
+                occurrences[key] = index + 1
+                if index == batches.count { batches.append([]) }
+                batches[index].append(post)
+            }
+            var failed = false
+            for batch in batches {
+                let current = batch.filter { $0.revision.isCurrent($0.row) }
+                guard !current.isEmpty else { continue }
                 let succeeded: Bool = await withCheckedContinuation { continuation in
-                    self.postTreatments(posts) { result in continuation.resume(returning: result.successFull()) }
+                    self.postTreatments(current) { result in continuation.resume(returning: result.successFull()) }
                 }
                 guard source.canExport else { return 0 }
-                uncertain += posts.filter { $0.revision.stillOwns($0.row) }
-                if !succeeded { break }
+                uncertain += current.filter { $0.revision.stillOwns($0.row) }
+                if !succeeded || !uncertain.isEmpty { failed = true; break }
             }
+            if failed { break }
             // A POST may already have returned an ID for an edited or deleted row.
             // Send that newer state as a PUT/DELETE, never as a second insertion.
             for row in page where row.permitsNightscoutExport && !row.uploaded && !row.id.isEmpty {
@@ -1043,11 +1212,13 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
             if page.count < limit { break }
         }
         guard source.canExport else { return 0 }
+        let waitingIDs = Set(interrupted.rows.map(\.objectID))
         // Never undo a successful write using a stale read-after-write response.
         let recent = treatmentEntryAccessor.getLatestTreatmentsForNightscout(limit: limit)
-            .filter { !written.contains($0.objectID) }
+            .filter { !written.contains($0.objectID) && !waitingIDs.contains($0.objectID) }
         let result: NightscoutResult = await withCheckedContinuation { continuation in
-            self.downloadTreatments(treatmentsToSync: recent, uncertainPosts: uncertain) {
+            self.downloadTreatments(treatmentsToSync: recent, uncertainPosts: uncertain,
+                                     awaitingReceipts: interrupted.instants) {
                 continuation.resume(returning: $0)
             }
         }
@@ -1407,7 +1578,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     }
 
     private func downloadTreatments(treatmentsToSync: [TreatmentEntry], uncertainPosts: [NightscoutTreatmentPost],
-                                    completionHandler: @escaping (NightscoutResult) -> Void) {
+                                    awaitingReceipts: Set<String> = [], completionHandler: @escaping (NightscoutResult) -> Void) {
         // Nightscout may remain enabled as an export destination while CareLink owns therapy data.
         // In that mode, skipping the GET prevents exported CareLink treatments from immediately
         // returning through a second authoritative import path.
@@ -1419,7 +1590,13 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
 
         let snapshots = treatmentsToSync.filter(\.permitsNightscoutExport).map { ($0, NightscoutTreatmentRevision($0)) }
         let pendingIDs = Set(uncertainPosts.map { $0.revision.objectID })
+        // An unsent identical second action cannot claim this batch's delayed receipt.
+        let uncertainInstants = Set(uncertainPosts.compactMap(\.expected).flatMap(InterruptedTreatmentPost.possibleInstants))
         let recovery = uncertainPosts + pendingPosts(treatmentsToSync.filter { !pendingIDs.contains($0.objectID) })
+            .filter { post in
+                guard let expected = post.expected else { return true }
+                return !uncertainInstants.contains(InterruptedTreatmentPost.instant(expected))
+            }
 
         // query for treatments older than maxHoursTreatmentsToDownload
         let queries = [URLQueryItem(name: "find[created_at][$gte]", value: String(Date(timeIntervalSinceNow: TimeInterval(hours: -ConstantsNightscout.maxHoursTreatmentsToDownload)).ISOStringFromDate()))]
@@ -1457,8 +1634,12 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                         }
                         
                         let unchanged = snapshots.compactMap { row, snapshot in snapshot.isCurrent(row) ? row : nil }
+                        // One unresolved POST must not suppress all other imported treatments.
+                        let safe = awaitingReceipts.isEmpty ? treatmentNSResponses : treatmentNSResponses.filter {
+                            !awaitingReceipts.contains(InterruptedTreatmentPost.instant($0))
+                        }
                         let (amountOfNewTreatments, amountMarkedAsUploaded, amountOfUpdatedTreatments) =
-                            self.reconcileDownloadedTreatments(treatmentNSResponses, against: unchanged, recovery: recovery)
+                            self.reconcileDownloadedTreatments(safe, against: unchanged, recovery: recovery)
                         
                         if amountOfNewTreatments > 0 {
                             trace("in getLatestTreatmentsNSResponses, %{public}@ new treatmentEntries created", log: self.oslog, category: ConstantsLog.categoryNightscoutSyncManager, type: .info, amountOfNewTreatments.description)
@@ -1519,8 +1700,8 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     ///   - responseType: Decodable type to decode (optional)
     /// - Returns: Decoded response if responseType is provided, otherwise Data
     @discardableResult
-    private func nightscoutRequest<T: Decodable>(path: String, queryItems: [URLQueryItem]? = nil, httpMethod: String = "GET", body: Data? = nil, responseType: T.Type? = nil, treatmentSource: TreatmentDownloadSource? = nil) async throws -> T? {
-        if let treatmentSource, !(httpMethod == "DELETE" ? treatmentSource.canExport : treatmentSource.isCurrent) {
+    private func nightscoutRequest<T: Decodable>(path: String, queryItems: [URLQueryItem]? = nil, httpMethod: String = "GET", body: Data? = nil, responseType: T.Type? = nil, treatmentSource: TreatmentDownloadSource? = nil, checkingExport: Bool = false) async throws -> T? {
+        if let treatmentSource, !(httpMethod == "DELETE" || checkingExport ? treatmentSource.canExport : treatmentSource.isCurrent) {
             throw URLError(.cancelled)
         }
         guard let baseUrl = treatmentSource?.siteURL ?? UserDefaults.standard.nightscoutUrl else {
@@ -1561,7 +1742,7 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         let (data, response) = try await urlSession.data(for: request)
         httpStatus = (response as? HTTPURLResponse)?.statusCode
         byteCount = data.count
-        if let treatmentSource, !(httpMethod == "DELETE" ? treatmentSource.canExport : treatmentSource.isCurrent) {
+        if let treatmentSource, !(httpMethod == "DELETE" || checkingExport ? treatmentSource.canExport : treatmentSource.isCurrent) {
             throw URLError(.cancelled)
         }
         guard let httpResponse = response as? HTTPURLResponse, (200 ... 299).contains(httpResponse.statusCode) else {
@@ -2133,6 +2314,25 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
     /// Match the receipt to what was sent, not to the current contents of mutable Core Data rows.
     private func postTreatments(_ posts: [NightscoutTreatmentPost], completionHandler: @escaping (NightscoutResult) -> Void) {
         let source = TreatmentDownloadSource()
+        let guarded = posts.filter { $0.revision.localID != nil && $0.revision.type.requiresProtectedWrite }
+        let file = receiptFile(source)
+        if !guarded.isEmpty {
+            do {
+                guard let file else { throw URLError(.cannotCreateFile) }
+                var pending = try InterruptedTreatmentPost.read(file)
+                for post in guarded {
+                    guard let id = post.revision.localID, pending[id] == nil,
+                          let expected = post.expected else { throw URLError(.cannotParseResponse) }
+                    pending[id] = InterruptedTreatmentPost(date: expected.createdAt, modifiedAt: post.revision.modifiedAt,
+                        fingerprint: InterruptedTreatmentPost.fingerprint(expected),
+                        possibleInstants: InterruptedTreatmentPost.possibleInstants(expected))
+                }
+                try InterruptedTreatmentPost.write(pending, to: file)
+            } catch {
+                completionHandler(.failed)
+                return
+            }
+        }
         let ids = Set(posts.map { $0.revision.objectID })
         postingTreatmentIDs.formUnion(ids)
         uploadDataAndGetResponse(dataToUpload: posts.map(\.payload), httpMethod: "POST", path: nightscoutTreatmentPath) { data, result in
@@ -2144,7 +2344,18 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
                     return
                 }
                 let linked = self.acknowledgePosts(posts, responses: responses, directReply: true)
-                completionHandler(self.coreDataManager.saveChanges() ? .success(linked) : .failed)
+                let confirmed = guarded.compactMap { $0.row.id.isEmpty ? nil : $0.revision.localID }
+                self.coreDataManager.saveChanges { saved in
+                    guard saved else { completionHandler(.failed); return }
+                    if let file, !confirmed.isEmpty {
+                        do {
+                            var pending = try InterruptedTreatmentPost.read(file)
+                            for id in confirmed { pending[id] = nil }
+                            try InterruptedTreatmentPost.write(pending, to: file)
+                        } catch { completionHandler(.failed); return }
+                    }
+                    completionHandler(.success(linked))
+                }
             }
         }
     }
@@ -2360,7 +2571,16 @@ public class NightscoutSyncManager: NSObject, ObservableObject {
         let existing = entries.filter { !$0.isDeleted && $0.uploaded && !$0.id.isEmpty }
         TreatmentNSResponse.resolveExerciseCollisions(in: existing, incomingIDs: Set(remote.map(\.id)))
         let acknowledged = acknowledgePosts(recovery, responses: remote, directReply: false)
-        let inserted = newTreatmentsIfRequired(treatmentNSResponses: remote)
+        // An ambiguous echo of a sent local treatment must not become a new local row.
+        let unresolved = Set(recovery.compactMap { post -> TreatmentNSResponse? in
+            guard post.revision.localID != nil, post.revision.type.requiresProtectedWrite,
+                  post.revision.stillOwns(post.row), !post.row.uploaded else { return nil }
+            return post.expected
+        }.flatMap(InterruptedTreatmentPost.possibleInstants))
+        let insertable = unresolved.isEmpty ? remote : remote.filter {
+            !unresolved.contains(InterruptedTreatmentPost.instant($0))
+        }
+        let inserted = newTreatmentsIfRequired(treatmentNSResponses: insertable)
         let updated = checkIfChangedAtNightscout(forTreatmentEntries: existing, inTreatmentNSResponses: remote)
         return (inserted, acknowledged, updated)
     }

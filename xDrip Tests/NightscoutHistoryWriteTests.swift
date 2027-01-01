@@ -400,6 +400,225 @@ final class NightscoutHistoryWriteTests: XCTestCase {
         await h.finish()
     }
 
+    @MainActor func testLostPOSTAndFailedReceiptLookupRecoverBeforeResendIncludingDelayedEdit() async throws {
+        for exportOnly in [true, false] {
+            let h = Harness()
+            if exportOnly { UserDefaults.standard.therapyDataSourceType = .none }
+            let row = h.treatment("")
+            row.localTreatmentUUID = UUID().uuidString
+            XCTAssertTrue(h.stack.saveChangesSynchronously())
+            h.server.failNextUploadAfterStoring = true
+            let started = expectation(description: "POST stored, response lost")
+            h.server.holdNextRequest(matching: { $0.method == "POST" }) { started.fulfill() }
+            h.manager.syncAllWithNightscout()
+            await fulfillment(of: [started], timeout: 5)
+            if !exportOnly { h.server.nextStatus = 503 }
+            h.server.releaseHeld()
+            await h.manager.waitForTreatmentSync()
+            XCTAssertFalse(row.uploaded)
+            XCTAssertTrue(row.id.isEmpty)
+            XCTAssertEqual(h.server.entries.count, 1)
+            XCTAssertTrue(TreatmentSnapshot(treatmentEntry: row, exportsToNightscout: true).awaitingNightscout)
+
+            // Recreate the manager, change the original row and lose the next lookup too.
+            row.value = 37
+            row.modifiedAt = h.base.addingTimeInterval(10)
+            XCTAssertTrue(h.stack.saveChangesSynchronously())
+            h.server.nextStatus = 503
+            let offline = NightscoutSyncManager(coreDataManager: h.stack, messageHandler: nil,
+                                                 urlSession: h.session, observesSettings: false)
+            offline.syncAllWithNightscout()
+            await offline.waitForTreatmentSync()
+            XCTAssertEqual(h.server.requests.filter { $0.method == "POST" }.count, 1)
+            XCTAssertFalse(row.uploaded)
+
+            let retry = NightscoutSyncManager(coreDataManager: h.stack, messageHandler: nil,
+                                               urlSession: h.session, observesSettings: false)
+            retry.syncAllWithNightscout()
+            await retry.waitForTreatmentSync()
+            XCTAssertTrue(row.uploaded)
+            XCTAssertEqual(row.id, "generated-1-carbs")
+            XCTAssertEqual(h.server.requests.filter { $0.method == "POST" }.count, 1)
+            XCTAssertEqual(h.server.entries.count, 1)
+            XCTAssertEqual(h.server.entries.first?["carbs"] as? Double, 37)
+            XCTAssertFalse(TreatmentSnapshot(treatmentEntry: row, exportsToNightscout: true).awaitingNightscout)
+            XCTAssertEqual(try h.stack.mainManagedObjectContext.count(for: TreatmentEntry.fetchRequest()), 1)
+            await h.finish()
+        }
+    }
+
+    @MainActor func testDeniedReceiptLookupDefersOnlyUncertainWindowAndNeverCountsAsEmpty() async throws {
+        let h = Harness()
+        UserDefaults.standard.therapyDataSourceType = .none // export only
+        let uncertain = h.treatment("")
+        uncertain.localTreatmentUUID = UUID().uuidString
+        XCTAssertTrue(h.stack.saveChangesSynchronously())
+        h.server.failNextUploadAfterStoring = true
+        h.manager.syncAllWithNightscout()
+        await h.manager.waitForTreatmentSync()
+        XCTAssertFalse(uncertain.uploaded)
+        for offset in [120.0, 240.0] {
+            let other = h.treatment("", value: 31, offset: offset)
+            other.localTreatmentUUID = UUID().uuidString
+            XCTAssertTrue(h.stack.saveChangesSynchronously())
+            h.server.nextStatus = 403
+            let retry = NightscoutSyncManager(coreDataManager: h.stack, messageHandler: nil,
+                urlSession: h.session, observesSettings: false, receiptClock: { h.base.addingTimeInterval(offset) })
+            retry.syncAllWithNightscout()
+            await retry.waitForTreatmentSync()
+            XCTAssertTrue(other.uploaded)
+            XCTAssertFalse(uncertain.uploaded)
+            XCTAssertTrue(uncertain.id.isEmpty)
+        }
+        XCTAssertEqual(h.server.requests.filter { $0.query.contains { $0.name == "find[created_at][$lte]" } }.count, 2)
+        let restored = NightscoutSyncManager(coreDataManager: h.stack, messageHandler: nil,
+            urlSession: h.session, observesSettings: false)
+        restored.syncAllWithNightscout()
+        await restored.waitForTreatmentSync()
+        XCTAssertEqual(uncertain.id, "generated-1-carbs")
+        XCTAssertTrue(uncertain.uploaded)
+        XCTAssertEqual(h.server.entries.count, 3)
+        XCTAssertEqual(h.server.requests.filter { $0.method == "POST" }.count, 3)
+        await h.finish()
+    }
+
+    @MainActor func testFailedReceiptLookupAbortsWhenCredentialsOrSiteChange() async throws {
+        for changeKey in [false, true] {
+            let h = Harness()
+            UserDefaults.standard.therapyDataSourceType = .none
+            let first = h.treatment("")
+            first.localTreatmentUUID = UUID().uuidString
+            XCTAssertTrue(h.stack.saveChangesSynchronously())
+            h.server.failNextUploadAfterStoring = true
+            h.manager.syncAllWithNightscout()
+            await h.manager.waitForTreatmentSync()
+            let other = h.treatment("", offset: 120)
+            other.localTreatmentUUID = UUID().uuidString
+            XCTAssertTrue(h.stack.saveChangesSynchronously())
+            let started = expectation(description: "waiting for bounded receipt lookup")
+            h.server.nextStatus = 403
+            h.server.holdNextRequest(matching: { $0.method == "GET" }) { started.fulfill() }
+            let retry = NightscoutSyncManager(coreDataManager: h.stack, messageHandler: nil,
+                urlSession: h.session, observesSettings: false)
+            retry.syncAllWithNightscout()
+            await fulfillment(of: [started], timeout: 5)
+            if changeKey { UserDefaults.standard.nightscoutAPIKey = "other-synthetic-key" }
+            else { UserDefaults.standard.nightscoutPort = 1234 }
+            h.server.releaseHeld()
+            await retry.waitForTreatmentSync()
+            XCTAssertFalse(first.uploaded)
+            XCTAssertFalse(other.uploaded)
+            XCTAssertEqual(h.server.requests.filter { $0.method == "POST" }.count, 1)
+            await h.finish()
+        }
+    }
+
+    @MainActor func testGenuinelySeparateIdenticalMealsGetSeparateReceiptsWithoutLocalDuplicates() async throws {
+        let h = Harness()
+        let rows = [h.treatment(""), h.treatment("")]
+        for row in rows { row.localTreatmentUUID = UUID().uuidString }
+        XCTAssertTrue(h.stack.saveChangesSynchronously())
+        h.manager.syncAllWithNightscout()
+        await h.manager.waitForTreatmentSync()
+        XCTAssertTrue(rows.allSatisfy { $0.uploaded })
+        XCTAssertEqual(Set(rows.map(\.id)).count, 2)
+        XCTAssertEqual(h.server.entries.count, 2)
+        XCTAssertEqual(try h.stack.mainManagedObjectContext.count(for: TreatmentEntry.fetchRequest()), 2)
+        await h.finish()
+    }
+
+    @MainActor func testFailedPOSTBeforeStorageRequiresSeparatedEmptyReadsBeforeRetry() async throws {
+        let h = Harness()
+        UserDefaults.standard.therapyDataSourceType = .none
+        let row = h.treatment("")
+        row.localTreatmentUUID = UUID().uuidString
+        XCTAssertTrue(h.stack.saveChangesSynchronously())
+        h.server.nextStatus = 503
+        h.manager.syncAllWithNightscout()
+        await h.manager.waitForTreatmentSync()
+        XCTAssertTrue(h.server.entries.isEmpty)
+        for offset in [0.0, 1, 60] {
+            let time = h.base.addingTimeInterval(3600 + offset)
+            let retry = NightscoutSyncManager(coreDataManager: h.stack, messageHandler: nil,
+                urlSession: h.session, observesSettings: false, receiptClock: { time })
+            retry.syncAllWithNightscout()
+            await retry.waitForTreatmentSync()
+            XCTAssertEqual(row.uploaded, offset == 60)
+            XCTAssertEqual(h.server.requests.filter { $0.method == "POST" }.count, offset == 60 ? 2 : 1)
+        }
+        XCTAssertEqual(h.server.entries.count, 1)
+        XCTAssertEqual(try h.stack.mainManagedObjectContext.count(for: TreatmentEntry.fetchRequest()), 1)
+        await h.finish()
+    }
+
+    @MainActor func testFirstIdenticalPOSTLosesReplyAndDoesNotStealSecondMealOrImportItsEcho() async throws {
+        let h = Harness()
+        let rows = [h.treatment(""), h.treatment("")]
+        for row in rows { row.localTreatmentUUID = UUID().uuidString }
+        XCTAssertTrue(h.stack.saveChangesSynchronously())
+        h.server.failNextUploadAfterStoring = true
+        h.manager.syncAllWithNightscout()
+        await h.manager.waitForTreatmentSync()
+        XCTAssertEqual(rows.filter(\.uploaded).count, 1)
+        XCTAssertEqual(try h.stack.mainManagedObjectContext.count(for: TreatmentEntry.fetchRequest()), 2)
+        let retry = NightscoutSyncManager(coreDataManager: h.stack, messageHandler: nil,
+                                          urlSession: h.session, observesSettings: false)
+        retry.syncAllWithNightscout()
+        await retry.waitForTreatmentSync()
+        XCTAssertTrue(rows.allSatisfy(\.uploaded))
+        XCTAssertEqual(Set(rows.map(\.id)).count, 2)
+        XCTAssertEqual(h.server.entries.count, 2)
+        XCTAssertEqual(try h.stack.mainManagedObjectContext.count(for: TreatmentEntry.fetchRequest()), 2)
+        await h.finish()
+    }
+
+    @MainActor func testAmbiguousPOSTEchoCannotReenterAsNewMealOrBlockUnrelatedImports() async throws {
+        let h = Harness()
+        let row = h.treatment("")
+        row.localTreatmentUUID = UUID().uuidString
+        XCTAssertTrue(h.stack.saveChangesSynchronously())
+        h.seedTreatment("ambiguous-copy")
+        h.seedTreatment("other-meal", value: 15, offset: 120)
+        h.server.failNextUploadAfterStoring = true
+        h.manager.syncAllWithNightscout()
+        await h.manager.waitForTreatmentSync()
+        XCTAssertFalse(row.uploaded)
+        XCTAssertEqual(try h.stack.mainManagedObjectContext.count(for: TreatmentEntry.fetchRequest()), 2)
+        h.seedTreatment("another-meal", value: 44, offset: 180)
+        let retry = NightscoutSyncManager(coreDataManager: h.stack, messageHandler: nil,
+                                          urlSession: h.session, observesSettings: false)
+        retry.syncAllWithNightscout()
+        await retry.waitForTreatmentSync()
+        XCTAssertFalse(row.uploaded)
+        XCTAssertEqual(h.server.requests.filter { $0.method == "POST" }.count, 1)
+        XCTAssertEqual(try h.stack.mainManagedObjectContext.count(for: TreatmentEntry.fetchRequest()), 3)
+        await h.finish()
+    }
+
+    @MainActor func testRoundedServerTimeNeverCountsAsEmptyOrANewLocalTreatment() async throws {
+        for rounding in [FloatingPointRoundingRule.down, .toNearestOrAwayFromZero] {
+            let h = Harness()
+            let row = h.treatment("", offset: 0.811)
+            row.localTreatmentUUID = UUID().uuidString
+            h.server.roundTreatmentTime = rounding
+            XCTAssertTrue(h.stack.saveChangesSynchronously())
+            h.manager.syncAllWithNightscout()
+            await h.manager.waitForTreatmentSync()
+            for offset in [0.0, 61] {
+                let time = h.base.addingTimeInterval(3600 + offset)
+                let retry = NightscoutSyncManager(coreDataManager: h.stack, messageHandler: nil,
+                    urlSession: h.session, observesSettings: false, receiptClock: { time })
+                retry.syncAllWithNightscout()
+                await retry.waitForTreatmentSync()
+            }
+            XCTAssertFalse(row.uploaded, "A nearby timestamp alone must never confirm an upload")
+            XCTAssertEqual(h.server.requests.filter { $0.method == "POST" }.count, 1)
+            XCTAssertEqual(h.server.entries.count, 1)
+            XCTAssertEqual(try h.stack.mainManagedObjectContext.count(for: TreatmentEntry.fetchRequest()), 1)
+            await h.finish()
+        }
+    }
+
     @MainActor func testGETAndDELETECheckRevisionEvenWhenValuesOrUploadStatusMatchAgain() async throws {
         for deleting in [false, true] {
             let h = Harness()
@@ -866,6 +1085,7 @@ private final class NightscoutHistoryServer {
     var nextStatus: Int?
     var nextDeleteBody: Data?
     var failNextUploadAfterStoring = false
+    var roundTreatmentTime: FloatingPointRoundingRule?
     private var onHeld: (() -> Void)?
     private var shouldHold: ((Request) -> Bool)?
     private var held: (() -> Void)?
@@ -895,6 +1115,11 @@ private final class NightscoutHistoryServer {
             for var entry in payload {
                 entry["_id"] = "generated-\(stored.count + 1)"
                 entry["created_at"] = entry["eventTime"]
+                if let roundTreatmentTime, let value = entry["eventTime"] as? String,
+                   let date = Date.fromISOString(value) {
+                    let seconds = date.timeIntervalSince1970.rounded(roundTreatmentTime)
+                    entry["created_at"] = Date(timeIntervalSince1970: seconds).ISOStringFromDate()
+                }
                 stored.append(entry)
                 created.append(entry)
             }

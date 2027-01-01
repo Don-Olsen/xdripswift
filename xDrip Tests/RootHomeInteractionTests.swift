@@ -458,6 +458,39 @@ final class RootHomeInteractionTests: XCTestCase {
         XCTAssertTrue(draft.lines[0].isMealEstimate)
     }
 
+    @MainActor func testWholeCancelledThenHalfReopensBothDraftChoicesWithoutLogging() throws {
+        let harness = try HostedHomeCalculatorHarness(attachRootImmediately: false)
+        defer { harness.finish() }
+        XCTAssertEqual(FoodFrontChoices.portionTitle("Halv", quantity: 50, unit: "g"), "Halv portion · 50 g")
+        let front = FoodLabelRead().combining(try productReply("bottle"))
+        let choice = try XCTUnwrap(FoodFrontChoice(front: front, meals: []))
+        let whole = try XCTUnwrap(choice.meal(quantity: 330, panelConfirmed: false, checking: []))
+        let half = try XCTUnwrap(choice.meal(quantity: 165, panelConfirmed: false, checking: []))
+        XCTAssertEqual(FoodFrontChoices.portionTitle("Halv", quantity: 165, unit: "ml"), "Halv portion · 165 ml")
+        XCTAssertTrue(choice.spokenPortion("Halv", quantity: 165).contains("165 milliliter, 6 gram kulhydrat"))
+        for add in [true, false] {
+            let model = PenDoseCalculatorViewModel(coreDataManager: harness.core, profileProvider: { .prefilledUnconfirmed },
+                                                    offerMealDose: true, foodOnly: true)
+            model.carbohydratesText = "14"
+            var pending = try XCTUnwrap(model.prepareMealTransfer(whole, original: nil, photo: true)) as MealTransferPrompt.Transfer?
+            let prompt = MealTransferPrompt(pending: Binding(get: { pending }, set: { pending = $0 }),
+                apply: { _, _ in XCTFail("Dismissal must not apply") })
+            XCTAssertEqual(pending?.combined?.grams, 26)
+            prompt.isPresented.wrappedValue = false
+            XCTAssertNil(pending)
+            XCTAssertFalse(prompt.isPresented.wrappedValue)
+            XCTAssertEqual(model.carbohydratesText, "14")
+            let next = try XCTUnwrap(model.prepareMealTransfer(half, original: nil, photo: true))
+            pending = next
+            XCTAssertTrue(prompt.isPresented.wrappedValue)
+            XCTAssertTrue(model.applyMealTransfer(next, choice: add ? .add : .replace))
+            XCTAssertEqual(FoodLine.number(model.carbohydratesText), add ? 20 : 6)
+            XCTAssertFalse(model.applyMealTransfer(next, choice: .add))
+            XCTAssertFalse(model.didLogFromReview)
+        }
+        XCTAssertTrue(try harness.core.mainManagedObjectContext.fetch(TreatmentEntry.fetchRequest()).isEmpty)
+    }
+
     @MainActor func testEnteredPackageServingMatchesDisplayedCarbsAndTransfer() throws {
         let front = FoodLabelRead().combining(try productReply("bottle"))
         let choice = try XCTUnwrap(FoodFrontChoice(front: front, meals: []))
@@ -2554,14 +2587,14 @@ final class RootHomeInteractionTests: XCTestCase {
         XCTAssertNotNil(QuickActionType.penCalculator.shortcutItem.icon)
     }
 
-    @MainActor func testSilentIconHasOnlyTheRequestedTitleAndReflectsToggleWithoutRenaming() {
+    @MainActor func testSilentIconShowsPauseScopeAndEndWithoutRenaming() {
         let action = QuickActionType.silentAlarms
         XCTAssertEqual(QuickActionType(rawValue: "silentAlarms"), action)
         for active in [false, true] {
             let item = action.shortcutItem(silenceIsActive: active)
             XCTAssertEqual(item.localizedTitle, "Pause for valgte alarmer")
-            XCTAssertNil(item.localizedSubtitle)
-            XCTAssertEqual(item.type, "silentAlarms")
+            XCTAssertEqual(item.localizedSubtitle, active ? "Afslut fælles pause" : AlarmPauseScope.group)
+            XCTAssertEqual(item.type, active ? "endSilentAlarms" : "silentAlarms")
             XCTAssertNotNil(item.icon)
         }
         XCTAssertEqual(action.iconSystemName(silenceIsActive: false), "bell.slash.fill")
@@ -2586,7 +2619,15 @@ final class RootHomeInteractionTests: XCTestCase {
         XCTAssertEqual(SelectiveAlarmSilence.until(defaults: reopenedDefaults), until)
         XCTAssertTrue(SelectiveAlarmSilence.isActive(defaults: reopenedDefaults))
         XCTAssertTrue(reopened.handleQuickAction(.silentAlarms))
+        XCTAssertEqual(SelectiveAlarmSilence.until(defaults: reopenedDefaults), until, "Duplicate Start must not end or extend")
+        let visibleEnd = try XCTUnwrap(QuickActionType(rawValue:
+            QuickActionType.silentAlarms.shortcutItem(silenceIsActive: true).type))
+        XCTAssertTrue(reopened.handleQuickAction(visibleEnd))
         XCTAssertFalse(SelectiveAlarmSilence.isActive(defaults: reopenedDefaults))
+        let expired = Date().addingTimeInterval(-60)
+        SelectiveAlarmSilence.start(until: expired, at: expired.addingTimeInterval(-600), defaults: reopenedDefaults)
+        XCTAssertTrue(reopened.handleQuickAction(visibleEnd))
+        XCTAssertFalse(SelectiveAlarmSilence.isActive(defaults: reopenedDefaults), "Stale End must never start a pause")
         XCTAssertEqual(UIApplication.shared.shortcutItems?.map(\.type),
             QuickActionsManager.availableActions(calculatorVisible: false,
                 speakReadings: UserDefaults.standard.speakReadings).map(\.rawValue))
@@ -3462,6 +3503,58 @@ final class RootHomeInteractionTests: XCTestCase {
         XCTAssertFalse(PenDoseCOBPresentation.proposalText(oscillating).contains("udsving"))
     }
 
+    func testFirstLaunchDoesNotReportZeroTimeInRangeBeforeTheFirstReading() {
+        var sections = RootHomeVisibilityState(showsLoop: true, showsMiniChart: true,
+                                              showsStatistics: true, showsDataSource: true)
+        sections.presentSensorSetup()
+        XCTAssertFalse(sections.showsStatistics)
+        XCTAssertFalse(sections.showsMiniChart)
+        XCTAssertFalse(sections.showsDataSource)
+        XCTAssertTrue(sections.showsLoop)
+    }
+
+    @MainActor func testSensorSelectionBackgroundContrastsWithNavigationTextInBothAppearances() {
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let background = UIColor(ConstantsUI.listBackGroundColor).resolvedColor(with: traits)
+            let label = UIColor.label.resolvedColor(with: traits)
+            var backgroundBrightness: CGFloat = 0
+            var labelBrightness: CGFloat = 0
+            XCTAssertTrue(background.getHue(nil, saturation: nil, brightness: &backgroundBrightness, alpha: nil))
+            XCTAssertTrue(label.getHue(nil, saturation: nil, brightness: &labelBrightness, alpha: nil))
+            XCTAssertGreaterThan(abs(backgroundBrightness - labelBrightness), 0.7)
+        }
+    }
+
+    func testSensorSetupOnlyAppearsForEmptyUnconfiguredLocalSource() {
+        for mask in 0..<16 {
+            XCTAssertEqual(RootHomeState.canOfferSensorSetup(local: mask & 1 != 0, hasReadings: mask & 2 != 0,
+                hasSensor: mask & 4 != 0, configured: mask & 8 != 0), mask == 1)
+        }
+    }
+
+    func testHistoricalWindowInThreeYearsOfFiveMinuteReadings() {
+        let start = Date(timeIntervalSince1970: 1_600_000_000)
+        let dates = (0..<(365 * 3 * 288)).map { start.addingTimeInterval(Double($0) * 300) }
+        let values = Array(repeating: 108.0, count: dates.count)
+        let end = dates[200_000].addingTimeInterval(21)
+        let last = RootHomeGlucoseState.latestVisible(dates: dates, values: values,
+            start: end.addingTimeInterval(-3600), end: end)
+        XCTAssertEqual(last?.date, dates[200_000])
+    }
+
+    func testEmptyHistoricalWindowCannotShowCurrentGlucose() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let end = start.addingTimeInterval(3600)
+        let dates = [start.addingTimeInterval(-1), end.addingTimeInterval(1), end, start]
+        XCTAssertNil(RootHomeGlucoseState.latestVisible(dates: dates, values: [148, 129, .nan, 0], start: start, end: end))
+        XCTAssertNil(RootHomeGlucoseState.latestVisible(dates: dates, values: [147, 130], start: start, end: end))
+        XCTAssertEqual(RootHomeGlucoseState.latestVisible(dates: dates, values: [148, 129, 110, 125], start: start, end: end)?.valueInMgDl, 110)
+        XCTAssertNil(RootHomeGlucoseState.emptyPeriod.currentReading)
+        XCTAssertEqual(RootHomeGlucoseState.emptyPeriod.statusMessage, "Ingen målinger i perioden")
+        XCTAssertTrue(RootHomeGlucoseState.isStale(end, now: start))
+    }
+
     func testHomeCalculatorShortcutRequiresConsistentLocalOwnerAndLocalMetricSources() throws {
         let suite = "HomeCalculatorShortcut-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -3691,7 +3784,7 @@ final class RootHomeInteractionTests: XCTestCase {
 
     @MainActor
     func testHomeFoodPhotoAndCalculatorKeepDistinctTouchTargetsAtLargeTextSizes() {
-        let actions = RootHomeEntryActions(openCalculator: {}, openFoodCamera: {}, openMeals: {}, longPressFeedback: {})
+        let actions = RootHomeEntryActions(openCalculator: {}, openFoodCamera: {}, openMeals: {}, openInsulin: {})
         for textSize in [DynamicTypeSize.large, .accessibility3] {
             let host = UIHostingController(rootView: actions.frame(width: 320)
                 .environment(\.dynamicTypeSize, textSize))
@@ -3712,7 +3805,7 @@ final class RootHomeInteractionTests: XCTestCase {
                 func row(_ grams: Int?) -> some View {
                     RootHomeEntryButtons(openCalculator: { XCTFail("Unrequested calculator") },
                         openFoodCamera: { XCTFail("Unrequested camera") },
-                        openMeals: { XCTFail("Unrequested meals") }, longPressFeedback: {},
+                        openMeals: { XCTFail("Unrequested meals") }, openInsulin: {},
                         estimateGrams: grams)
                         .padding(8)
                         .frame(width: 320)
@@ -3756,19 +3849,17 @@ final class RootHomeInteractionTests: XCTestCase {
     }
 
     @MainActor
-    func testHomeCalculatorTapAndHoldSelectDistinctActionsWithoutActingOnCancellation() {
+    func testTabletCalculatorAndCameraHaveIndependentActionsWithoutLongPress() {
         var events = [String]()
         let row = RootHomeLoopView(state: RootHomeLoopState(),
             actions: RootHomeActions(toolbarLongPressActivated: { events.append("haptic") }),
             showsCalculatorShortcut: true, onBolusCalculator: { events.append("calculator") },
             onFoodCamera: { events.append("camera") })
 
-        row.handleCalculatorGesture(.first(false))
-        XCTAssertTrue(events.isEmpty)
-        row.handleCalculatorGesture(.first(true))
-        XCTAssertEqual(events, ["haptic", "camera"])
-        row.handleCalculatorGesture(.second(()))
-        XCTAssertEqual(events, ["haptic", "camera", "calculator"])
+        row.onBolusCalculator()
+        XCTAssertEqual(events, ["calculator"])
+        row.onFoodCamera?()
+        XCTAssertEqual(events, ["calculator", "camera"])
         let host = UIHostingController(rootView: row)
         XCTAssertEqual(host.sizeThatFits(in: CGSize(width: 320, height: 240)).height, 44, accuracy: 0.5)
     }
@@ -4506,6 +4597,8 @@ final class RootHomeNumberFormattingTests: XCTestCase {
             bundle.localizedString(forKey: key, value: nil, table: table)
         }
         XCTAssertEqual(text("ago", table: "HomeView"), "siden")
+        XCTAssertEqual(text("presnooze", table: "HomeView"), "Alarmer og pauser")
+        XCTAssertEqual(text("showHideItemsTitle", table: "HomeView"), "Visning på Hjem")
         XCTAssertEqual(text("common_minutes", table: "Common"), "min")
         XCTAssertEqual(text("common_dismiss", table: "Common"), "Luk")
         XCTAssertEqual(text("common_statistics_low", table: "Common"), "Lavt")
@@ -4967,7 +5060,14 @@ extension RootHomeInteractionTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTAssertTrue(visibleInputs.isSuperset(of: expected), "Expected \(expected), saw \(visibleInputs)")
-        if !startsInLibrary { XCTAssertNil(host.presentedViewController?.presentedViewController) }
+        if !startsInLibrary {
+            XCTAssertNil(host.presentedViewController?.presentedViewController)
+            let content = try XCTUnwrap(host.presentedViewController?.viewIfLoaded)
+            let fields = calculatorTextFields(in: content).filter { $0.window != nil && $0.isEnabled }
+            let insulin = try XCTUnwrap(fields.first { $0.placeholder == "0,0" })
+            let carbs = try XCTUnwrap(fields.first { $0.placeholder == "0" })
+            XCTAssertLessThan(insulin.convert(insulin.bounds, to: content).minY, carbs.convert(carbs.bounds, to: content).minY)
+        }
         XCTAssertTrue(try harness.core.mainManagedObjectContext.fetch(TreatmentEntry.fetchRequest()).isEmpty)
         XCTAssertFalse(harness.core.mainManagedObjectContext.hasChanges)
     }

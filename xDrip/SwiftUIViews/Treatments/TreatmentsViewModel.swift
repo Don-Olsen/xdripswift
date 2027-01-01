@@ -20,6 +20,8 @@ import OSLog
 
     private(set) var mealContinuations: Set<NSManagedObjectID> = []
     // Published with filteredTreatments. The temporary override never changes stored filters.
+    enum DayReadStatus { case waiting, loaded, failed, uncertainWrite }
+    private(set) var dayReadStatus: DayReadStatus = .waiting
     private(set) var hiddenByFilters = 0
     private(set) var showingAllForDay = false
     @Published private(set) var filteredTreatments: [TreatmentSnapshot] = []
@@ -74,11 +76,13 @@ import OSLog
         let carbsSource: String?
         let importsInsulin: Bool
         let importsCarbs: Bool
+        let exportsToNightscout: Bool
         let cutover: TreatmentSourceCutover?
         let invalidCutover: Bool
 
         func hasSameTreatmentSources(as other: Self) -> Bool {
-            sourcePolicy == other.sourcePolicy && insulinSource == other.insulinSource &&
+            sourcePolicy == other.sourcePolicy && exportsToNightscout == other.exportsToNightscout &&
+                insulinSource == other.insulinSource &&
                 carbsSource == other.carbsSource && importsInsulin == other.importsInsulin &&
                 importsCarbs == other.importsCarbs && cutover == other.cutover &&
                 invalidCutover == other.invalidCutover
@@ -101,6 +105,7 @@ import OSLog
             carbsSource = importer.selectedSource(.carbohydrates)?.bundleIdentifier
             importsInsulin = importer.isEnabled(.insulin)
             importsCarbs = importer.isEnabled(.carbohydrates)
+            exportsToNightscout = policy.exportsTreatmentsToNightscout && defaults.nightscoutUrl != nil
             cutover = TreatmentSourceCutover.current()
             invalidCutover = TreatmentSourceCutover.hasInvalidStoredValue()
         }
@@ -144,7 +149,7 @@ import OSLog
     func initializeViewIfNeeded() {
         if didInitializeView {
             let dayChanged = updateSelectedDayIfNeeded()
-            if !dayChanged, let loadedTreatmentRevision,
+            if !dayChanged, !localSaveJournal.hasPendingLog, let loadedTreatmentRevision,
                loadedTreatmentRevision == therapyMetricsManager.treatmentChangeRevision,
                !therapyMetricsManager.hasUncommittedTreatmentChanges,
                snapshotDay == selectedDate, loadedCalendar == calendarProvider(),
@@ -165,9 +170,20 @@ import OSLog
 
     private func reloadDay(reconcile: Bool) {
         updateSelectedDayIfNeeded()
+        // A failed child-context save can still be visible to a fetch on that same
+        // context. Only inspect the reconciled history after reopening the store.
+        if localSaveJournal.hasPendingLog,
+           localSaveJournal.recoveryState(coreDataManager: coreDataManager) == .awaitingRestart {
+            dayReadStatus = .uncertainWrite
+            loadedTreatmentRevision = nil
+            applyFilters()
+            return
+        }
         // The previous snapshots stay immutable until the parent save is durable. A day
         // rollover still filters those snapshots so yesterday's rows cannot appear under today.
         guard !therapyMetricsManager.hasUncommittedTreatmentChanges else {
+            dayReadStatus = .waiting
+            loadedTreatmentRevision = nil
             applyFilters()
             return
         }
@@ -175,6 +191,7 @@ import OSLog
         let revision = therapyMetricsManager.treatmentChangeRevision
         let calendar = calendarProvider()
         guard let fetched = loadTreatments(selectedDate, calendar) else {
+            dayReadStatus = .failed
             loadedTreatmentRevision = nil
             applyFilters()
             return
@@ -219,20 +236,25 @@ import OSLog
                 try coreDataManager.mainManagedObjectContext.obtainPermanentIDs(for: temporaryTreatments)
             }
         } catch {
+            dayReadStatus = .failed
             trace("failed to obtain permanent treatment IDs", log: log, category: ConstantsLog.categoryApplicationDataTreatments, type: .error)
             loadedTreatmentRevision = nil
             applyFilters()
             return
         }
 
-        let snapshots = treatments.map { TreatmentSnapshot(treatmentEntry: $0) }
+        let snapshots = treatments.map {
+            TreatmentSnapshot(treatmentEntry: $0, exportsToNightscout: settings.exportsToNightscout)
+        }
         guard revision == therapyMetricsManager.treatmentChangeRevision,
               !therapyMetricsManager.hasUncommittedTreatmentChanges,
               settings.hasSameTreatmentSources(as: ListSettings()) else {
+            dayReadStatus = .waiting
             loadedTreatmentRevision = nil
             applyFilters()
             return
         }
+        dayReadStatus = .loaded
         daySnapshots = snapshots
         if lastSettings.filters != settings.filters { showingAllForDay = false }
         lastSettings = settings
@@ -267,6 +289,13 @@ import OSLog
 
     /// Data changes must not depend on an incidental defaults write. Ignore glucose-only/status
     /// notifications and wait for the existing durable treatment commit before refreshing rows.
+    func handlePersistenceFailure(in context: AnyObject?) {
+        guard context === coreDataManager.mainManagedObjectContext ||
+                context === coreDataManager.privateManagedObjectContext,
+              localSaveJournal.hasPendingLog else { return }
+        reloadDay(reconcile: false)
+    }
+
     func handleTherapyMetricsChanged() {
         guard didInitializeView || loadedTreatmentRevision != nil,
               loadedTreatmentRevision != therapyMetricsManager.treatmentChangeRevision,
@@ -287,7 +316,7 @@ import OSLog
         selectedDate = calendar.startOfDay(for: min(newDate, now))
         followsCurrentDay = calendar.isDate(selectedDate, inSameDayAs: now)
         updateDayName()
-        if snapshotDay != selectedDate || loadedCalendar != calendar {
+        if dayReadStatus != .loaded || snapshotDay != selectedDate || loadedCalendar != calendar {
             reloadDay(reconcile: false)
         } else {
             applyFilters()
@@ -353,8 +382,11 @@ import OSLog
             deletionFailureMessage = "Behandlingen kunne ikke findes. Genåbn historikken før ny registrering."
             return false
         }
-        let durableMutation = treatmentEntry.treatmentType == .Insulin ||
-            treatmentEntry.treatmentType == .Carbs
+        guard treatment.stillMatchesForDeletion(treatmentEntry) else {
+            deletionFailureMessage = "Behandlingen er ændret eller kan ikke slettes her. Kontrollér Historik igen."
+            return false
+        }
+        let durableMutation = treatmentEntry.treatmentType.requiresProtectedWrite
         if durableMutation && !localSaveJournal.beginMutation(treatmentEntry) {
             let state = localSaveJournal.recoveryState(coreDataManager: coreDataManager)
             deletionFailureMessage = state.message.isEmpty ?
@@ -367,8 +399,7 @@ import OSLog
         treatmentEntry.uploaded = false
         treatmentEntry.modifiedAt = Date()
 
-        let requiresPersistentSave = durableMutation || treatmentEntry.treatmentType == .BasalInjection
-        let saved = requiresPersistentSave ? (localSaveOverride?() ?? coreDataManager.saveChangesSynchronously()) :
+        let saved = durableMutation ? (localSaveOverride?() ?? coreDataManager.saveChangesSynchronously()) :
             coreDataManager.saveChanges()
         guard saved, !durableMutation ||
             localSaveJournal.completeMutationVerified(coreDataManager: coreDataManager,
@@ -378,7 +409,7 @@ import OSLog
             return false
         }
         deletionFailureMessage = nil
-        if durableMutation { HealthKitLocalTherapyWriter.shared.retryPending() }
+        if durableMutation && treatmentEntry.treatmentType != .BasalInjection { HealthKitLocalTherapyWriter.shared.retryPending() }
         if treatmentEntry.treatmentType == .BasalInjection {
             BasalReminderScheduler.shared.refreshAfterTreatmentChange(coreDataManager: coreDataManager)
         }
@@ -505,7 +536,8 @@ import OSLog
         }
         visiblePlans = plans
         if diaryVisible {
-            mealDiary = MealDiaryDay(rows: visibleRows, plans: plans, calendar: calendar)
+            mealDiary = MealDiaryDay(rows: visibleRows, plans: plans, calendar: calendar,
+                                     hasVerifiedDay: dayReadStatus == .loaded)
         } else if mealDiary != nil {
             mealDiary = nil
         }
@@ -614,13 +646,14 @@ struct MealDiaryDay {
     }
 
     let groups: [Group]
-    var carbs: Double { groups.reduce(0) { $0 + $1.carbs } }
+    // nil means the day could not be verified. Only a successful empty read means zero.
+    let carbs: Double?
 
     static func includes(_ row: TreatmentSnapshot, at now: Date) -> Bool {
         row.confirmedMealDuration != nil && row.date <= now && row.rawValue.isFinite && row.rawValue > 0
     }
 
-    init(rows: [TreatmentSnapshot], plans: [String: MealPlanMetadata], calendar: Calendar) {
+    init(rows: [TreatmentSnapshot], plans: [String: MealPlanMetadata], calendar: Calendar, hasVerifiedDay: Bool = true) {
         var byCategory: [MealDiaryCategory: [Item]] = [:]
         for row in rows.sorted(by: { $0.date < $1.date }) {
             let plan = row.localTreatmentUUID.flatMap { plans[$0] }
@@ -635,6 +668,13 @@ struct MealDiaryDay {
         groups = MealDiaryCategory.allCases.compactMap { category in
             byCategory[category].map { Group(id: category, items: $0) }
         }
+        carbs = hasVerifiedDay ? groups.reduce(0) { $0 + $1.carbs } : nil
+    }
+}
+
+extension TreatmentType {
+    var requiresProtectedWrite: Bool {
+        self == .Insulin || self == .Carbs || self == .BasalInjection
     }
 }
 
@@ -654,6 +694,34 @@ struct TreatmentSnapshot: Hashable {
     let mealKind: TreatmentMealKind
     let confirmedMealDuration: Double?
     let deletionMayLeaveHealthCopy: Bool
+    let awaitingNightscout: Bool
+    private let modifiedAt: Date?
+    var requiresDeletionConfirmation: Bool {
+        treatmentType.requiresProtectedWrite || treatmentType == .Basal || treatmentType == .AutomaticBasal
+    }
+    var deletionDescription: String {
+        let amount = [valueText, unitText].compactMap { $0 }.joined(separator: " ")
+        let summary = "\(treatmentType.asString()) · \(amount) · \(date.toStringInUserLocale(timeStyle: .short, dateStyle: .short))"
+        if deletionMayLeaveHealthCopy {
+            return summary + "\nEn tidligere eksporteret kopi fjernes fra Sundhed, når der er adgang."
+        }
+        return summary
+    }
+
+    /// The row may have changed while a confirmation was open, including through sync.
+    func stillMatchesForDeletion(_ entry: TreatmentEntry) -> Bool {
+        entry.objectID == objectID && matchesValues(of: entry)
+    }
+
+    /// The editor retains the actual object even if the store promotes its temporary ID.
+    func matchesValues(of entry: TreatmentEntry) -> Bool {
+        !entry.isDeleted && !entry.treatmentdeleted && !entry.isHealthKitImported &&
+            entry.localTreatmentUUID == localTreatmentUUID &&
+            entry.treatmentType == treatmentType && entry.date == date && entry.value == rawValue &&
+            entry.valueSecondary == valueSecondary && entry.modifiedAt == modifiedAt && entry.notes == notes &&
+            entry.isPlannedMeal == isPlannedMeal && entry.isCancelledMeal == isCancelledMeal
+    }
+
     var mealName: String?
     var mealThumbnail: Data?
     var canNameMeal: Bool {
@@ -662,6 +730,14 @@ struct TreatmentSnapshot: Hashable {
     }
 
     init(treatmentEntry: TreatmentEntry) {
+        self.init(treatmentEntry: treatmentEntry, exportsToNightscout: false)
+    }
+
+    init(treatmentEntry: TreatmentEntry, exportsToNightscout: Bool) {
+        modifiedAt = treatmentEntry.modifiedAt
+        awaitingNightscout = exportsToNightscout && treatmentEntry.isAppLocalTreatment &&
+            treatmentEntry.permitsNightscoutExport && !treatmentEntry.uploaded &&
+            !treatmentEntry.treatmentdeleted && !treatmentEntry.hasChanges
         objectID = treatmentEntry.objectID
         date = treatmentEntry.date
         treatmentType = treatmentEntry.treatmentType

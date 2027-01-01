@@ -645,6 +645,191 @@ final class BasalInjectionTests: XCTestCase {
     }
 
     /// Keep tests isolated from the simulator's saved treatment and sync preferences.
+    @MainActor func testSingleEditorInsertSurvivesRepeatedTapsAndBothSQLiteSaveFailures() throws {
+        enum Phase: CaseIterable { case success, childFailure, parentFailure, parentFailureNoCommit }
+        try withRestoredDefaults {
+            UserDefaults.standard.nightscoutEnabled = false
+            for type in [TreatmentType.BasalInjection, .Insulin, .Carbs] {
+                for phase in Phase.allCases {
+                    let description = "\(type) / \(phase)"
+                    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    defer { try? FileManager.default.removeItem(at: directory) }
+                    let url = directory.appendingPathComponent("synthetic.sqlite")
+                    let core = try CoreDataManager(testModelName: ConstantsCoreData.modelName, persistentStoreURL: url)
+                    let journal = PenDoseLogJournal(directory: directory, processToken: "before")
+                    let metadata = MealPlanMetadataStore(directory: directory)
+                    let draft = TreatmentEditorViewModel(coreDataManager: core, treatmentToEdit: nil,
+                        initialType: type, localSaveJournal: journal, mealMetadataStore: metadata)
+                    draft.enteredValue = "2"
+                    draft.enteredInsulinDescription = "Test"
+                    // A missing required property gives a real validation failure in exactly one context.
+                    let badContext = phase == .childFailure ? core.mainManagedObjectContext : core.privateManagedObjectContext
+                    if phase != .success {
+                        badContext.performAndWait {
+                            _ = NSEntityDescription.insertNewObject(forEntityName: "BatteryHistorySample", into: badContext)
+                        }
+                    }
+                    XCTAssertTrue(draft.canSaveTreatment, description)
+                    XCTAssertEqual(draft.saveTreatment(), phase == .success, description)
+                    XCTAssertFalse(draft.canSaveTreatment, description)
+                    XCTAssertEqual(draft.alertMessage != nil, phase != .success, description)
+                    if phase != .success {
+                        XCTAssertEqual(journal.recoveryState(coreDataManager: core), .awaitingRestart, description)
+                        let list = TreatmentsViewModel(coreDataManager: core, localSaveJournal: journal,
+                            therapyMetricsManager: TherapyMetricsManager(), reconcileReminders: {})
+                        list.handlePersistenceFailure(in: badContext)
+                        list.showMealDiary(true)
+                        XCTAssertEqual(list.dayReadStatus, .uncertainWrite)
+                        XCTAssertNil(list.mealDiary?.carbs)
+                        badContext.performAndWait {
+                            for invalid in badContext.insertedObjects where invalid.entity.name == "BatteryHistorySample" {
+                                badContext.delete(invalid)
+                            }
+                        }
+                        let retry = TreatmentEditorViewModel(coreDataManager: core, treatmentToEdit: nil,
+                            initialType: type, localSaveJournal: journal, mealMetadataStore: metadata)
+                        retry.enteredValue = "2"
+                        retry.enteredInsulinDescription = "Test"
+                        XCTAssertFalse(retry.canSaveTreatment, description)
+                        XCTAssertFalse(retry.saveTreatment(), description)
+                    }
+                    for _ in 0..<4 { XCTAssertFalse(draft.saveTreatment(), description) }
+                    // A later unrelated save may still commit the uncertain row.
+                    if phase != .parentFailureNoCommit { XCTAssertTrue(core.saveChangesSynchronously()) }
+                    try core.disconnectPersistentStoresForTesting()
+
+                    let after = PenDoseLogJournal(directory: directory, processToken: "after")
+                    if phase != .success {
+                        XCTAssertEqual(after.recoveryState(coreDataManager: core), .partialOrUnreadable,
+                                       "A disconnected store must never be treated as an empty one")
+                    }
+                    let reopened = try CoreDataManager(testModelName: ConstantsCoreData.modelName, persistentStoreURL: url)
+                    let rows = try reopened.mainManagedObjectContext.fetch(TreatmentEntry.fetchRequest())
+                    if phase == .parentFailureNoCommit {
+                        XCTAssertTrue(rows.isEmpty, description)
+                        XCTAssertEqual(after.recoveryState(coreDataManager: reopened),
+                            type == .BasalInjection ? .noLocalBasalEntry : .noLocalEntryHealthUncertain, description)
+                    } else {
+                        XCTAssertEqual(rows.map(\.treatmentType), [type], description)
+                        XCTAssertEqual(rows.map(\.value), [2], description)
+                        XCTAssertNotNil(rows.first?.localTreatmentUUID, description)
+                        if type == .BasalInjection { XCTAssertNil(rows.first?.healthKitSyncVersion) }
+                        XCTAssertEqual(after.recoveryState(coreDataManager: reopened),
+                                       phase == .success ? .ready : .foundPriorEntry, description)
+                    }
+                    if phase != .success {
+                        let review = TreatmentEditorViewModel(coreDataManager: reopened, treatmentToEdit: nil,
+                            initialType: type, localSaveJournal: after, mealMetadataStore: metadata)
+                        review.enteredValue = "2"
+                        review.enteredInsulinDescription = "Test"
+                        XCTAssertFalse(review.canSaveTreatment, description)
+                        XCTAssertFalse(review.saveTreatment(), description)
+                        review.acknowledgePreviouslyFoundTreatment()
+                        XCTAssertTrue(review.canSaveTreatment, description)
+                        XCTAssertFalse(after.hasPendingLog, description)
+                    }
+                    try reopened.disconnectPersistentStoresForTesting()
+                }
+            }
+        }
+    }
+
+    @MainActor func testHistoryCannotDeleteBasalAfterDurationOnlySyncWhileConfirming() {
+        withRestoredDefaults {
+            UserDefaults.standard.nightscoutEnabled = false
+            let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+            let list = TreatmentsViewModel(coreDataManager: core)
+            for type in [TreatmentType.Basal, .AutomaticBasal] {
+                let row = TreatmentEntry(date: date, value: 1, valueSecondary: 30, treatmentType: type,
+                    nightscoutEventType: "Temp Basal", enteredBy: "Test", nsManagedObjectContext: core.mainManagedObjectContext)
+                XCTAssertTrue(core.saveChangesSynchronously())
+                let shown = TreatmentSnapshot(treatmentEntry: row)
+                XCTAssertTrue(shown.requiresDeletionConfirmation)
+                XCTAssertTrue(shown.stillMatchesForDeletion(row))
+                // Nightscout can update only the duration without changing modifiedAt.
+                row.valueSecondary = 60
+                XCTAssertTrue(core.saveChangesSynchronously())
+                XCTAssertFalse(list.deleteTreatment(shown))
+                XCTAssertFalse(row.treatmentdeleted)
+                XCTAssertNotNil(list.deletionFailureMessage)
+                XCTAssertTrue(TreatmentSnapshot(treatmentEntry: row).stillMatchesForDeletion(row))
+            }
+        }
+    }
+
+    @MainActor func testProtectedDeletionRejectsChangedRowsEvenWithoutHealthExport() throws {
+        try withRestoredDefaults { try verifyProtectedDeletion() }
+    }
+
+    @MainActor private func verifyProtectedDeletion() throws {
+        UserDefaults.standard.nightscoutEnabled = false
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let journal = PenDoseLogJournal(directory: directory)
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let list = TreatmentsViewModel(coreDataManager: core, localSaveJournal: journal)
+        for type in [TreatmentType.Insulin, .Carbs, .BasalInjection] {
+            let entry = TreatmentEntry(date: date, value: 2, treatmentType: type, nightscoutEventType: nil,
+                enteredBy: "Test", nsManagedObjectContext: core.mainManagedObjectContext)
+            XCTAssertTrue(core.saveChangesSynchronously())
+            let shown = TreatmentSnapshot(treatmentEntry: entry)
+            let editor = TreatmentEditorViewModel(coreDataManager: core, treatmentToEdit: entry, localSaveJournal: journal)
+            XCTAssertTrue(shown.requiresDeletionConfirmation)
+            XCTAssertTrue(editor.requiresDeletionConfirmation)
+            XCTAssertFalse(shown.deletionMayLeaveHealthCopy)
+            XCTAssertFalse(shown.deletionDescription.contains("Sundhed"))
+            entry.value = 3
+            XCTAssertTrue(core.saveChangesSynchronously())
+            XCTAssertFalse(list.deleteTreatment(shown))
+            XCTAssertFalse(editor.deleteTreatment())
+            XCTAssertNotNil(editor.alertMessage)
+            XCTAssertFalse(entry.treatmentdeleted)
+            XCTAssertFalse(journal.hasPendingLog)
+            editor.enteredValue = "4"
+            editor.enteredInsulinDescription = "Test"
+            XCTAssertFalse(editor.saveTreatment())
+            XCTAssertEqual(entry.value, 3)
+            let current = TreatmentEditorViewModel(coreDataManager: core, treatmentToEdit: entry, localSaveJournal: journal,
+                mealMetadataStore: MealPlanMetadataStore(directory: directory))
+            current.enteredValue = "4"
+            current.enteredInsulinDescription = "Test"
+            XCTAssertTrue(current.saveTreatment())
+            XCTAssertFalse(current.saveTreatment())
+            XCTAssertEqual(entry.value, 4)
+            XCTAssertFalse(journal.hasPendingLog)
+        }
+    }
+
+    @MainActor func testNightscoutStatusReflectsDurableLocalOutboxOnly() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let row = TreatmentEntry(date: date, value: 12, treatmentType: .Carbs, nightscoutEventType: nil,
+            enteredBy: "Test", nsManagedObjectContext: core.mainManagedObjectContext)
+        row.localTreatmentUUID = UUID().uuidString
+        func pending(_ enabled: Bool = true) -> Bool {
+            TreatmentSnapshot(treatmentEntry: row, exportsToNightscout: enabled).awaitingNightscout
+        }
+        XCTAssertFalse(pending(), "A draft is not a saved row")
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertFalse(pending(false))
+        XCTAssertTrue(pending())
+        row.uploaded = true
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertFalse(pending())
+        row.uploaded = false
+        row.plannedMealStateRaw = TreatmentMealState.planned.rawValue
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertFalse(pending())
+        row.plannedMealStateRaw = TreatmentMealState.confirmed.rawValue
+        row.watchSourceUUID = UUID().uuidString
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertFalse(pending())
+        row.watchSourceUUID = nil
+        row.healthKitSampleUUID = UUID().uuidString
+        XCTAssertTrue(core.saveChangesSynchronously())
+        XCTAssertFalse(pending())
+    }
+
     @MainActor private func withRestoredDefaults(_ body: () throws -> Void) rethrows {
         let defaults = UserDefaults.standard
         let keys = ["nightscoutEnabled", "lastBasalInjectionUnits", "lastBasalInjectionInsulinDescription", "showBasalInjectionTreatmentsInList", "showNoteTreatmentsInList", "timeStampLatestNightscoutSyncRequest", "nightscoutSyncRequired"]

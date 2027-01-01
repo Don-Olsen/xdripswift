@@ -3894,6 +3894,52 @@ final class TreatmentListRefreshTests: XCTestCase {
         }
     }
 
+    @MainActor func testDiaryFailedReadNeverReportsZeroOrAnOutdatedTotalAndRetryRestoresIt() throws {
+        try withListDefaults {
+            let calendar = dayCalendar()
+            var now = dayDate(7, hour: 23, minute: 59, calendar: calendar)
+            let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+            let meal = TreatmentEntry(date: now.addingTimeInterval(-120), value: 24, treatmentType: .Carbs,
+                nightscoutEventType: nil, enteredBy: "Test", nsManagedObjectContext: core.mainManagedObjectContext)
+            meal.localTreatmentUUID = UUID().uuidString
+            XCTAssertTrue(core.saveChangesSynchronously())
+            var readable = false
+            let list = TreatmentsViewModel(coreDataManager: core, therapyMetricsManager: TherapyMetricsManager(),
+                clock: { now }, calendarProvider: { calendar },
+                loadTreatments: { readable ? [meal] : nil }, reconcileReminders: {})
+            list.initializeViewIfNeeded()
+            list.showMealDiary(true)
+            XCTAssertEqual(list.dayReadStatus, .failed)
+            XCTAssertNil(list.mealDiary?.carbs)
+            readable = true
+            list.reloadTreatments()
+            XCTAssertEqual(list.dayReadStatus, .loaded)
+            XCTAssertEqual(list.mealDiary?.carbs, 24)
+            let previous = try XCTUnwrap(list.mealDiary?.groups.first?.items.first)
+            readable = false
+            list.reloadTreatments()
+            XCTAssertEqual(list.dayReadStatus, .failed)
+            XCTAssertNil(list.mealDiary?.carbs)
+            XCTAssertNil(list.diaryEntryForReuse(previous))
+            now = now.addingTimeInterval(120)
+            list.reloadTreatments()
+            XCTAssertEqual(list.dayReadStatus, .failed)
+            XCTAssertNil(list.mealDiary?.carbs)
+            XCTAssertTrue(list.mealDiary?.groups.isEmpty == true)
+            readable = true
+            list.reloadTreatments()
+            XCTAssertEqual(list.dayReadStatus, .loaded)
+            XCTAssertEqual(list.mealDiary?.carbs, 0)
+            try core.disconnectPersistentStoresForTesting()
+            let disconnected = TreatmentsViewModel(coreDataManager: core,
+                therapyMetricsManager: TherapyMetricsManager(), reconcileReminders: {})
+            disconnected.initializeViewIfNeeded()
+            disconnected.showMealDiary(true)
+            XCTAssertEqual(disconnected.dayReadStatus, .failed)
+            XCTAssertNil(disconnected.mealDiary?.carbs)
+        }
+    }
+
     @MainActor func testMidnightReadFailureKeepsDayFilterAndRetriesTheLoad() throws {
         try withListDefaults {
             let calendar = dayCalendar()
@@ -3919,12 +3965,13 @@ final class TreatmentListRefreshTests: XCTestCase {
             // Failed reads retain the snapshots, not yesterday's displayed day.
             list.selectedDateChanged(yesterday.date)
             XCTAssertEqual(list.filteredTreatments.map(\.rawValue), [2])
-            list.initializeViewIfNeeded()
-            XCTAssertEqual(loads, 3, "A failed load must still retry on the historical day")
+            XCTAssertEqual(loads, 3, "A failed load must immediately retry when selecting a cached day")
+            XCTAssertEqual(list.dayReadStatus, .failed)
             readable = true
             list.initializeViewIfNeeded()
             list.initializeViewIfNeeded()
             XCTAssertEqual(loads, 4)
+            XCTAssertEqual(list.dayReadStatus, .loaded)
         }
     }
 

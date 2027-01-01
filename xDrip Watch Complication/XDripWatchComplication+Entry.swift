@@ -47,7 +47,7 @@ extension XDripWatchComplication.Entry {
         var bgReadingDate: Date?
         var hasRecentReading: Bool {
             guard !keepAliveIsDisabled, bgValueInMgDl != nil, let bgReadingDate else { return false }
-            return (readingSource ?? .phone).isCurrent(measuredAt: bgReadingDate, at: referenceDate) &&
+            return (readingSource ?? .phone).canPresent(measuredAt: bgReadingDate, at: referenceDate) &&
                 referenceDate <= (readingExpiresAt ?? .distantFuture)
         }
                 
@@ -81,6 +81,7 @@ extension XDripWatchComplication.Entry {
 
         var sourceAndAgeText: Text {
             guard let bgReadingDate else { return Text("Ingen data") }
+            guard bgReadingDate <= referenceDate else { return Text("Tjek tidspunkt") }
             return Text("\(sourceDescription) · ") + Text(bgReadingDate, style: .relative) +
                 Text(hasRecentReading ? "" : " · gammel")
         }
@@ -149,14 +150,16 @@ extension XDripWatchComplication.Entry {
         }
         
         func deltaChangeStringInUserChosenUnit() -> String {
-            guard hasRecentReading else { return "" }
+            guard hasRecentReading, let bgReadingDate,
+                  (readingSource ?? .phone).showsColor(measuredAt: bgReadingDate, at: referenceDate) else { return "" }
             return WatchGlucoseDelta.formatted(deltaValueInUserUnit, isMgDl: isMgDl) ?? ""
         }
 
         ///  returns a string holding the trend arrow
         /// - Returns: trend arrow string (i.e.  "↑")
         func trendArrow() -> String {
-            guard hasRecentReading else { return "" }
+            guard hasRecentReading, let bgReadingDate,
+                  (readingSource ?? .phone).showsColor(measuredAt: bgReadingDate, at: referenceDate) else { return "" }
 
             switch slopeOrdinal {
             case 7:

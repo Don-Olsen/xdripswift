@@ -221,6 +221,61 @@ final class WidgetPresentationTests: XCTestCase {
         XCTAssertEqual(state.keepAliveDisabledMessage, message, file: file, line: line)
     }
 
+    @MainActor func testDeltaRequiresComparableSourceReadingsAndRetainsGenuineZero() throws {
+        let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let context = core.mainManagedObjectContext
+        let sensor = Sensor(startDate: date.addingTimeInterval(-3600), nsManagedObjectContext: context)
+        func reading(_ secondsAgo: Double) -> BgReading {
+            let row = BgReading(timeStamp: date.addingTimeInterval(-secondsAgo),
+                sensor: sensor, calibration: nil, rawData: 120, deviceName: "Synthetic widget",
+                nsManagedObjectContext: context)
+            row.calculatedValue = 120
+            return row
+        }
+        let latest = reading(0)
+        let previous = reading(300)
+        for units in [true, false] {
+            XCTAssertNil(WidgetTimelinePublication.displayDelta([latest], isMgDl: units))
+            XCTAssertNil(WidgetTimelinePublication.displayDelta([latest, latest], isMgDl: units))
+            XCTAssertNil(WidgetTimelinePublication.displayDelta([latest, reading(1800)], isMgDl: units))
+            XCTAssertEqual(WidgetTimelinePublication.displayDelta([latest, previous], isMgDl: units), 0)
+        }
+        latest.calculatedValue = 126
+        XCTAssertEqual(WidgetTimelinePublication.displayDelta([latest, previous], isMgDl: true), 6)
+        XCTAssertEqual(try XCTUnwrap(WidgetTimelinePublication.displayDelta([latest, previous], isMgDl: false)),
+                       0.3, accuracy: 0.0001)
+    }
+
+    func testLegacySingleReadingZeroIsUnknownAndCurrentPayloadRetainsDeltaEvidence() throws {
+        let store = defaults()
+        let provider = provider(store)
+        var data = payload()
+        data.deltaValueInUserUnit = 0
+        try save(data, to: store)
+        XCTAssertEqual(provider.snapshot(isPreview: false).widgetState.deltaChangeStringInUserChosenUnit(at: date), "+0")
+        data.bgReadingValues = [126]
+        data.bgReadingDatesAsDouble = [date.timeIntervalSince1970]
+        try save(data, to: store)
+        XCTAssertEqual(provider.snapshot(isPreview: false).widgetState.deltaChangeStringInUserChosenUnit(at: date), "-")
+        data.hasDelta = true // The previous reading was not shown on the downsampled chart.
+        try save(data, to: store)
+        XCTAssertEqual(provider.snapshot(isPreview: false).widgetState.deltaChangeStringInUserChosenUnit(at: date), "+0")
+        data.hasDelta = false
+        try save(data, to: store)
+        XCTAssertEqual(provider.snapshot(isPreview: false).widgetState.deltaChangeStringInUserChosenUnit(at: date), "-")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(data)) as? [String: Any])
+        XCTAssertEqual(object["deltaValueInUserUnit"] as? Double, 0)
+    }
+
+    func testFutureWidgetDoesNotPublishNumberTrendOrHistory() throws {
+        let store = defaults()
+        try save(payload(), to: store)
+        let early = provider(store, at: date.addingTimeInterval(-1))
+        assertEmpty(early.snapshot(isPreview: false))
+        XCTAssertEqual(early.timeline().entries.count, 1)
+        XCTAssertEqual(provider(store).snapshot(isPreview: false).widgetState.bgReadingDate, date)
+    }
+
     func testPreviewUsesSampleButRealSnapshotUsesOnlyStoredPayload() throws {
         let defaults = defaults()
         let data = payload(isMgDl: false)
@@ -301,8 +356,8 @@ final class WidgetPresentationTests: XCTestCase {
         XCTAssertEqual(stale.widgetState.bgValueStringInUserChosenUnit(at: stale.date), "126")
         XCTAssertEqual(stale.widgetState.bgTextColor(at: stale.date), .colorTertiary)
         XCTAssertEqual(stale.widgetState.deltaChangeTextColor(at: stale.date), .colorTertiary)
-        XCTAssertEqual(stale.widgetState.deltaChangeStringInUserChosenUnit(at: stale.date), "+6")
-        XCTAssertEqual(stale.widgetState.trendArrow(at: stale.date), "↗")
+        XCTAssertEqual(stale.widgetState.deltaChangeStringInUserChosenUnit(at: stale.date), "-")
+        XCTAssertEqual(stale.widgetState.trendArrow(at: stale.date), "")
         XCTAssertEqual(stale.widgetState.gaugeModel(at: stale.date).gaugeColor, .colorTertiary)
         XCTAssertTrue(stale.widgetState.gaugeModel(at: stale.date).gaugeGradient.stops.allSatisfy { $0.color == .colorTertiary })
 

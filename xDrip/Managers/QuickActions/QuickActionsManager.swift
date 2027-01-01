@@ -17,6 +17,7 @@ private let calculatorShortcutLog = OSLog(subsystem: ConstantsLog.subSystem,
 enum QuickActionType: String, Equatable {
     case penCalculator = "penCalculator"
     case silentAlarms = "silentAlarms"
+    case endSilentAlarms = "endSilentAlarms"
     case speakReadings = "speakReadings"
     case stopSpeakingReadings = "stopSpeakingReadings"
     
@@ -24,7 +25,7 @@ enum QuickActionType: String, Equatable {
     private var localizedTitle: String {
         switch self {
             case .penCalculator: return Texts_QuickActions.penCalculator
-            case .silentAlarms: return Texts_QuickActions.silentAlarms
+            case .silentAlarms, .endSilentAlarms: return Texts_QuickActions.silentAlarms
             case .speakReadings: return Texts_QuickActions.speakReadings
             case .stopSpeakingReadings: return Texts_QuickActions.stopSpeakingReadings
         }
@@ -35,6 +36,7 @@ enum QuickActionType: String, Equatable {
         switch self {
             case .penCalculator: return "plus.circle.fill"
             case .silentAlarms: return silenceIsActive ? "bell.fill" : "bell.slash.fill"
+            case .endSilentAlarms: return "bell.fill"
             case .speakReadings: return "speaker.wave.2"
             case .stopSpeakingReadings: return "speaker.slash"
         }
@@ -45,9 +47,16 @@ enum QuickActionType: String, Equatable {
         shortcutItem(silenceIsActive: false)
     }
 
+    func displayedAction(silenceIsActive: Bool) -> Self {
+        self == .silentAlarms && silenceIsActive ? .endSilentAlarms : self
+    }
+
     func shortcutItem(silenceIsActive: Bool) -> UIApplicationShortcutItem {
-        UIApplicationShortcutItem(type: rawValue, localizedTitle: localizedTitle,
-            localizedSubtitle: nil, icon: .init(systemImageName: iconSystemName(silenceIsActive: silenceIsActive)))
+        let action = displayedAction(silenceIsActive: silenceIsActive)
+        let subtitle = action == .endSilentAlarms ? "Afslut fælles pause" :
+            (action == .silentAlarms ? AlarmPauseScope.group : nil)
+        return UIApplicationShortcutItem(type: action.rawValue, localizedTitle: localizedTitle,
+            localizedSubtitle: subtitle, icon: .init(systemImageName: iconSystemName(silenceIsActive: silenceIsActive)))
     }
 }
 
@@ -145,7 +154,8 @@ enum QuickActionType: String, Equatable {
         let actions = Self.availableActions(calculatorVisible: calculatorIsVisible(),
                                             speakReadings: UserDefaults.standard.speakReadings)
         let silenceIsActive = SelectiveAlarmSilence.isActive(defaults: silenceDefaults)
-        guard UIApplication.shared.shortcutItems?.map(\.type) != actions.map(\.rawValue)
+        let types = actions.map { $0.displayedAction(silenceIsActive: silenceIsActive).rawValue }
+        guard UIApplication.shared.shortcutItems?.map(\.type) != types
                 || publishedSilenceIsActive != silenceIsActive else { return }
         UIApplication.shared.shortcutItems = actions.map { $0.shortcutItem(silenceIsActive: silenceIsActive) }
         publishedSilenceIsActive = silenceIsActive
@@ -171,9 +181,18 @@ enum QuickActionType: String, Equatable {
                 trace("calculator shortcut queued", log: calculatorShortcutLog,
                     category: ConstantsLog.categoryAppDelegate, type: .info)
             case .silentAlarms:
-                // Persist immediately, including a cold start before Home or its dependencies exist.
-                // The label remains Pause for valgte alarmer; a second explicit tap ends this pause only.
-                SelectiveAlarmSilence.toggle(defaults: silenceDefaults)
+                // iOS can deliver an old shortcut after expiry or during a cold start.
+                // Perform the displayed action only, never its opposite.
+                let now = Date()
+                if !SelectiveAlarmSilence.isActive(at: now, defaults: silenceDefaults) {
+                    let minutes = SelectiveAlarmSilence.durationMinutes(defaults: silenceDefaults)
+                    SelectiveAlarmSilence.start(until: now.addingTimeInterval(Double(minutes) * 60),
+                                                at: now, defaults: silenceDefaults)
+                }
+            case .endSilentAlarms:
+                if SelectiveAlarmSilence.isActive(defaults: silenceDefaults) {
+                    SelectiveAlarmSilence.end(defaults: silenceDefaults)
+                }
             case .speakReadings:
                 UserDefaults.standard.speakReadings = true
             case .stopSpeakingReadings:

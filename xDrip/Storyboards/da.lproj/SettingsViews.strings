@@ -56,7 +56,7 @@
 "settingsviews_row_alert_types" = "Lyd og vibration";
 "settingsviews_row_alerts" = "Grænser og tidsplaner";
 "settingsviews_volume_tests_section_title" = "Test alarmvolumen";
-"settingsviews_alert_types_section_footer" = "Indstil lyd, vibration, snooze og tilsidesættelse af lydløs tilstand for hver alarmtype.";
+"settingsviews_alert_types_section_footer" = "Vælg lyd, vibration og pause for hver alarmtype. Du kan også vælge, om alarmen må tilsidesætte lydløs.";
 "settingsviews_alerts_section_footer" = "Vælg, hvornår du får besked, og indstil Måltidsro, Pause for valgte alarmer og Højt om lidt.";
 "settingsviews_sectiontitlehealthkit" = "Apple Health";
 "settingsviews_healthkit" = "Skriv til Apple Health";
@@ -108,8 +108,8 @@
 "emailNotConfigured" = "You must configure an e-mail account on your iOS device.";
 "emailbodyText" = "Problem Description: ";
 "failedToSendEmail" = "Failed to Send Email";
-"volumeTestSoundPlayerExplanation" = "An alarm sound is now being played with the same volume that will be used for an Alarm Type with 'Override Mute' = On\n\n(Used for all alarms except Missed Reading alerts which always use the iOS volume.)\n\nChange the volume with the volume buttons and press OK when done.";
-"volumeTestiOSSoundExplanation" = "An alarm sound is now being played with the same volume that will be used for an Alarm Type with 'Override Mute' = Off\n\n(Also used always for Missed Reading alarms which use the iOS volume.)\n\nPress one of the volume buttons to stop the sound, then change the volume with the volume buttons to the desired volume and test again.";
+"volumeTestSoundPlayerExplanation" = "Du hører lydstyrken for alarmer, der tilsidesætter lydløs. Manglende målinger bruger altid iOS-lydstyrken. Juster med lydstyrkeknapperne, og tryk på OK.";
+"volumeTestiOSSoundExplanation" = "Du hører iOS-lydstyrken, der også bruges ved manglende målinger. Tryk på en lydstyrkeknap for at stoppe lyden. Juster lydstyrken, og prøv igen.";
 "volumeTestSoundPlayer" = "Når lydløs tilstand er slået til";
 "volumeTestiOSSound" = "Når lydløs tilstand er slået fra";
 "debugLevel" = "Include Debug Level";

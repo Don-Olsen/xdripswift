@@ -156,6 +156,11 @@ import UIKit
                     Image(systemName: "camera").font(.largeTitle)
                     Text(state == .denied ? "Kameraadgang er slået fra" : "Kameraet er ikke tilgængeligt")
                         .font(.headline)
+                    if state == .denied && AVCaptureDevice.authorizationStatus(for: .video) == .denied {
+                        Button(Texts_HomeView.openSettings) {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                        }.buttonStyle(.bordered)
+                    }
                     photoPicker.buttonStyle(.borderedProminent).controlSize(.large)
                         #if DEBUG
                         .disabled(FoodDepthTrial.enabled)

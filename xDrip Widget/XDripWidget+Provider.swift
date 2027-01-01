@@ -34,7 +34,19 @@ extension XDripWidget {
 
         func snapshot(isPreview: Bool) -> Entry {
             let date = currentDate()
-            return isPreview ? .placeholder(at: date) : Entry(date: date, widgetState: getWidgetStateFromSharedUserDefaults())
+            if isPreview { return .placeholder(at: date) }
+            var state = getWidgetStateFromSharedUserDefaults()
+            if let newest = state.bgReadingDate, newest > date {
+                // Keep unrelated therapy and configuration. Do not claim a future
+                // reading is current or publish its trend on later timeline entries.
+                state.bgReadingDate = nil
+                state.bgValueInMgDl = nil
+                state.bgReadingValues = []
+                state.bgReadingDates = []
+                state.deltaValueInUserUnit = nil
+                state.slopeOrdinal = 0
+            }
+            return Entry(date: date, widgetState: state)
         }
 
         func timeline(isPreview: Bool = false) -> Timeline<Entry> {
@@ -80,7 +92,7 @@ extension XDripWidget.Provider {
         guard data.bgReadingValues.count == data.bgReadingDatesAsDouble.count else { return emptyState }
         let bgReadingDates = data.bgReadingDatesAsDouble.map { Date(timeIntervalSince1970: $0) }
         return Entry.WidgetState(bgReadingValues: data.bgReadingValues, bgReadingDates: bgReadingDates,
-            isMgDl: data.isMgDl, slopeOrdinal: data.slopeOrdinal, deltaValueInUserUnit: data.deltaValueInUserUnit,
+            isMgDl: data.isMgDl, slopeOrdinal: data.slopeOrdinal, deltaValueInUserUnit: data.displayDelta,
             urgentLowLimitInMgDl: data.urgentLowLimitInMgDl, lowLimitInMgDl: data.lowLimitInMgDl,
             highLimitInMgDl: data.highLimitInMgDl, urgentHighLimitInMgDl: data.urgentHighLimitInMgDl,
             dataSourceDescription: data.dataSourceDescription, followerPatientName: data.followerPatientName,

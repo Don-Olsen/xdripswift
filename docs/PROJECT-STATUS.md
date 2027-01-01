@@ -1,3 +1,17 @@
+## Gennemgang efter 4423 · 1. januar 2027
+
+- Tre fejl blev genskabt og rettet. En usikker gemning af basal kan ikke gentages med et ekstra tryk. Brugeren får besked om at kontrollere historikken. Ved overdragelse af en individuel pause af Lav er Meget lav fortsat aktiv. Ved en læsefejl viser maddagbogen en fejl og mulighed for at prøve igen, uden et gammelt tal eller en forkert total på 0 g.
+- Appen beskytter også mod dobbelte bolus- og måltidsregistreringer og utilsigtet sletning. Ved et mistet svar fra Nightscout kontrolleres serveren før en eventuel gentagelse. Hvis serveren fortsat skjuler en allerede gemt post ved begge kontroller, kan dubletter på serveren ikke udelukkes. Køen til Sundhed kontrolleres igen ved en samtidig ændring under en tom læsning.
+- Fælles alarmpause viser omfanget og bevarer individuelle frister. Måltidsro starter med valg af varighed. Ved annullering forbliver den slået fra. Alarmer kan prøves på telefon og ur hver for sig. Planlægning, levering og en mærkbar vibration skal vurderes hver for sig.
+- Ampulpåmindelsen har to niveauer. En ekstra ampul i tasken ændrer hverken restmængden eller næste niveau. Insulin viser indtastningen først efter måling og advarsler. Kamera har sin egen knap. Madfoto viser portion og kulhydrat hver for sig og tillader nyt portionsvalg efter annullering. Hjem har en genvej til første sensor og skelner tomme perioder fra en aktuel måling. Siri skelner ukendt tendens fra stabil.
+- Ingen ændringer i doseringsformler, insulinprofiler, alarmgrænser, kliniske modeller eller Bluetooth-protokol.
+
+### Kontrol før versionsvalg
+
+- 2.746 XCTest, 296 Python-kontroller og 144 Node-test bestod sammen med simulatorbuilds til iPhone og Watch. Otte kombinationer af klient, adapter og serverlogik blev afprøvet med simulerede svar. Test med isolerede SQLite-lagre omfattede gentagne tryk, fejl i begge gemmetrin og genåbning for basal, bolus og kulhydrat.
+- Simulatorforløb omfattede opgradering fra 4423 med tom testdatabase, ny installation, stor tekst, mørk visning og afvist adgang til notifikationer. Urets simulator blev parret og appen startet. Ved portionsvalg efter annullering gav en halv flaske i en eksisterende kladde korrekt resultat ved både Erstat og Læg til. Ingen behandling blev gemt.
+- Opdatér begge enheder før fysisk alarmtest. Et ur med 4423 kan gentage en almindelig Lav eller Høj ved en individuel pause på den nyere telefon. Fysisk overdragelse, oplevet vibration, ampulvarsler i daglig brug, batteri, Bluetooth, NFC, kamera, LiDAR og VoiceOver kræver kontrol på udstyret. Afprøv også synkronisering mod isolerede Sundhed- og Nightscout-miljøer.
+
 <!-- testflight-7.1.1-4423:start -->
 ### TestFlight 7.1.1 (4423)
 

@@ -160,10 +160,77 @@ struct AlertEntryEditRequest {
     let maximumStart: Int16
 }
 
-struct AlertsSettingsView: View {
+private struct PhoneAlarmTest: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("xDrip.phoneAlarmTestDue") private var due: Double = 0
     @State private var testResult = AlertTestStatus.idle
-    @State private var testDue: Date?
+    @State private var delivery = AlarmProbeDelivery.scheduled
     @State private var feltTest: Bool?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button("Test fra iPhone") {
+                guard testResult != .requesting else { return }
+                testResult = .requesting
+                due = 0
+                feltTest = nil
+                delivery = .scheduled
+                Task { await schedule() }
+            }
+            .buttonStyle(.borderless)
+            .frame(minHeight: 44)
+            .disabled(testResult == .requesting || (due > 0 && delivery == .scheduled))
+            if (due > 0 || feltTest != nil) && delivery != .scheduled {
+                Text(delivery.message)
+                if let feltTest {
+                    Text(feltTest ? "Du har bekræftet et prik." : "Intet prik mærket. Tjek haptik og Fokus.")
+                } else {
+                    Text("Mærkede du et prik?").font(.headline)
+                    HStack {
+                        Button("Ja") { feltTest = true; due = 0 }
+                        Button("Nej") { feltTest = false; due = 0 }
+                    }.buttonStyle(.bordered)
+                }
+            } else {
+                Text(due > 0 && testResult == .idle ? delivery.message : testResult.message)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.subheadline)
+        .task(id: scenePhase == .active ? due : 0) {
+            let deadline = due
+            guard scenePhase == .active, deadline > 0, delivery != .delivered else { return }
+            let checked = await AlarmProbeDelivery.check(
+                identifier: ForecastAlertDeliveryTest.settingsIdentifier, deadline: deadline)
+            guard !Task.isCancelled, due == deadline else { return }
+            if let checked, checked != .scheduled {
+                delivery = checked
+            } else {
+                due = 0
+                testResult = .idle
+            }
+        }
+    }
+
+    @MainActor private func schedule() async {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized, settings.alertSetting == .enabled else {
+            testResult = .denied
+            return
+        }
+        do {
+            center.removeDeliveredNotifications(withIdentifiers: [ForecastAlertDeliveryTest.settingsIdentifier])
+            let deadline = Date().timeIntervalSince1970 + 15
+            try await center.add(ForecastAlertDeliveryTest.settingsRequest())
+            due = deadline
+            testResult = .submitted(quiet: settings.soundSetting == .disabled,
+                                    lockedScreenDisabled: settings.lockScreenSetting == .disabled)
+        } catch { testResult = .failed }
+    }
+}
+
+struct AlertsSettingsView: View {
     @ObservedObject var viewModel: AlertsSettingsViewModel
     @AppStorage(HighSoonAdvisoryPolicy.enabledKey) private var highSoonAdvisoryEnabled = true
     @ObservedObject private var mealQuiet = MealQuietManager.shared
@@ -174,6 +241,75 @@ struct AlertsSettingsView: View {
 
     var body: some View {
         List {
+            Section("Diskret") {
+                AlertAccessAction()
+                DiscreetAlertStatusView(controls: true)
+            }
+            Section {
+                PhoneAlarmTest()
+            } footer: {
+                Text("iPhone fordeler prøven efter 15 sekunder. Prøv uret separat under Libre → Test direkte på ur.")
+            }
+            Section("Pause for valgte alarmer") {
+                SettingsStaticRowView(title: "Varighed",
+                    detail: "\(SelectiveAlarmSilence.durationMinutes()) minutter",
+                    isEnabled: true, showsDisclosure: true,
+                    action: presentSilenceDurationSelection)
+                Text(AlarmPauseScope.group).font(.footnote).foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Automatisk måltidsro", isOn: Binding(
+                    get: { mealQuiet.configured },
+                    set: { enabled in
+                        if enabled && mealQuiet.durationMinutes == nil {
+                            settingsSelection = Self.mealQuietDurationSelection(mealQuiet, activating: true)
+                        } else {
+                            mealQuiet.setEnabled(enabled)
+                        }
+                    }
+                ))
+                if mealQuiet.configured, let duration = mealQuiet.durationMinutes {
+                    SettingsStaticRowView(title: "Varighed", detail: "\(duration) minutter",
+                        isEnabled: true, showsDisclosure: true,
+                        action: { settingsSelection = Self.mealQuietDurationSelection(mealQuiet, activating: false) })
+                }
+                switch mealQuiet.displayStatus(at: .now) {
+                case let .active(until):
+                    TimelineView(.explicit([Date(), until])) { context in
+                        if context.date < until {
+                            Text("Aktiv nu til \(until.formatted(date: .omitted, time: .shortened))")
+                                .accessibilityIdentifier("mealQuiet.active")
+                        } else {
+                            Text("Slået til · Ingen aktiv måltidsro")
+                                .accessibilityIdentifier("mealQuiet.ready")
+                        }
+                    }
+                case .assessing:
+                    Text("Afventer vurdering · Ingen alarmer er dæmpet af Måltidsro.")
+                        .accessibilityIdentifier("mealQuiet.assessing")
+                case .waiting:
+                    Text(MealQuietManager.waitingDetail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("mealQuiet.waiting")
+                    Button(MealQuietManager.stopWaitingTitle) { mealQuiet.end(reason: "Afbrudt af brugeren") }
+                case .ready, .disabled:
+                    if mealQuiet.configured {
+                        Text("Slået til · Ingen aktiv måltidsro")
+                            .accessibilityIdentifier("mealQuiet.ready")
+                    }
+                    if let explanation = mealQuiet.latestExplanation {
+                        Text(explanation)
+                            .font(.footnote)
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("mealQuiet.latestExplanation")
+                    }
+                }
+            } header: {
+                Text("Måltidsro")
+            } footer: {
+                Text("Starter automatisk efter en gemt registrering med både kulhydrat og bolus, når sikkerhedskontrollerne er opfyldt. Dæmper Høj og Højt om lidt samt Hurtig stigning under højgrænsen. Akut høj og alle lave alarmer fortsætter. En registrering fra et offline Watch starter ikke Måltidsro.")
+            }
             ForEach(viewModel.sections) { section in
                 Section(viewModel.title(for: section.alertKind)) {
                     let rows = viewModel.rows(for: section)
@@ -186,94 +322,6 @@ struct AlertsSettingsView: View {
                         )
                     }
                 }
-            }
-            Section("Varsling · Automatisk") {
-                AlertAccessAction()
-                AlertRouteLabel()
-                Text("Prøv med låst og oplåst iPhone. Prøv direkte på uret under Libre. Lydløs, haptik og Fokus kan påvirke leveringen.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Button("Test fra iPhone") {
-                    testDue = nil
-                    feltTest = nil
-                    guard testResult != .requesting else { return }
-                    testResult = .requesting
-                    Task {
-                        let center = UNUserNotificationCenter.current()
-                        let settings = await center.notificationSettings()
-                        guard settings.authorizationStatus == .authorized, settings.alertSetting == .enabled else {
-                            testResult = .denied
-                            return
-                        }
-                        do {
-                            try await center.add(ForecastAlertDeliveryTest.settingsRequest())
-                            testDue = Date().addingTimeInterval(15)
-                            testResult = .submitted(quiet: settings.soundSetting == .disabled,
-                                                    lockedScreenDisabled: settings.lockScreenSetting == .disabled)
-                        } catch { testResult = .failed }
-                    }
-                }
-                .disabled(testResult == .requesting)
-                Text(testResult.message)
-                    .font(.footnote).foregroundStyle(.secondary)
-                if let testDue {
-                    TimelineView(.explicit([Date(), testDue])) { time in
-                        if time.date >= testDue {
-                            if let feltTest {
-                                Text(feltTest ? "Du mærkede prøven." : "Tjek haptik og Fokus. Prøv med telefonen låst og uret på håndleddet.")
-                                    .font(.footnote)
-                            } else {
-                                VStack(alignment: .leading) {
-                                    Text("Mærkede du et prik?").font(.headline)
-                                    HStack {
-                                        Button("Ja") { feltTest = true }
-                                        Button("Nej") { feltTest = false }
-                                    }.buttonStyle(.bordered)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Section("Pause for valgte alarmer") {
-                SettingsStaticRowView(title: "Varighed",
-                    detail: "\(SelectiveAlarmSilence.durationMinutes()) minutter",
-                    isEnabled: true, showsDisclosure: true,
-                    action: presentSilenceDurationSelection)
-            }
-            Section {
-                Toggle("Automatisk måltidsro", isOn: Binding(
-                    get: { mealQuiet.isEnabled },
-                    set: { mealQuiet.setEnabled($0) }
-                ))
-                if mealQuiet.isEnabled {
-                    SettingsStaticRowView(title: "Varighed",
-                        detail: mealQuiet.durationMinutes.map { "\($0) minutter" } ?? "Vælg varighed",
-                        isEnabled: true, showsDisclosure: true,
-                        action: presentMealQuietDurationSelection)
-                    if mealQuiet.durationMinutes == nil {
-                        Text("Vælg en varighed, før Måltidsro kan starte.")
-                            .foregroundStyle(.orange)
-                    }
-                }
-                if let explanation = mealQuiet.latestExplanation {
-                    Text(explanation)
-                        .font(.footnote)
-                        .foregroundStyle(ConstantsAppColors.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("mealQuiet.latestExplanation")
-                } else if let period = mealQuiet.activePeriod() {
-                    Text("Aktiv til \(period.until.formatted(date: .omitted, time: .shortened))")
-                        .accessibilityIdentifier("mealQuiet.active")
-                } else if mealQuiet.waitingUntil != nil {
-                    Text(MealQuietManager.waitingDetail)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("mealQuiet.waiting")
-                    Button(MealQuietManager.stopWaitingTitle) { mealQuiet.end(reason: "Afbrudt af brugeren") }
-                }
-            } header: {
-                Text("Måltidsro")
-            } footer: {
-                Text("Starter automatisk efter en gemt registrering med både kulhydrat og bolus, når sikkerhedskontrollerne er opfyldt. Dæmper Høj og Højt om lidt samt Hurtig stigning under højgrænsen. Akut høj og alle lave alarmer fortsætter. En registrering fra et offline Watch starter ikke Måltidsro.")
             }
             Section {
                 Toggle("Højt om lidt", isOn: $highSoonAdvisoryEnabled)
@@ -307,16 +355,19 @@ struct AlertsSettingsView: View {
             }, cancel: nil, didSelectRow: nil)
     }
 
-    private func presentMealQuietDurationSelection() {
+    @MainActor static func mealQuietDurationSelection(_ mealQuiet: MealQuietManager,
+                                                       activating: Bool) -> SettingsSelectionListContent {
         let choices = MealQuietManager.validDurationMinutes
-        settingsSelection = SettingsSelectionListContent(
+        return SettingsSelectionListContent(
             title: "Måltidsro · varighed",
-            data: ["Vælg varighed"] + choices.map { "\($0) minutter" },
-            selectedRow: mealQuiet.durationMinutes.flatMap { choices.firstIndex(of: $0) }.map { $0 + 1 } ?? 0,
+            data: choices.map { "\($0) minutter" },
+            // The shared picker disables OK for the initial row. Start without a valid
+            // selection so even the first duration can be explicitly confirmed.
+            selectedRow: mealQuiet.durationMinutes.flatMap { choices.firstIndex(of: $0) } ?? -1,
             actionTitle: Texts_Common.Ok, cancelTitle: Texts_Common.Cancel,
             action: { index in
-                guard index > 0, choices.indices.contains(index - 1) else { return }
-                mealQuiet.setDurationMinutes(choices[index - 1])
+                guard choices.indices.contains(index) else { return }
+                mealQuiet.confirmDuration(choices[index], activating: activating)
             }, cancel: nil, didSelectRow: nil)
     }
 }

@@ -362,6 +362,11 @@ struct TreatmentsListView: View {
                 viewModel.handleUserDefaultsDidChange()
             }
             .onReceive(
+                NotificationCenter.default.publisher(for: .coreDataContextSaveFailed).receive(on: RunLoop.main)
+            ) { notification in
+                viewModel.handlePersistenceFailure(in: notification.object as AnyObject?)
+            }
+            .onReceive(
                 NotificationCenter.default.publisher(for: TherapyMetricsManager.changed).receive(on: RunLoop.main)
             ) { _ in
                 viewModel.handleTherapyMetricsChanged()
@@ -421,7 +426,7 @@ struct TreatmentsListView: View {
         return layout {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Kulhydrat i alt").font(.caption).foregroundStyle(.secondary)
-                Text("\(PenDoseDisplayFormatter.carbs(diary.carbs)) g")
+                Text(diary.carbs.map { "\(PenDoseDisplayFormatter.carbs($0)) g" } ?? "–")
                     .font(.title3.weight(.semibold)).monospacedDigit()
             }
             .accessibilityElement(children: .combine)
@@ -446,9 +451,11 @@ struct TreatmentsListView: View {
                     )
                     .font(.headline)
 
-                    Text(String(format: Texts_TreatmentsView.recordsCount, viewModel.filteredTreatments.count))
-                        .font(.subheadline)
-                        .foregroundStyle(ConstantsAppColors.secondaryText)
+                    if viewModel.dayReadStatus == .loaded {
+                        Text(String(format: Texts_TreatmentsView.recordsCount, viewModel.filteredTreatments.count))
+                            .font(.subheadline)
+                            .foregroundStyle(ConstantsAppColors.secondaryText)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
@@ -543,7 +550,24 @@ struct TreatmentsListView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
-            if let diary = viewModel.mealDiary {
+            if viewModel.dayReadStatus != .loaded {
+                VStack(alignment: .leading, spacing: 6) {
+                    if viewModel.dayReadStatus == .uncertainWrite {
+                        Label("Seneste lagring er usikker. Genåbn xDrip, og kontrollér Historik.",
+                              systemImage: "exclamationmark.triangle")
+                    } else {
+                        if viewModel.dayReadStatus == .failed {
+                            Label("Historik kunne ikke hentes", systemImage: "exclamationmark.triangle")
+                        } else {
+                            Label("Afventer lagring", systemImage: "clock")
+                        }
+                        Button("Prøv igen", action: viewModel.reloadTreatments)
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 44)
+                    }
+                }
+                .listRowBackground(Color.clear)
+            } else if let diary = viewModel.mealDiary {
                 diarySections(diary)
             } else if !viewModel.filteredTreatments.isEmpty {
                 ForEach(Array(viewModel.filteredTreatments.enumerated()), id: \.element.objectID) { index, treatment in
@@ -572,10 +596,10 @@ struct TreatmentsListView: View {
                                 }.tint(.orange)
                             }
                         }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if !treatment.isHealthKitImported {
                                 Button(role: .destructive) {
-                                    if treatment.deletionMayLeaveHealthCopy {
+                                    if treatment.requiresDeletionConfirmation {
                                         pendingLocalDeletion = treatment
                                     } else {
                                         viewModel.deleteTreatment(treatment)
@@ -614,7 +638,7 @@ struct TreatmentsListView: View {
                 pendingLocalDeletion = nil
             }
         } message: {
-            Text("Behandlingen slettes først i xDrip. En tidligere eksporteret kopi fjernes derefter fra Sundhed, når adgang er tilgængelig. Se status under Apple Health, hvis fjernelsen afventer eller fejler.")
+            Text(pendingLocalDeletion?.deletionDescription ?? "")
         }
         .alert("Måltidets navn", isPresented: Binding(
             get: { namingMeal != nil }, set: { if !$0 { namingMeal = nil } }
@@ -750,6 +774,7 @@ private struct DiaryMealRow: View {
             } else {
                 summary
             }
+            if meal.awaitingNightscout { pendingNightscoutLabel }
             if item.canReuse || meal.canNameMeal {
                 let layout = dynamicTypeSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                     : AnyLayout(HStackLayout(spacing: 12))
@@ -862,7 +887,7 @@ private struct TreatmentsControlsCard: View {
     var body: some View {
         VStack(spacing: 0) {
             dateAndFilters
-            if viewModel.mealDiary == nil, viewModel.hiddenByFilters > 0 {
+            if viewModel.dayReadStatus == .loaded, viewModel.mealDiary == nil, viewModel.hiddenByFilters > 0 {
                 Divider()
                 Button(action: viewModel.toggleShowAllForDay) {
                     let all = viewModel.showingAllForDay
@@ -1002,6 +1027,11 @@ private struct PlannedMealStatus: View {
     }
 }
 
+@MainActor private var pendingNightscoutLabel: some View {
+    Label("Gemt lokalt · Afventer Nightscout", systemImage: "clock")
+        .font(.footnote).foregroundStyle(.secondary)
+}
+
 /// One treatment row using the same symbols and units as the glucose chart.
 private struct TreatmentRowView: View {
     let treatment: TreatmentSnapshot
@@ -1029,6 +1059,7 @@ private struct TreatmentRowView: View {
                 .font(.subheadline.monospacedDigit())
                 VStack(alignment: .leading, spacing: 2) {
                     treatmentTitleView
+                    if treatment.awaitingNightscout { pendingNightscoutLabel }
                     if let linkedMealName {
                         Text(verbatim: linkedMealName)
                             .font(.footnote.weight(.medium)).foregroundStyle(.secondary)

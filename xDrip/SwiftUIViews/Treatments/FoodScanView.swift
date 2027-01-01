@@ -128,8 +128,8 @@ struct ConfirmedPackageDraft {
         case whole, half, previous
         var title: String {
             switch self {
-            case .whole: return "Hel"
-            case .half: return "Halv"
+            case .whole: return "Hel portion"
+            case .half: return "Halv portion"
             case .previous: return "Sidst"
             }
         }
@@ -225,11 +225,11 @@ struct KnownPackageChoices: View {
                             let amount = [meal.portionSummary, meal.food?.estimateLabel].compactMap { $0 }.joined(separator: " · ")
                             Button { choose(serving) } label: {
                                 ViewThatFits(in: .horizontal) {
-                                    Text(serving.title + " · " + amount + " · " + meal.gramsInput + " g KH")
+                                    Text(serving.title + " · " + amount + " · " + meal.gramsInput + " g kulhydrat")
                                         .fixedSize()
                                     VStack(spacing: 2) {
                                         Text(serving.title + " · " + amount)
-                                        Text(meal.gramsInput + " g KH")
+                                        Text(meal.gramsInput + " g kulhydrat")
                                     }
                                 }
                                 .font(.headline).multilineTextAlignment(.center)
@@ -324,22 +324,24 @@ struct FoodFrontChoices: View {
         enteringAmount ? choice.customAmount(amount) : choice.displayedAmount
     }
 
-    @State private var choosing = false
+    static func portionTitle(_ title: String, quantity: Double, unit: String) -> String {
+        let name = title == "Halv" ? "Halv portion" : title == "Hel" ? "Hel portion" : title
+        return name + " · " + PenDoseDisplayFormatter.profileInput(quantity) + " " + unit
+    }
 
     @ViewBuilder private func button(_ title: String, _ quantity: Double) -> some View {
         if let grams = choice.portionGrams(quantity) {
             let value = PenDoseDisplayFormatter.carbs(grams)
-            let portion = title + " " + PenDoseDisplayFormatter.profileInput(quantity) + " " + unit
+            let portion = Self.portionTitle(title, quantity: quantity, unit: unit)
             let usual = quantity == choice.previousAmount && title != "Brug" && title != "Som sidst"
             Button {
-                guard !choosing else { return }
-                choosing = true
+                // The enclosing transfer prompt owns cancellation and guards repeat taps.
                 choose(quantity, checked)
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     ViewThatFits(in: .horizontal) {
-                        HStack { Text(portion).fixedSize(); Spacer(); Text(value + " g").bold().fixedSize() }
-                        VStack(alignment: .leading) { Text(portion); Text(value + " g").bold() }
+                        HStack { Text(portion).fixedSize(); Spacer(); Text(value + " g kulhydrat").bold().fixedSize() }
+                        VStack(alignment: .leading) { Text(portion); Text(value + " g kulhydrat").bold() }
                     }
                     if usual { Text("Som sidst").font(.footnote) }
                 }
@@ -351,7 +353,6 @@ struct FoodFrontChoices: View {
                 ? (quantity == choice.quickAmount ? "food.reference" : "food.halfReference")
                 : (title == "Hel" ? "food.whole" : title == "Halv" ? "food.half" : "food.custom"))
             .buttonStyle(.bordered)
-            .disabled(choosing)
         }
     }
 
@@ -430,7 +431,9 @@ struct FoodFrontChoices: View {
                                     button(choice.size == nil ? "Brug" : "Halv", size / 2)
                                 }
                             }
-                            Button("Anden mængde") { custom = true; entering = true }.frame(minHeight: 44)
+                            Button { custom = true; entering = true } label: {
+                                Text("Anden mængde").frame(minHeight: 44).contentShape(Rectangle())
+                            }
                         } else {
                             HStack {
                                 TextField("Din portion", text: $amount)
@@ -443,14 +446,17 @@ struct FoodFrontChoices: View {
                                 Text("Tjek mængden i én pakke.").foregroundStyle(.secondary)
                             }
                             if choice.quickAmount != nil {
-                                Button("Vis forslag") { custom = false; entering = false }.frame(minHeight: 44)
+                                Button { custom = false; entering = false } label: {
+                                Text("Vis forslag").frame(minHeight: 44).contentShape(Rectangle())
+                                }
                             }
                         }
                     }
                     Divider()
-                    Button("Ret varen", action: (!choice.checkPanel || checked) ? (edit ?? reject) : reject)
-                        .frame(minHeight: 44)
-                        .accessibilityHint("Ret med tekst, diktering eller manuel indtastning")
+                    Button(action: (!choice.checkPanel || checked) ? (edit ?? reject) : reject) {
+                        Text("Ret varen").frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityHint("Ret med tekst, diktering eller manuel indtastning")
                     Button(action: scanPanel) {
                         Label("Scan bagsiden", systemImage: "text.viewfinder").frame(minHeight: 44)
                     }
@@ -460,7 +466,6 @@ struct FoodFrontChoices: View {
             .navigationTitle("Madfoto")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk", action: cancel) } }
-            .onAppear { choosing = false }
         }
     }
 }
@@ -647,7 +652,7 @@ struct FoodScanView: View {
                     if retrying {
                         ProgressView("Slår varen op…")
                     } else {
-                        Text("Vareopslaget svarede ikke. Du kan prøve én gang uden at sende fotoet igen.")
+                        Text("Opslaget svarede ikke. Prøv igen uden at sende fotoet.")
                         Button("Prøv opslag igen") { retrying = true }.buttonStyle(.borderedProminent)
                     }
                     Button("Fortsæt uden opslag") {

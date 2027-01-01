@@ -38,4 +38,13 @@ struct WidgetSharedUserDefaultsModel: Codable, Equatable {
     
     var allowStandByHighContrast: Bool
     var forceStandByBigNumbers: Bool
+
+    // Keep the numeric field for old readers. 4423 also encoded zero when
+    // there was no comparison, so do not treat an isolated zero as evidence.
+    var hasDelta: Bool? = nil
+    var displayDelta: Double? {
+        guard deltaValueInUserUnit.isFinite,
+              hasDelta ?? (deltaValueInUserUnit != 0 || bgReadingDatesAsDouble.count > 1) else { return nil }
+        return deltaValueInUserUnit
+    }
 }

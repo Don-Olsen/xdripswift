@@ -55,6 +55,13 @@ enum SelectiveAlarmSilence {
     static let kinds: Set<AlertKind> = [.high, .veryhigh, .fastrise, .fastdrop, .calibration,
         .batterylow, .dexcomG5BatteryLow, .dexcomG7BatteryLow, .phonebatterylow, .notlooping]
 
+    static func scope(for kind: AlertKind) -> String? {
+        if userSnoozeTriggers.contains(kind) { return AlarmPauseScope.group }
+        if kind == .verylow { return AlarmPauseScope.urgentLow }
+        if kind == .low { return AlarmPauseScope.low }
+        return nil
+    }
+
     static var notificationIdentifiers: [String] {
         kinds.sorted { $0.rawValue < $1.rawValue }.map { $0.notificationIdentifier() }
             + [HighSoonAdvisoryPolicy.notificationIdentifier]

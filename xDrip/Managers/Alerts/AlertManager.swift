@@ -947,7 +947,7 @@ public class AlertManager: NSObject {
     /// creating a snooze picker. Removing both notification states also prevents a delivered or
     /// not-yet-delivered copy from remaining after the app opens.
     func clearOneOffSensorFailureAlarm(notificationIdentifier: String) {
-        soundPlayer?.stopPlaying()
+        stopSoundForUserAction(alertKind: .sensorTransmitterFailure)
         uNUserNotificationCenter.removePendingNotificationRequests(withIdentifiers: [notificationIdentifier])
         uNUserNotificationCenter.removeDeliveredNotifications(withIdentifiers: [notificationIdentifier])
     }
@@ -1228,15 +1228,15 @@ public class AlertManager: NSObject {
         if hadPause { rescheduleMissedReadingAlert() }
     }
 
-    /// to unSnooze an already snoozed alert
-    @MainActor public func unSnooze(alertKind: AlertKind, includingSelectiveSilence: Bool = false) {
+    @MainActor func endSharedPause() {
+        SelectiveAlarmSilence.end(defaults: silenceDefaults)
+    }
+
+    /// The individual switch must never end a separate shared pause.
+    @MainActor public func unSnooze(alertKind: AlertKind) {
         repeats.cancel(alertKind)
         // unsnooze
         getSnoozeParameters(alertKind: alertKind).unSnooze()
-        if includingSelectiveSilence, SelectiveAlarmSilence.kinds.contains(alertKind),
-           SelectiveAlarmSilence.isActive(defaults: silenceDefaults) {
-            SelectiveAlarmSilence.end(defaults: silenceDefaults)
-        }
         
         // save changes in coredata
         coreDataManager.saveChanges()
@@ -1262,7 +1262,7 @@ public class AlertManager: NSObject {
             }
         }
         
-        return PickerViewData(withMainTitle: alertKind.configurationTitle(), withSubTitle: Texts_Alerts.selectSnoozeTime, withData: ConstantsAlerts.snoozeValueStrings, selectedRow: defaultRow, withPriority: .high, actionButtonText: Texts_Alerts.snooze, cancelButtonText: Texts_Common.Cancel, isFullScreen: true,
+        let picker = PickerViewData(withMainTitle: alertKind.configurationTitle(), withSubTitle: Texts_Alerts.selectSnoozeTime, withData: ConstantsAlerts.snoozeValueStrings, selectedRow: defaultRow, withPriority: .high, actionButtonText: Texts_Alerts.snooze, cancelButtonText: Texts_Common.Cancel, isFullScreen: true,
                               onActionClick: {
                                   (snoozeIndex: Int) in
             
@@ -1308,13 +1308,17 @@ public class AlertManager: NSObject {
                                   cancelHandler?()
             
                               }, didSelectRowHandler: nil, largePresentationTitle: alertKind.largeSnoozeTitle())
+        picker.pauseScope = SelectiveAlarmSilence.scope(for: alertKind)
+        return picker
     }
     
-    /// A stale shared-group notification/picker must not stop a newer protected alarm's sound.
+    /// A stale notification/picker cannot silence a newer Very Low of a different kind.
     private func stopSoundForUserAction(alertKind: AlertKind) {
+        if playingAlarmKind == .verylow && alertKind != .verylow { return }
         if SelectiveAlarmSilence.kinds.contains(alertKind), let playingAlarmKind,
            !SelectiveAlarmSilence.kinds.contains(playingAlarmKind) { return }
         soundPlayer?.stopPlaying()
+        playingAlarmKind = nil
     }
 
     /// The coordinator accepts only explicit High/Very High/Fast Rise snoozes here.
@@ -1690,6 +1694,11 @@ public class AlertManager: NSObject {
                 ? (includesGlucose ? snoozeCategoryIdentifier : textOnlySnoozeCategoryIdentifier)
                 : dismissCategoryIdentifier
 
+            if applicableAlertType.snooze, let scope = SelectiveAlarmSilence.scope(for: alertKind),
+               alertKind != .low {
+                content.body = [content.body, scope].filter { !$0.isEmpty }.joined(separator: "\n")
+            }
+
             // The sound
             // depending on mute override off or on, the sound will either be added to the notification content, or will be played by code here respectively - except if delayInSecondsToUse > 0, in which case we must use the sound in the notification
             //
@@ -2028,6 +2037,28 @@ public class AlertManager: NSObject {
 extension AlertManager: SensorHealthOneOffAlarmRaising {}
 
 extension AlertManager {
+    // Watch state can arrive more than once (queued acknowledgement and sensor return).
+    // Remember exact, unexpired deadlines separately from the active Core Data pauses.
+    // Ending a pause must not make its old snapshot new again. A new shorter pause
+    // remains valid. No timer, sensor identifier or reading is stored.
+    private struct WatchPauseReceipts: Codable {
+        private static let key = "alert.watchPauseReceipts.v1"
+        let sessionID: UUID
+        var entries: [LibreWatchAlarmSnooze] = []
+
+        static func load(_ sessionID: UUID, at now: Date, defaults: UserDefaults) -> Self {
+            guard let data = defaults.data(forKey: key),
+                  var record = try? JSONDecoder().decode(Self.self, from: data),
+                  record.sessionID == sessionID else { return Self(sessionID: sessionID) }
+            record.entries.removeAll { $0.until <= now }
+            return record
+        }
+
+        func save(defaults: UserDefaults) {
+            if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
+        }
+    }
+
     static func makeLibreWatchAlarmSettings(session: LibreWatchDirectSession, coreDataManager: CoreDataManager,
                                             silenceDefaults: UserDefaults = .standard, now: Date = Date()) -> LibreWatchAlarmSettings {
         dispatchPrecondition(condition: .onQueue(.main))
@@ -2049,16 +2080,23 @@ extension AlertManager {
             else { return nil }
             return LibreWatchAlarmSnooze(kind: kind, until: stamp.addingTimeInterval(Double(item.snoozePeriodInMinutes) * 60))
         }
-        let previous = LibreWatchAlarmStore.settings()
+        let previous = LibreWatchAlarmStore.settings(defaults: silenceDefaults)
         var settings = LibreWatchAlarmSettings(sessionID: session.id, sensorIdentity: session.redactedIdentity(),
             revision: previous?.revision ?? 1, generatedAt: Date(), isMgDl: UserDefaults.standard.bloodGlucoseUnitIsMgDl,
             rules: rules, snoozes: snoozes, snoozeAllUntil: UserDefaults.standard.snoozeAllAlertsUntilDate)
+        settings.separateIndividualLow()
+        settings.separateIndividualHigh()
+        let ended = WatchPauseReceipts.load(session.id, at: now, defaults: silenceDefaults).entries.filter { prior in
+            !snoozes.contains { $0.kind == prior.kind && $0.until >= prior.until }
+        }
+        settings.endedWatchPauses = ended.isEmpty ? nil : ended
         settings.selectiveSilenceUntil = SelectiveAlarmSilence.until(defaults: silenceDefaults)
         let receipts = PhoneAlarmRepeats.forWatch(sessionID: session.id, at: now, defaults: silenceDefaults)
         settings.automaticThrottles = receipts.isEmpty ? nil : receipts
-        if let previous, settings.sameConfiguration(as: previous) { return previous }
+        if let previous, settings.sameConfiguration(as: previous),
+           settings.endedWatchPauses == previous.endedWatchPauses { return previous }
         settings.revision = (previous?.revision ?? 0) + 1
-        LibreWatchAlarmStore.save(settings)
+        LibreWatchAlarmStore.save(settings, defaults: silenceDefaults)
         return settings
     }
 
@@ -2087,15 +2125,21 @@ extension AlertManager {
         }
         let stored = SnoozeParametersAccessor(coreDataManager: coreDataManager).getSnoozeParameters()
         PhoneAlarmRepeats.receive(state, session: session, at: now, defaults: silenceDefaults)
+        var accepted = WatchPauseReceipts.load(session.id, at: now, defaults: silenceDefaults)
+        let previousCount = accepted.entries.count
         for snooze in state.userSnoozes where snooze.until > now && snooze.until <= now.addingTimeInterval(7 * 24 * 60 * 60) {
-            guard let item = stored.first(where: { Int($0.alertKind) == snooze.kind.rawValue }) else { continue }
+            guard !accepted.entries.contains(snooze),
+                  let item = stored.first(where: { Int($0.alertKind) == snooze.kind.rawValue }) else { continue }
+            accepted.entries.append(snooze)
             let previous = item.snoozeTimeStamp?.addingTimeInterval(Double(item.snoozePeriodInMinutes) * 60) ?? .distantPast
             guard snooze.until > previous else { continue }
             let minutes = Int16(ceil(snooze.until.timeIntervalSince(now) / 60))
             item.snoozePeriodInMinutes = minutes
             item.snoozeTimeStamp = snooze.until.addingTimeInterval(-Double(minutes) * 60)
         }
-        coreDataManager.saveChanges()
+        if coreDataManager.saveChanges(), accepted.entries.count != previousCount {
+            accepted.save(defaults: silenceDefaults)
+        }
     }
 
     static func watchOwnsAlarm(_ kind: AlertKind) -> Bool {

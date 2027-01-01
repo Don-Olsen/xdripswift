@@ -42,16 +42,6 @@ struct GlucoseIntent: AppIntent {
         let value = latestBgReading.finalValue.mgDlToMmol(mgDl: isMgDl)
         let valueString = value.bgValueToString(mgDl: isMgDl)
         
-        let trendDescription: LocalizedStringResource = switch latestBgReading.slopeTrend() {
-        case .droppingFast: "dropping fast"
-        case .dropping: "dropping"
-        case .slowlyDropping: "slowly dropping"
-        case .stable: "stable"
-        case .slowlyRising: "slowly rising"
-        case .rising: "rising"
-        case .risingFast: "rising fast"
-        }
-        
         var bgReadingValues: [Double] = []
         var bgReadingDates: [Date] = []
         
@@ -60,12 +50,15 @@ struct GlucoseIntent: AppIntent {
             bgReadingDates.append(bgReading.timeStamp)
         }
         
-        var dialogString: IntentDialog = "Your blood glucose is currently \(valueString) and \(trendDescription)"
+        let dialogString: IntentDialog
         if age > 420 {
-            let minutesAgoString = Int(age / 60)
-            dialogString = "\(minutesAgoString) minutes ago your blood glucose was \(valueString) "
+            dialogString = "\(Int(age / 60)) minutes ago your blood glucose was \(valueString) "
+        } else if let trendDescription = Self.trendDescription(slope: latestBgReading.calculatedValueSlope, hidden: latestBgReading.hideSlope) {
+            dialogString = "Your blood glucose is currently \(valueString) and \(trendDescription)"
+        } else {
+            dialogString = "Dit blodsukker er \(valueString). Tendensen er ukendt."
         }
-        
+
         return .result(
             value: value,
             dialog: dialogString,
@@ -121,7 +114,7 @@ extension CoreDataManager {
                 CoreDataManager.open(modelName: modelName) { continuation.resume(with: $0) }
             }
         } catch {
-            throw IntentError.message("Glucose data is unavailable. Unlock your iPhone and try again.")
+            throw IntentError.message("Lås din iPhone op, og prøv igen for at hente blodsukkeret.")
         }
     }
 }
@@ -137,33 +130,24 @@ enum IntentError: Error, CustomLocalizedStringResourceConvertible {
     }
 }
 
-private enum Trend {
-    case droppingFast
-    case dropping
-    case slowlyDropping
-    case stable
-    case slowlyRising
-    case rising
-    case risingFast
-}
-
-private extension BgReading {
-    func slopeTrend() -> Trend {
-        switch calculatedValueSlope * 60000 {
+extension GlucoseIntent {
+    static func trendDescription(slope: Double, hidden: Bool) -> LocalizedStringResource? {
+        guard !hidden, slope.isFinite else { return nil }
+        switch slope * 60000 {
         case ..<(-2):
-            .droppingFast
+            return "dropping fast"
         case -2 ..< -1:
-            .dropping
+            return "dropping"
         case -1 ..< -0.5:
-            .slowlyDropping
+            return "slowly dropping"
         case -0.5 ..< 0.5:
-            .stable
+            return "stable"
         case 0.5 ..< 1:
-            .slowlyRising
+            return "slowly rising"
         case 1 ..< 2:
-            .rising
+            return "rising"
         default:
-            .risingFast
+            return "rising fast"
         }
     }
 }

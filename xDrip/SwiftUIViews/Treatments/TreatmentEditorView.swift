@@ -100,7 +100,7 @@ struct TreatmentEditorContainerView: View {
 /// Owns a separate draft for each entry form, so choosing another type starts fresh.
 struct TreatmentEditorScreen: View {
     @StateObject private var viewModel: TreatmentEditorViewModel
-    private enum ConfirmationAction { case confirmMeal, cancelMeal, deleteWithHealthWarning }
+    private enum ConfirmationAction { case confirmMeal, cancelMeal, deleteTreatment }
     @State private var pendingConfirmation: ConfirmationAction?
     @State private var editingMealTime = false
 
@@ -131,8 +131,8 @@ struct TreatmentEditorScreen: View {
         TreatmentEditorView(
             viewModel: viewModel,
             onDelete: {
-                if viewModel.deletionMayLeaveHealthCopy {
-                    pendingConfirmation = .deleteWithHealthWarning
+                if viewModel.requiresDeletionConfirmation {
+                    pendingConfirmation = .deleteTreatment
                 } else if viewModel.deleteTreatment() {
                     onSave()
                 }
@@ -179,7 +179,7 @@ struct TreatmentEditorScreen: View {
                 Button("Annuller planen", role: .destructive) {
                     if viewModel.cancelPlannedMeal() { onSave() }
                 }
-            case .deleteWithHealthWarning:
+            case .deleteTreatment:
                 Button("Slet behandling", role: .destructive) {
                     if viewModel.deleteTreatment() { onSave() }
                 }
@@ -190,8 +190,8 @@ struct TreatmentEditorScreen: View {
             switch pendingConfirmation {
             case .confirmMeal:
                 Text("Vælg, hvornår du faktisk spiste måltidet.")
-            case .deleteWithHealthWarning:
-                Text("Behandlingen slettes først i xDrip. En tidligere eksporteret kopi fjernes derefter fra Sundhed, når adgang er tilgængelig. Se status under Apple Health, hvis fjernelsen afventer eller fejler.")
+            case .deleteTreatment:
+                Text(viewModel.deletionDescription)
             case .cancelMeal:
                 Text("Kun måltidsplanen annulleres. Den registrerede insulin bevares.")
             case .none:
@@ -207,7 +207,7 @@ struct TreatmentEditorScreen: View {
         switch pendingConfirmation {
         case .confirmMeal: return "Har du spist dette måltid?"
         case .cancelMeal: return "Annuller planlagt måltid?"
-        case .deleteWithHealthWarning: return "Slet denne behandling?"
+        case .deleteTreatment: return "Slet denne behandling?"
         case .none: return "Bekræft handling"
         }
     }
@@ -266,10 +266,8 @@ struct TreatmentEditorView: View {
                 Section {
                     Text(viewModel.localSaveGateState.message)
                         .foregroundStyle(ConstantsAppColors.caution)
-                    if viewModel.localSaveGateState == .foundPriorEntry ||
-                        viewModel.localSaveGateState == .noLocalEntryHealthUncertain ||
-                        viewModel.localSaveGateState == .uncertainMutationAfterRestart {
-                        Button("Jeg har kontrolleret xDrip og Sundhed") {
+                    if viewModel.localSaveGateState.canAcknowledge {
+                        Button(viewModel.localSaveGateState.acknowledgementTitle) {
                             viewModel.acknowledgePreviouslyFoundTreatment()
                         }
                     }
@@ -631,12 +629,13 @@ struct CalculatorMealReview<Content: View>: View {
     let photo: Bool
     let accepted: () -> Void
     let content: (@escaping (PenFavoriteMeal, PenFavoriteMeal?) -> Void) -> Content
+    @State private var completed = false
     @State private var pending: PenDoseCalculatorViewModel.MealTransfer?
     @State private var failed = false
 
     var body: some View {
         content { meal, original in
-            guard pending == nil else { return }
+            guard !completed, !failed, pending == nil else { return }
             guard let transfer = calculator.prepareMealTransfer(meal, original: original, photo: photo) else {
                 failed = true
                 return
@@ -654,10 +653,12 @@ struct CalculatorMealReview<Content: View>: View {
 
     private func apply(_ transfer: PenDoseCalculatorViewModel.MealTransfer,
                        _ choice: PenDoseCalculatorViewModel.MealTransfer.Choice) {
+        guard !completed else { return }
         guard calculator.applyMealTransfer(transfer, choice: choice) else {
             failed = true
             return
         }
+        completed = true
         accepted()
     }
 }
@@ -667,15 +668,18 @@ struct MealTransferPrompt: ViewModifier {
     @Binding var pending: Transfer?
     let apply: (Transfer, Transfer.Choice) -> Void
 
+    var isPresented: Binding<Bool> {
+        Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })
+    }
+
     func body(content: Content) -> some View {
-        content.confirmationDialog("Kulhydrat i Bolus", isPresented: Binding(
-            get: { pending != nil }, set: { if !$0 { pending = nil } }),
+        content.confirmationDialog("Kulhydrat i Bolus", isPresented: isPresented,
             titleVisibility: .visible, presenting: pending) { transfer in
             Button("Erstat med \(transfer.incoming.gramsInput) g") { apply(transfer, .replace) }
             if let combined = transfer.combined {
                 Button("Læg til, i alt \(combined.gramsInput) g") { apply(transfer, .add) }
             }
-            Button("Annuller", role: .cancel) {}
+            Button("Annuller", role: .cancel) { pending = nil }
         } message: { transfer in
             let current = transfer.existingInput.isEmpty ? "Der er allerede en kladde." :
                 "Du har allerede \(transfer.existingInput) g i Bolus."
@@ -732,7 +736,7 @@ struct PenDoseCalculatorScreen: View {
         self.coreDataManager = coreDataManager
         self.refreshRequestRevision = refreshRequestRevision
         self.startsCartridgeChange = startsCartridgeChange
-        _correctionFirst = State(initialValue: startsWithCorrection || startsCartridgeChange)
+        _correctionFirst = State(initialValue: startsWithInsulin || startsWithCorrection || startsCartridgeChange)
         _withoutNewFood = State(initialValue: startsWithCorrection || reminderMealUUID != nil)
         _showsFavoriteMeals = State(initialValue: startsInLibrary && reminderMealUUID == nil &&
                                     !startsCartridgeChange && viewModel == nil)
@@ -969,10 +973,8 @@ struct PenDoseCalculatorScreen: View {
             card {
                 Label(viewModel.storageGateState.message, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(ConstantsAppColors.caution)
-                if viewModel.storageGateState == .foundPriorEntry ||
-                    viewModel.storageGateState == .noLocalEntryHealthUncertain ||
-                    viewModel.storageGateState == .uncertainMutationAfterRestart {
-                    Button("Jeg har kontrolleret xDrip og Sundhed") {
+                if viewModel.storageGateState.canAcknowledge {
+                    Button(viewModel.storageGateState.acknowledgementTitle) {
                         viewModel.acknowledgePreviouslyFoundTreatment()
                     }
                     .buttonStyle(.bordered)
@@ -1509,6 +1511,11 @@ struct PenDoseCalculatorScreen: View {
                 Text("Forslaget medregner ca. \(PenDoseDisplayFormatter.number(details.cobGrams, maxDecimals: 1)) g kulhydrat fra tidligere måltider. De registreres ikke igen.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .accessibilityIdentifier("calculator.combinedCarbohydrates")
+            }
+            if !startsCartridgeChange, let remaining = viewModel.lowCartridgeAfterEntry {
+                Text("Efter denne dosis er der ca. \(PenDoseDisplayFormatter.number(remaining, maxDecimals: 1)) E tilbage i ampullen.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("calculator.cartridgeRemaining")
             }
             if startsCartridgeChange && viewModel.cartridgeAllocationSummary == nil {
                 Text("Angiv hele den dosis, du tager, også delen fra den gamle ampul. Fordel derefter mellem ampullerne. Er dosis allerede logget, skal du åbne registreringen i historikken.")

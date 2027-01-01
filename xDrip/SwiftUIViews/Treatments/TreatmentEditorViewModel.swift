@@ -46,11 +46,14 @@ import UserNotifications
     // Keep the main-context object for the lifetime of this editor. Its objectID may change
     // from temporary to permanent while the parent context saves a newly added treatment.
     private let originalTreatment: TreatmentEntry?
+    private let deletionSnapshot: TreatmentSnapshot?
     private let initialTreatmentState: TreatmentEditorInitialState?
     private let localSaveJournal: PenDoseLogJournal
     private let originalMarker: PenDoseLogJournal.RecoveryMarker?
     private let mealMetadataStore: MealPlanMetadataStore
     private let localSaveOperation = PenDoseLogOperation()
+    // The view can receive another tap before dismissal, including after a child-only save.
+    private var didAttemptProtectedWrite = false
     private let localSaveStartedAt = Date()
     private let localSaveOverride: (() -> Bool)?
     private let considerMealQuiet: ((String, String, Date, Date, Bool) -> Void)?
@@ -68,7 +71,7 @@ import UserNotifications
          carbohydrateAdviceEvidence: CarbohydrateAdviceEvidence? = nil,
          carbohydrateAdviceJournal: CarbohydrateAdviceJournal = .shared,
          considerMealQuiet: ((String, String, Date, Date, Bool) -> Void)? = nil,
-         cartridgeMonitor: PenCartridgeMonitor = .shared,
+         cartridgeMonitor: PenCartridgeMonitor? = nil,
          cartridgeStepProvider: @escaping () -> Double = { PenDoseProfile.load().settings.penStepUnits }) {
         self.carbohydrateAdviceEvidence = carbohydrateAdviceEvidence
         self.forLowGlucose = treatmentToEdit.map(TherapyMetricsManager.isRescueCarbohydrate) ??
@@ -84,10 +87,11 @@ import UserNotifications
         self.mealMetadataStore = mealMetadataStore ?? .shared
         self.localSaveOverride = localSaveOverride
         self.considerMealQuiet = considerMealQuiet
-        self.cartridgeMonitor = cartridgeMonitor
+        self.cartridgeMonitor = cartridgeMonitor ?? .shared
         self.cartridgeStepProvider = cartridgeStepProvider
         self.localSaveGateState = coreDataManager.map { localSaveJournal.recoveryState(coreDataManager: $0) } ?? .ready
         self.originalTreatment = treatmentToEdit
+        self.deletionSnapshot = treatmentToEdit.map(TreatmentSnapshot.init(treatmentEntry:))
         self.initialTreatmentState = treatmentToEdit.map {
             TreatmentEditorInitialState(
                 selectedType: $0.treatmentType,
@@ -191,12 +195,9 @@ import UserNotifications
         isExistingPlannedMeal && selectedDate != originalTreatment?.date && selectedDate <= Date()
     }
     var selectedCarbohydrateDurationMinutes: Double { selectedMealKind.durationMinutes }
-    var deletionMayLeaveHealthCopy: Bool {
-        guard let originalTreatment else { return false }
-        return originalTreatment.localTreatmentUUID != nil &&
-            originalTreatment.healthKitSyncVersion != nil &&
-            (originalTreatment.treatmentType == .Insulin || originalTreatment.isConfirmedMeal)
-    }
+    var deletionMayLeaveHealthCopy: Bool { deletionSnapshot?.deletionMayLeaveHealthCopy == true }
+    var requiresDeletionConfirmation: Bool { deletionSnapshot?.requiresDeletionConfirmation == true }
+    var deletionDescription: String { deletionSnapshot?.deletionDescription ?? "" }
 
     var navigationTitle: String {
         isAddMode ? Texts_TreatmentsView.addTreatmentTitle : Texts_TreatmentsView.editTreatmentTitle
@@ -239,6 +240,7 @@ import UserNotifications
     }
 
     var canSaveTreatment: Bool {
+        guard !didAttemptProtectedWrite else { return false }
         if isExistingCancelledMeal || wouldChangeHealthSyncedTreatmentType { return false }
         if (requiresDurableLocalInsert || requiresDurableLocalMutation),
            let coreDataManager,
@@ -297,6 +299,7 @@ import UserNotifications
     }
 
     func saveTreatment() -> Bool {
+        guard !didAttemptProtectedWrite else { return false }
         guard carbohydrateAdviceEntryIsValid else {
             alertMessage = TreatmentEditorAlertMessage(title: Texts_Common.warning,
                 message: "Kontrollér lokal logning og registrér kun hurtige kulhydrater, du har spist.")
@@ -365,11 +368,12 @@ import UserNotifications
         if requiresDurableLocalInsert {
             localSaveGateState = localSaveJournal.recoveryState(coreDataManager: coreDataManager)
             let intent = PenDoseLogIntent(
-                insulinUnits: selectedType == .Insulin ? storedValue : 0,
+                insulinUnits: selectedType == .Carbs ? 0 : storedValue,
                 carbohydrateGrams: selectedType == .Carbs ? storedValue : 0,
                 mealKind: selectedType == .Carbs ? selectedMealKind : nil,
-                insulinDate: selectedType == .Insulin ? selectedDate : nil,
-                mealDate: selectedType == .Carbs ? selectedDate : nil)
+                insulinDate: selectedType == .Carbs ? nil : selectedDate,
+                mealDate: selectedType == .Carbs ? selectedDate : nil,
+                isBasal: selectedType == .BasalInjection)
             guard localSaveGateState == .ready,
                   localSaveJournal.begin(localSaveOperation,
                     expectsBolus: selectedType == .Insulin, expectsMeal: selectedType == .Carbs,
@@ -390,9 +394,15 @@ import UserNotifications
             return false
         }
         if treatmentToEdit != nil && !treatmentHasChanges { return true }
-        if requiresDurableLocalMutation {
-            guard let treatmentToEdit,
-                  localSaveJournal.beginMutation(treatmentToEdit) else {
+        // Preserve the original type across the mutation itself.
+        let durableMutation = requiresDurableLocalMutation
+        if durableMutation {
+            guard let treatmentToEdit, deletionSnapshot?.matchesValues(of: treatmentToEdit) == true else {
+                alertMessage = TreatmentEditorAlertMessage(title: Texts_Common.warning,
+                    message: "Behandlingen er ændret. Åbn den igen fra Historik.")
+                return false
+            }
+            guard localSaveJournal.beginMutation(treatmentToEdit) else {
                 localSaveGateState = localSaveJournal.recoveryState(coreDataManager: coreDataManager)
                 alertMessage = TreatmentEditorAlertMessage(title: Texts_Common.warning,
                     message: localSaveGateState.message.isEmpty ?
@@ -400,6 +410,7 @@ import UserNotifications
                         localSaveGateState.message)
                 return false
             }
+            didAttemptProtectedWrite = true
         }
         let mealState = selectedType == .Carbs ? selectedMealStateForSave : nil
         var savedTreatment: TreatmentEntry?
@@ -450,6 +461,16 @@ import UserNotifications
                 treatmentChanged = true
             }
 
+            if durableMutation && !treatmentChanged {
+                // Complete a no-op only after confirming the row on disk. A successful
+                // dismissal must never leave a mutation marker blocking the next editor.
+                guard localSaveJournal.completeMutationVerified(coreDataManager: coreDataManager,
+                    entry: treatmentToEdit) else {
+                    localSaveGateState = localSaveJournal.recoveryState(coreDataManager: coreDataManager)
+                    return false
+                }
+                return true
+            }
             if treatmentChanged {
                 // A legacy local record gets an identity on its first edit. Imported and Watch
                 // records retain their original source identity.
@@ -462,14 +483,14 @@ import UserNotifications
                 treatmentToEdit.modifiedAt = now
                 markHealthWritePendingIfNeeded(treatmentToEdit)
                 treatmentToEdit.uploaded = false
-                let saved = requiresDurableLocalMutation || changesBasal || selectedType == .BgCheck
+                let saved = durableMutation || changesBasal || selectedType == .BgCheck
                     ? (localSaveOverride?() ?? coreDataManager.saveChangesSynchronously())
                     : coreDataManager.saveChanges()
-                guard saved, !requiresDurableLocalMutation ||
+                guard saved, !durableMutation ||
                     localSaveJournal.completeMutationVerified(coreDataManager: coreDataManager,
                         entry: treatmentToEdit) else {
                     if selectedType == .BgCheck { markCheckUncertain() }
-                    if requiresDurableLocalMutation {
+                    if durableMutation {
                         localSaveGateState = localSaveJournal.recoveryState(coreDataManager: coreDataManager)
                         alertMessage = TreatmentEditorAlertMessage(title: Texts_Common.warning,
                             message: "Lagringsstatus er usikker. Kontrollér behandlingshistorikken og eventuelt Sundhed. Log ikke samme dosis igen.")
@@ -477,7 +498,7 @@ import UserNotifications
                     trace("failed to save an edited treatment", log: log, category: ConstantsLog.categoryApplicationDataTreatments, type: .error)
                     return false
                 }
-                if requiresDurableLocalMutation { localSaveGateState = .ready }
+                if durableMutation { localSaveGateState = .ready }
 
                 // A treatment edit is an explicit user-provoked data change. Keep the developer
                 // trace useful while attaching only the controlled type and treatment date to the
@@ -500,6 +521,7 @@ import UserNotifications
             }
             savedTreatment = treatmentToEdit
         } else {
+            if requiresDurableLocalInsert { didAttemptProtectedWrite = true }
             let entry = TreatmentEntry(
                 date: selectedDate,
                 value: storedValue,
@@ -510,7 +532,7 @@ import UserNotifications
                 nsManagedObjectContext: coreDataManager.mainManagedObjectContext
             )
             entry.localTreatmentUUID = requiresDurableLocalInsert
-                ? (selectedType == .Insulin ? localSaveOperation.bolusUUID : localSaveOperation.mealUUID)
+                ? (selectedType == .Carbs ? localSaveOperation.mealUUID : localSaveOperation.bolusUUID)
                 : UUID().uuidString
             entry.createdAt = now
             entry.modifiedAt = now
@@ -526,7 +548,7 @@ import UserNotifications
                 : coreDataManager.saveChanges()
             guard saved, !requiresDurableLocalInsert || localSaveJournal.completeVerified(
                 coreDataManager: coreDataManager, operation: localSaveOperation,
-                insulinUnits: selectedType == .Insulin ? storedValue : 0,
+                insulinUnits: selectedType == .Carbs ? 0 : storedValue,
                 carbohydrateGrams: selectedType == .Carbs ? storedValue : 0) else {
                 if selectedType == .BgCheck { markCheckUncertain() }
                 if requiresDurableLocalInsert {
@@ -643,8 +665,12 @@ import UserNotifications
         guard let coreDataManager = coreDataManager, let treatmentToEdit = treatmentToEdit(in: coreDataManager) else {
             return false
         }
-        let durableMutation = treatmentToEdit.treatmentType == .Insulin ||
-            treatmentToEdit.treatmentType == .Carbs
+        guard deletionSnapshot?.stillMatchesForDeletion(treatmentToEdit) == true else {
+            alertMessage = TreatmentEditorAlertMessage(title: Texts_Common.warning,
+                message: "Behandlingen er ændret eller kan ikke slettes her. Kontrollér Historik igen.")
+            return false
+        }
+        let durableMutation = treatmentToEdit.treatmentType.requiresProtectedWrite
         if durableMutation {
             guard localSaveJournal.beginMutation(treatmentToEdit) else {
                 localSaveGateState = localSaveJournal.recoveryState(coreDataManager: coreDataManager)
@@ -674,7 +700,7 @@ import UserNotifications
             return false
         }
         if durableMutation { localSaveGateState = .ready }
-        if durableMutation { HealthKitLocalTherapyWriter.shared.retryPending() }
+        if durableMutation && treatmentToEdit.treatmentType != .BasalInjection { HealthKitLocalTherapyWriter.shared.retryPending() }
         if treatmentToEdit.treatmentType == .BasalInjection {
             BasalReminderScheduler.shared.refreshAfterTreatmentChange(coreDataManager: coreDataManager)
         }
@@ -709,22 +735,19 @@ import UserNotifications
 
     // MARK: - private functions
 
-    /// New bolus and carbohydrate entries receive a durable operation marker before insertion.
+    /// New bolus, basal and carbohydrate entries receive a durable operation marker before insertion.
     /// An uncertain parent save must not be retried with another UUID, even after reopening.
     private var requiresDurableLocalInsert: Bool {
-        isAddMode && (selectedType == .Insulin || selectedType == .Carbs)
+        isAddMode && selectedType.requiresProtectedWrite
     }
 
     private var requiresDurableLocalMutation: Bool {
-        !isAddMode && (selectedType == .Insulin || selectedType == .Carbs ||
-                       originalTreatment?.treatmentType == .Insulin ||
-                       originalTreatment?.treatmentType == .Carbs)
+        !isAddMode && (selectedType.requiresProtectedWrite ||
+                       originalTreatment?.treatmentType.requiresProtectedWrite == true)
     }
 
     func acknowledgePreviouslyFoundTreatment() {
-        guard localSaveGateState == .foundPriorEntry ||
-                localSaveGateState == .noLocalEntryHealthUncertain ||
-                localSaveGateState == .uncertainMutationAfterRestart else { return }
+        guard localSaveGateState.canAcknowledge else { return }
         guard let coreDataManager else { return }
         localSaveGateState = localSaveJournal.acknowledge(localSaveGateState, marker: originalMarker,
                                                           coreDataManager: coreDataManager)
@@ -1373,7 +1396,7 @@ struct PenDoseScenarioForecast {
          mealShortcutDefaults: UserDefaults = .standard,
          mealShortcutTherapyManager: TherapyMetricsManager = .shared,
          mealShortcutCalendar: @escaping () -> Calendar = { .current },
-         cartridgeMonitor: PenCartridgeMonitor = .shared,
+         cartridgeMonitor: PenCartridgeMonitor? = nil,
          walkStatus: @escaping @MainActor () -> Bool = { WalkPlanStore.hasOpenWalk }) {
         let logJournal = logJournal ?? .shared
         self.walkStatus = walkStatus
@@ -1396,7 +1419,7 @@ struct PenDoseScenarioForecast {
         self.mealShortcutDefaults = mealShortcutDefaults
         self.mealShortcutTherapyManager = mealShortcutTherapyManager
         self.mealShortcutCalendar = mealShortcutCalendar
-        self.cartridgeMonitor = cartridgeMonitor
+        self.cartridgeMonitor = cartridgeMonitor ?? .shared
         self.storageGateState = logJournal.recoveryState(coreDataManager: coreDataManager)
         if storageGateState != .ready { statusMessage = storageGateState.message }
     }
@@ -1593,6 +1616,16 @@ struct PenDoseScenarioForecast {
         // while their actual dose field remains under their control.
         insulinEntry = .manual
         return true
+    }
+
+    /// Read-only preview, never included in the dose suggestion or inventory.
+    var lowCartridgeAfterEntry: Double? {
+        guard cartridgeAllocation == nil, let total = parsedUnits,
+              let threshold = cartridgeMonitor.threshold, !cartridgeNeedsReplacement(for: total),
+              let projected = PenCartridgeInventory.projectedRemaining(
+                after: total, remaining: cartridgeMonitor.snapshot.remainingUnits),
+              projected <= threshold else { return nil }
+        return projected
     }
 
     var cartridgeNeedsReplacement: Bool {
@@ -3103,13 +3136,10 @@ struct PenDoseScenarioForecast {
     }
 
     func acknowledgePreviouslyFoundTreatment() {
-        guard storageGateState == .foundPriorEntry ||
-                storageGateState == .noLocalEntryHealthUncertain ||
-                storageGateState == .uncertainMutationAfterRestart else { return }
+        guard storageGateState.canAcknowledge else { return }
         storageGateState = logJournal.acknowledge(storageGateState, marker: originalMarker,
                                                    coreDataManager: coreDataManager)
-        statusMessage = storageGateState == .ready
-            ? "Du har bekræftet, at du har kontrolleret xDrip og Sundhed." : storageGateState.message
+        statusMessage = storageGateState == .ready ? "Kontrol bekræftet." : storageGateState.message
     }
 
     private var parsedCarbs: Double? {
@@ -3452,9 +3482,12 @@ struct PenDoseLogIntent: Codable, Equatable {
     let mealKindRaw: String?
     let insulinDate: Date?
     let mealDate: Date?
+    // Older journals have no discriminator. Their insulin UUID always denotes a bolus.
+    let isBasal: Bool?
 
     init(insulinUnits: Double, carbohydrateGrams: Double, mealKind: TreatmentMealKind?,
-         insulinDate: Date?, mealDate: Date?) {
+         insulinDate: Date?, mealDate: Date?, isBasal: Bool = false) {
+        self.isBasal = isBasal ? true : nil
         self.insulinUnits = insulinUnits
         self.carbohydrateGrams = carbohydrateGrams
         self.mealKindRaw = carbohydrateGrams > 0 ? mealKind?.rawValue : nil
@@ -3479,6 +3512,16 @@ struct PenDoseLogIntent: Codable, Equatable {
         case noLocalEntryHealthUncertain
         case partialOrUnreadable
         case uncertainMutationAfterRestart
+        case noLocalBasalEntry
+
+        var canAcknowledge: Bool {
+            self == .foundPriorEntry || self == .noLocalEntryHealthUncertain ||
+                self == .uncertainMutationAfterRestart || self == .noLocalBasalEntry
+        }
+
+        var acknowledgementTitle: String {
+            self == .noLocalBasalEntry ? "Jeg har kontrolleret Historik" : "Jeg har kontrolleret xDrip og Sundhed"
+        }
 
         var message: String {
             switch self {
@@ -3487,10 +3530,12 @@ struct PenDoseLogIntent: Codable, Equatable {
                 return "En tidligere lagring er usikker. Luk og genåbn appen, og kontrollér behandlingshistorikken før ny logning."
             case .foundPriorEntry:
                 return "En tidligere registrering blev fundet. Kontrollér den i behandlingshistorikken før ny logning."
+            case .noLocalBasalEntry:
+                return "Ingen lokal basalregistrering blev fundet. Kontrollér Historik før ny registrering."
             case .noLocalEntryHealthUncertain:
                 return "Ingen lokal registrering blev fundet, men Sundhed kan have modtaget en kopi. Kontrollér både xDrip og Sundhed før ny logning."
             case .partialOrUnreadable:
-                return "Tidligere lagring kan ikke afstemmes sikkert. Log ikke samme dosis igen; kontrollér behandlingshistorikken."
+                return "Tidligere lagring kan ikke afstemmes sikkert. Kontrollér Historik, før du registrerer igen."
             case .uncertainMutationAfterRestart:
                 return "En ændring af insulin eller kulhydrater kunne ikke bekræftes. Kontrollér behandlingshistorikken og eventuelt Sundhed før ny registrering."
             }
@@ -3696,23 +3741,26 @@ struct PenDoseLogIntent: Codable, Equatable {
         if pending.processToken == processToken { return .awaitingRestart }
         let found = persistedEntries(coreDataManager: coreDataManager, operation: pending.operation)
         guard let found else { return .partialOrUnreadable }
-        let bolusCount = found.filter {
+        let basal = pending.intent?.isBasal == true
+        let expectedInsulin = pending.expectsBolus || basal
+        let insulinCount = found.filter {
             $0.localTreatmentUUID == pending.operation.bolusUUID &&
-                $0.treatmentType == .Insulin && !$0.treatmentdeleted
+                $0.treatmentType == (basal ? .BasalInjection : .Insulin) && !$0.treatmentdeleted
         }.count
         let mealCount = found.filter {
             $0.localTreatmentUUID == pending.operation.mealUUID &&
                 $0.treatmentType == .Carbs && !$0.treatmentdeleted
         }.count
-        let count = bolusCount + mealCount
-        let expected = (pending.expectsBolus ? 1 : 0) + (pending.expectsMeal ? 1 : 0)
-        if count == 0 {
+        let count = insulinCount + mealCount
+        let expected = (expectedInsulin ? 1 : 0) + (pending.expectsMeal ? 1 : 0)
+        if found.isEmpty {
+            if basal { return .noLocalBasalEntry }
             // A Health write may have seen a child-context save before the parent failed.
             // A missing local row is not proof that no Health sample was delivered.
             return .noLocalEntryHealthUncertain
         }
         return found.count == expected && count == expected &&
-            bolusCount == (pending.expectsBolus ? 1 : 0) &&
+            insulinCount == (expectedInsulin ? 1 : 0) &&
             mealCount == (pending.expectsMeal ? 1 : 0) ? .foundPriorEntry : .partialOrUnreadable
     }
 
@@ -3720,15 +3768,18 @@ struct PenDoseLogIntent: Codable, Equatable {
     /// context before removing the write-ahead marker or reporting a completed treatment.
     func completeVerified(coreDataManager: CoreDataManager, operation: PenDoseLogOperation,
                           insulinUnits: Double, carbohydrateGrams: Double) -> Bool {
-        guard let found = persistedEntries(coreDataManager: coreDataManager, operation: operation) else {
+        guard let pending = try? readPending(), pending.operation == operation,
+              pending.processToken == processToken,
+              let found = persistedEntries(coreDataManager: coreDataManager, operation: operation) else {
             return false
         }
+        let insulinType: TreatmentType = pending.intent?.isBasal == true ? .BasalInjection : .Insulin
         let bolus = found.filter { $0.localTreatmentUUID == operation.bolusUUID }
         let meal = found.filter { $0.localTreatmentUUID == operation.mealUUID }
         guard bolus.count == (insulinUnits > 0 ? 1 : 0),
               meal.count == (carbohydrateGrams > 0 ? 1 : 0),
               found.count == bolus.count + meal.count,
-              bolus.allSatisfy({ $0.treatmentType == .Insulin && !$0.treatmentdeleted && $0.value == insulinUnits }),
+              bolus.allSatisfy({ $0.treatmentType == insulinType && !$0.treatmentdeleted && $0.value == insulinUnits }),
               meal.allSatisfy({ $0.treatmentType == .Carbs && !$0.treatmentdeleted && $0.value == carbohydrateGrams }) else {
             return false
         }
@@ -3737,9 +3788,8 @@ struct PenDoseLogIntent: Codable, Equatable {
 
     private func persistedEntries(coreDataManager: CoreDataManager,
                                   operation: PenDoseLogOperation) -> [PersistedTreatment]? {
-        guard let coordinator = coreDataManager.privateManagedObjectContext.persistentStoreCoordinator else {
-            return nil
-        }
+        guard let coordinator = coreDataManager.privateManagedObjectContext.persistentStoreCoordinator,
+              !coordinator.persistentStores.isEmpty else { return nil }
         let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
         context.persistentStoreCoordinator = coordinator
         var found: [PersistedTreatment]?

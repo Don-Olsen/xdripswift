@@ -16,6 +16,7 @@ struct BluetoothPeripheralsNavigationView: View {
     @StateObject private var router: BluetoothPeripheralsRouter
     @StateObject private var viewModel: BluetoothPeripheralsViewModel
     @State private var lastSensorHealthDetailRequest = 0
+    @Binding private var requestsSensorSetup: Bool
 
     private let coreDataManager: CoreDataManager
     private let bluetoothPeripheralManager: BluetoothPeripheralManaging
@@ -26,11 +27,13 @@ struct BluetoothPeripheralsNavigationView: View {
         coreDataManager: CoreDataManager,
         bluetoothPeripheralManager: BluetoothPeripheralManaging,
         sensorProvider: ActiveSensorProviding?,
+        requestsSensorSetup: Binding<Bool> = .constant(false),
         sensorHealthDetailRequest: Int = 0
     ) {
         self.coreDataManager = coreDataManager
         self.bluetoothPeripheralManager = bluetoothPeripheralManager
         self.sensorProvider = sensorProvider
+        _requestsSensorSetup = requestsSensorSetup
         self.sensorHealthDetailRequest = sensorHealthDetailRequest
         _router = StateObject(wrappedValue: BluetoothPeripheralsRouter())
         _viewModel = StateObject(wrappedValue: BluetoothPeripheralsViewModel(
@@ -42,6 +45,7 @@ struct BluetoothPeripheralsNavigationView: View {
         navigationContent
         .tint(ConstantsAppColors.navigationTint)
         .onAppear(perform: handleSensorHealthDetailRequest)
+        .onChange(of: requestsSensorSetup) { if $0 { handleSensorHealthDetailRequest() } }
         .onChange(of: sensorHealthDetailRequest) { _ in handleSensorHealthDetailRequest() }
     }
 
@@ -143,6 +147,16 @@ struct BluetoothPeripheralsNavigationView: View {
 
     /// Opens the current transmitter detail only after the user taps its in-app banner.
     private func handleSensorHealthDetailRequest() {
+        if requestsSensorSetup {
+            requestsSensorSetup = false
+            guard viewModel.validateCanAdd(category: .CGM),
+                  bluetoothPeripheralManager.getCGMTransmitter() == nil,
+                  !bluetoothPeripheralManager.getBluetoothPeripherals().contains(where: { $0.bluetoothPeripheralType().category() == .CGM })
+            else { return }
+            router.path.removeAll()
+            router.showPeripheralTypes(category: .CGM)
+            return
+        }
         guard sensorHealthDetailRequest > 0,
               sensorHealthDetailRequest != lastSensorHealthDetailRequest,
               let transmitter = bluetoothPeripheralManager.getCGMTransmitter() as? BluetoothTransmitter,
@@ -455,7 +469,7 @@ struct BluetoothPeripheralCategorySelectionView: View {
 
     private func subtitle(for category: BluetoothPeripheralCategory) -> String {
         let count = viewModel.bluetoothPeripheralTypes(for: category).count
-        return count == 1 ? "1 type" : "\(count) types"
+        return count == 1 ? "1 type" : "\(count) typer"
     }
 
 }
@@ -477,7 +491,7 @@ struct BluetoothPeripheralTypeSelectionView: View {
                     } label: {
                         BluetoothPeripheralSelectionRow(
                             title: bluetoothPeripheralType.bluetoothPeripheralDisplayTitle,
-                            subtitle: nil,
+                            subtitle: Self.setupHint(for: bluetoothPeripheralType),
                             systemImage: category.systemImage()
                         )
                     }
@@ -491,9 +505,20 @@ struct BluetoothPeripheralTypeSelectionView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(ConstantsUI.listBackGroundColor)
-        .navigationTitle(category.rawValue)
+        .navigationTitle(category == .CGM ? "Vælg sensor" : category.rawValue)
         .navigationBarTitleDisplayMode(.large)
         .onlineHelp(category.onlineHelpTopic)
+    }
+
+    static func setupHint(for type: BluetoothPeripheralType) -> String? {
+        switch type {
+        case .Libre2Type: return "Scan sensoren med toppen af din iPhone."
+        case .DexcomG7Type: return "Vælg forbindelse, og hav parringskoden klar."
+        case .DexcomType: return "Vælg forbindelse, og hav senderens ID klar."
+        case .MedtrumTouchCareNanoType: return "Forbind via pumpen og EasyPatch."
+        case .MiaoMiaoType, .BubbleType: return "Hold senderen tæt på din iPhone."
+        default: return nil
+        }
     }
 
     private func open(type bluetoothPeripheralType: BluetoothPeripheralType) {

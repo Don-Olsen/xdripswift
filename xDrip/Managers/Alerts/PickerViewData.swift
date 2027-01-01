@@ -4,6 +4,7 @@ import Foundation
 public class PickerViewData {
     var mainTitle: String?
     var largePresentationTitle: String?
+    var pauseScope: String?
     var subTitle: String?
     var data: [String]
     var selectedRow: Int

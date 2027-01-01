@@ -119,7 +119,12 @@ enum ComplicationReadingSource: String, Codable {
     /// The phone retains its earlier neutral colour after seven minutes.
     /// A direct sample must never retain colour longer than its source lifetime.
     func showsColor(measuredAt: Date, at date: Date) -> Bool {
-        isCurrent(measuredAt: measuredAt, at: date) && date.timeIntervalSince(measuredAt) <= 420
+        canPresent(measuredAt: measuredAt, at: date) && date.timeIntervalSince(measuredAt) <= 420
+    }
+
+    /// Keep transfer clock tolerance separate from the displayed value.
+    func canPresent(measuredAt: Date, at date: Date) -> Bool {
+        measuredAt <= date && isCurrent(measuredAt: measuredAt, at: date)
     }
 
     func isCurrent(measuredAt: Date, at date: Date) -> Bool {

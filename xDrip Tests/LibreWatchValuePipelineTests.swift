@@ -7325,8 +7325,10 @@ extension LibreWatchValuePipelineTests {
         try checkAutomaticWatchTransition(from: 70, kind: .low, to: 69, expecting: .low, seconds: 300)
     }
 
-    func testExplicitWatchGroupPauseWithSameDeadlineSurvivesReload() throws {
-        try checkAutomaticWatchTransition(from: 70, kind: .low, to: 38, expecting: nil, manualPause: true)
+    func testExplicitWatchPauseWithSameDeadlineSurvivesReloadWithoutWideningLow() throws {
+        try checkAutomaticWatchTransition(from: 70, kind: .low, to: 38, expecting: .veryLow, manualPause: true)
+        try checkAutomaticWatchTransition(from: 70, kind: .low, to: 69, expecting: nil, manualPause: true)
+        try checkAutomaticWatchTransition(from: 38, kind: .veryLow, to: 70, expecting: nil, manualPause: true)
         try checkAutomaticWatchTransition(from: 200, kind: .high, to: 260, expecting: nil, manualPause: true)
     }
 
@@ -7413,7 +7415,7 @@ extension LibreWatchValuePipelineTests {
         XCTAssertEqual(restoredSettings.snoozeAllUntil, until)
     }
 
-    func testWatchLowSnoozeAlsoSuppressesUrgentLowAndSurvivesNewConfig() {
+    func testWatchLowSnoozeSurvivesNewConfigButNeverSuppressesUrgentLow() {
         let settings = alarmSettings()
         var state = LibreWatchAlarmState()
         state.use(settings)
@@ -7421,11 +7423,47 @@ extension LibreWatchValuePipelineTests {
         var newer = settings
         newer.revision += 1
         state.use(newer)
-        XCTAssertNil(state.accept(id: UUID(), measuredAt: receivedAt, glucose: 38,
+        XCTAssertNil(state.accept(id: UUID(), measuredAt: receivedAt, glucose: 70,
             settings: newer, delegation: alarmDelegation(newer), watchOwnsSensor: true, now: receivedAt))
-        let later = receivedAt.addingTimeInterval(601)
+        let later = receivedAt.addingTimeInterval(60)
         XCTAssertEqual(state.accept(id: UUID(), measuredAt: later, glucose: 38,
             settings: newer, delegation: alarmDelegation(newer), watchOwnsSensor: true, now: later)?.kind, .veryLow)
+    }
+
+    func testLowOnlyHandoffAcrossLegacyWireRestartAndReplyAcknowledgement() throws {
+        struct OldWatchPayload: Decodable { let snoozes: [LibreWatchAlarmSnooze] }
+        let original = alarmSettings()
+        let deadline = receivedAt.addingTimeInterval(600)
+        var state = LibreWatchAlarmState()
+        state.use(original)
+        state.snooze(.low, until: deadline)
+        XCTAssertEqual(state.userSnoozes, [.init(kind: .low, until: deadline)])
+        var offered = original
+        offered.revision += 1
+        offered.snoozes = state.userSnoozes
+        XCTAssertEqual(LibreWatchAlarmState().snoozedUntil(.veryLow, settings: offered), .distantPast)
+        offered.separateIndividualLow()
+        XCTAssertFalse(original.sameConfiguration(as: offered))
+        let data = try JSONEncoder().encode(offered)
+        XCTAssertTrue(try JSONDecoder().decode(OldWatchPayload.self, from: data).snoozes.isEmpty)
+        let echoed = try JSONDecoder().decode(LibreWatchAlarmSettings.self, from: data)
+        state.acknowledgePhoneSnoozes(echoed)
+        XCTAssertTrue(state.userSnoozes.isEmpty)
+        XCTAssertEqual(state.snoozedUntil(.low, settings: echoed), deadline)
+        XCTAssertEqual(state.snoozedUntil(.veryLow, settings: echoed), .distantPast)
+        XCTAssertTrue(echoed.matchesPendingGlucoseSettings(original, kind: .veryLow, at: receivedAt))
+        XCTAssertFalse(echoed.matchesPendingGlucoseSettings(original, kind: .low, at: receivedAt))
+        var negotiation = LibreWatchAlarmConfiguration(settings: original, delegation: alarmDelegation(original))
+        XCTAssertTrue(negotiation.propose(echoed, session: session))
+        let pending = try XCTUnwrap(negotiation.effectiveSettings)
+        XCTAssertEqual(state.snoozedUntil(.low, settings: pending), deadline)
+        XCTAssertEqual(state.snoozedUntil(.veryLow, settings: pending), .distantPast)
+        XCTAssertTrue(negotiation.confirm(alarmDelegation(echoed), session: session))
+        XCTAssertFalse(negotiation.confirm(alarmDelegation(original), session: session))
+        XCTAssertEqual(negotiation.effectiveSettings, echoed)
+        state.snooze(.veryLow, until: deadline)
+        XCTAssertEqual(state.snoozedUntil(.veryLow, settings: original), deadline)
+        XCTAssertEqual(state.snoozedUntil(.low, settings: original), deadline)
     }
 
     func testWatchAlarmSensorSessionChangeInvalidatesPreviousMeasurementAndSnooze() {
@@ -7482,6 +7520,8 @@ extension LibreWatchValuePipelineTests {
         XCTAssertFalse(permitted(state, snoozed))
         var locallySnoozed = state
         locallySnoozed.snooze(.low, until: receivedAt.addingTimeInterval(60))
+        XCTAssertTrue(permitted(locallySnoozed, settings))
+        locallySnoozed.snooze(.veryLow, until: receivedAt.addingTimeInterval(60))
         XCTAssertFalse(permitted(locallySnoozed, settings))
         _ = state.accept(id: UUID(), measuredAt: receivedAt.addingTimeInterval(1), glucose: 120,
             settings: settings, delegation: alarmDelegation(settings), watchOwnsSensor: true,
@@ -7548,7 +7588,9 @@ extension LibreWatchValuePipelineTests {
         XCTAssertTrue(permitted(restored))
         state.snooze(.low, until: receivedAt.addingTimeInterval(600))
         let snoozed = try JSONDecoder().decode(LibreWatchAlarmState.self, from: JSONEncoder().encode(state))
-        XCTAssertFalse(permitted(snoozed))
+        XCTAssertTrue(permitted(snoozed))
+        state.snooze(.veryLow, until: receivedAt.addingTimeInterval(600))
+        XCTAssertFalse(permitted(state))
         state = restored
         _ = state.accept(id: UUID(), measuredAt: receivedAt.addingTimeInterval(60), glucose: 120,
             settings: settings, delegation: alarmDelegation(settings), watchOwnsSensor: true,
@@ -8057,9 +8099,9 @@ extension LibreWatchValuePipelineTests {
                 let changed = setting(revision: 2, snoozes: highSnoozes + [protectedSnooze], silence: expiry)
                 var guarded = LibreWatchAlarmConfiguration(settings: initial, delegation: alarmDelegation(initial))
                 XCTAssertTrue(guarded.propose(changed, session: session))
-                XCTAssertFalse(permitted(guarded), "Only high-group snooze changes may be ignored")
+                XCTAssertEqual(permitted(guarded), kind == .veryLow && protectedKind == .low)
                 XCTAssertTrue(guarded.confirm(alarmDelegation(changed), session: session))
-                XCTAssertFalse(permitted(guarded))
+                XCTAssertEqual(permitted(guarded), kind == .veryLow && protectedKind == .low)
             }
             let noSelectivePause = setting(revision: 2, snoozes: highSnoozes, silence: nil)
             var ordinary = LibreWatchAlarmConfiguration(settings: initial, delegation: alarmDelegation(initial))
@@ -8122,25 +8164,34 @@ extension LibreWatchValuePipelineTests {
         }
     }
 
-    func testLegacyWatchPauseMigrationRequiresMatchedReceiptAndKeepsUnknownPause() throws {
+    func testLegacyWatchPauseMigrationSeparatesAutomaticReceiptFromAmbiguousLowPair() throws {
         let settings = alarmSettings()
         var state = LibreWatchAlarmState(sessionID: settings.sessionID, sensorIdentity: settings.sensorIdentity)
         let end = receivedAt.addingTimeInterval(300)
         state.snoozes = [.init(kind: .low, until: end), .init(kind: .veryLow, until: end)]
         let legacy = try JSONDecoder().decode(LibreWatchAlarmState.self, from: JSONEncoder().encode(state))
-        XCTAssertEqual(legacy.snoozedUntil(.veryLow, settings: settings), end)
+        XCTAssertEqual(legacy.snoozedUntil(.low, settings: settings), end)
+        XCTAssertEqual(legacy.snoozedUntil(.veryLow, settings: settings), .distantPast)
+        var explicit = legacy
+        explicit.snoozeFromUser(.veryLow, until: end, at: receivedAt)
+        let current = try JSONDecoder().decode(LibreWatchAlarmState.self, from: JSONEncoder().encode(explicit))
+        XCTAssertEqual(current.snoozedUntil(.veryLow, settings: settings), end)
+        var distinct = legacy
+        distinct.snoozes = [.init(kind: .low, until: end), .init(kind: .veryLow, until: end.addingTimeInterval(-15))]
+        XCTAssertEqual(distinct.snoozedUntil(.veryLow, settings: settings), end.addingTimeInterval(-15))
         state.automaticThrottle = .init(kind: .low, readingID: UUID(), until: end)
         XCTAssertTrue(state.userSnoozes.isEmpty)
         XCTAssertEqual(state.candidate(glucose: 44, settings: settings, now: receivedAt)?.kind, .veryLow)
         state.snoozeFromUser(.low, until: end, at: receivedAt)
-        XCTAssertEqual(state.snoozedUntil(.veryLow, settings: settings), end)
-        XCTAssertNil(state.candidate(glucose: 44, settings: settings, now: receivedAt))
+        XCTAssertEqual(state.snoozedUntil(.low, settings: settings), end)
+        XCTAssertEqual(state.snoozedUntil(.veryLow, settings: settings), .distantPast)
+        XCTAssertEqual(state.candidate(glucose: 44, settings: settings, now: receivedAt)?.kind, .veryLow)
     }
 
     func testPendingWatchRequestRechecksNewestAfterEscalationNormalStopAndTransfer() throws {
         let settings = alarmSettings()
         let delegation = alarmDelegation(settings)
-        for scenario in ["worse", "normal", "user", "sensor", "cancel"] {
+        for scenario in ["worse", "normal", "user", "urgentPause", "sensor", "cancel"] {
             var state = LibreWatchAlarmState(sessionID: settings.sessionID, sensorIdentity: settings.sensorIdentity)
             var queue = WatchGlucoseDeliveryQueue()
             func accept(_ glucose: Double, _ offset: Double) -> WatchGlucoseDeliveryQueue.Candidate? {
@@ -8157,6 +8208,7 @@ extension LibreWatchValuePipelineTests {
             XCTAssertNil(queue.enqueue(latest))
             let now = receivedAt.addingTimeInterval(4)
             if scenario == "normal" { XCTAssertNil(queue.enqueue(accept(114, 3))) }
+            if scenario == "urgentPause" { state.snoozeFromUser(.veryLow, until: now.addingTimeInterval(300), at: now) }
             if scenario == "user" { state.snoozeFromUser(.low, until: now.addingTimeInterval(300), at: now) }
             if scenario == "sensor" {
                 state.use(.init(sessionID: UUID(), sensorIdentity: "replaced", revision: 1,
@@ -8172,7 +8224,7 @@ extension LibreWatchValuePipelineTests {
             }
             XCTAssertFalse(current(first))
             let waiting = queue.finished(first.id)
-            if scenario == "worse" {
+            if scenario == "worse" || scenario == "user" {
                 let next = try XCTUnwrap(waiting)
                 XCTAssertEqual(next.id, latest.id)
                 XCTAssertTrue(current(next))
@@ -10490,7 +10542,8 @@ extension LibreWatchValuePipelineTests {
             let before = restored
             XCTAssertEqual(attempt(&restored), next == 69)
             if next == 69 {
-                XCTAssertEqual(restored.snoozedUntil(.veryLow, settings: settings), receivedAt.addingTimeInterval(990))
+                XCTAssertEqual(restored.snoozedUntil(.low, settings: settings), receivedAt.addingTimeInterval(990))
+                XCTAssertEqual(restored.snoozedUntil(.veryLow, settings: settings), .distantPast)
                 XCTAssertFalse(attempt(&restored), "The same action cannot extend a user pause")
             } else {
                 XCTAssertEqual(restored, before, "Escalation or normalization makes the earlier low stale")

@@ -221,6 +221,7 @@ final class MealQuietTests: XCTestCase {
             inputs.complete(inputs.waiting())
             await waitUntil { inputs.returned == 1 }
             XCTAssertNotNil(manager.waitingUntil)
+            XCTAssertEqual(manager.displayStatus(at: inputs.now), .waiting)
             change(inputs)
             manager.refreshMeasuredBasis(at: inputs.now)
             XCTAssertEqual(manager.document.records["meal"]?.decision, .rejected)
@@ -325,12 +326,14 @@ final class MealQuietTests: XCTestCase {
         let eaten = inputs.now.addingTimeInterval(-120)
         inputs.consider(manager, eatingAt: eaten)
         XCTAssertEqual(manager.document.records["meal"]?.decision, .pending)
+        XCTAssertEqual(manager.displayStatus(at: inputs.now), .assessing)
         XCTAssertNil(manager.activePeriod(at: inputs.now))
         XCTAssertFalse(manager.shouldSuppress(.high, at: inputs.now))
         await waitUntil { inputs.requests == 1 }
         inputs.complete()
         await waitUntil { inputs.returned == 1 }
         let period = try XCTUnwrap(manager.activePeriod(at: inputs.now))
+        XCTAssertEqual(manager.displayStatus(at: inputs.now), .active(until: period.until))
         XCTAssertEqual(period.startedAt, eaten)
         XCTAssertEqual(period.until, eaten.addingTimeInterval(30 * 60))
         XCTAssertEqual(manager.document.active?.sourceSignature, inputs.signature)
@@ -588,12 +591,14 @@ final class MealQuietTests: XCTestCase {
         let activeRestart = inputs.manager(configured: false)
         XCTAssertEqual(activeRestart.activePeriod(at: inputs.now), original)
         XCTAssertFalse(activeRestart.shouldSuppress(.high, at: inputs.now), "Persisted activity is not persisted safety")
+        XCTAssertEqual(activeRestart.displayStatus(at: inputs.now), .assessing)
         activeRestart.configure(coreDataManager: inputs.core)
         await waitUntil { inputs.requests == 3 }
         XCTAssertFalse(activeRestart.shouldSuppress(.high, at: inputs.now))
         inputs.complete()
         await waitUntil { inputs.returned == 3 }
         XCTAssertTrue(activeRestart.shouldSuppress(.high, at: inputs.now))
+        XCTAssertEqual(activeRestart.displayStatus(at: inputs.now), .active(until: original.until))
         XCTAssertEqual(activeRestart.activePeriod(at: inputs.now), original)
     }
 
@@ -906,6 +911,59 @@ final class MealQuietTests: XCTestCase {
         XCTAssertEqual(manager.latestExplanation,
             "Måltidsro startede ikke: Gemte mad- og insulinregistreringer kunne ikke bekræftes.")
         XCTAssertEqual(inputs.manager(configured: false).latestExplanation, manager.latestExplanation)
+    }
+
+    @MainActor func testFirstActivationPickerAllowsFirstChoiceAndCancellationWritesNothing() {
+        let inputs = MealQuietInputs()
+        let manager = inputs.manager(configured: false)
+        let before = inputs.data
+        let first = AlertsSettingsView.mealQuietDurationSelection(manager, activating: true)
+        XCTAssertEqual(first.data.first, "15 minutter")
+        XCTAssertNotEqual(first.selectedRow, 0)
+        first.didSelectRow?(0)
+        first.cancel?()
+        XCTAssertEqual(inputs.data, before)
+        XCTAssertNil(manager.durationMinutes)
+        XCTAssertFalse(manager.configured)
+        let again = AlertsSettingsView.mealQuietDurationSelection(manager, activating: true)
+        again.action(0)
+        XCTAssertTrue(manager.configured)
+        XCTAssertEqual(manager.durationMinutes, 15)
+        let edit = AlertsSettingsView.mealQuietDurationSelection(manager, activating: false)
+        XCTAssertEqual(edit.selectedRow, 0)
+        edit.didSelectRow?(2)
+        edit.cancel?()
+        XCTAssertEqual(manager.durationMinutes, 15)
+    }
+
+    @MainActor func testFirstDurationConfirmationCommitsBothSettingsTogetherOrNeither() {
+        let inputs = MealQuietInputs()
+        let manager = inputs.manager(configured: false)
+        XCTAssertEqual(manager.displayStatus(at: inputs.now), .disabled)
+        let before = manager.revision
+        manager.confirmDuration(-1, activating: true)
+        XCTAssertEqual(manager.revision, before)
+        XCTAssertFalse(inputs.manager(configured: false).isEnabled)
+        manager.confirmDuration(45, activating: true)
+        XCTAssertGreaterThan(manager.revision, before)
+        let relaunched = inputs.manager(configured: false)
+        XCTAssertEqual(relaunched.durationMinutes, 45)
+        XCTAssertEqual(relaunched.displayStatus(at: inputs.now), .ready)
+        relaunched.setEnabled(false)
+        XCTAssertEqual(relaunched.displayStatus(at: inputs.now), .disabled)
+        relaunched.setEnabled(true)
+        XCTAssertTrue(relaunched.configured)
+        XCTAssertEqual(relaunched.durationMinutes, 45)
+    }
+
+    @MainActor func testFailedFirstDurationSaveDoesNotTurnMealQuietOn() {
+        let inputs = MealQuietInputs()
+        let manager = inputs.manager(configured: false)
+        inputs.failWrites = true
+        manager.confirmDuration(60, activating: true)
+        XCTAssertFalse(manager.configured)
+        XCTAssertEqual(manager.displayStatus(at: inputs.now), .disabled)
+        XCTAssertNotNil(manager.latestExplanation)
     }
 
     @MainActor func testLegacyExplanationWithoutDecisionTimeAndStorageFailure() async throws {

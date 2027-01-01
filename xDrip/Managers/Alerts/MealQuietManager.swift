@@ -229,6 +229,33 @@ struct MealQuietRules: Equatable {
         .init(revision: revision, period: storageAvailable && isEnabled ? document.active?.period : nil)
     }
 
+    /// SwiftUI only commits a first activation after the user picks a valid duration.
+    /// Leaving the picker (including an interactive pop) needs no rollback.
+    var configured: Bool { storageAvailable && isEnabled && durationMinutes != nil }
+
+    enum DisplayStatus: Equatable {
+        case disabled, ready, assessing, waiting, active(until: Date)
+    }
+
+    func displayStatus(at date: Date) -> DisplayStatus {
+        guard configured else { return .disabled }
+        if let period = activePeriod(at: date) {
+            // A restored period alone cannot suppress alarms before revalidation.
+            guard safety != nil else { return .assessing }
+            return .active(until: period.until)
+        }
+        if let waitingUntil, waitingUntil > date { return .waiting }
+        return document.hasPending ? .assessing : .ready
+    }
+
+    func confirmDuration(_ minutes: Int, activating: Bool) {
+        guard Self.validDurationMinutes.contains(minutes) else { return }
+        var next = document
+        next.durationMinutes = minutes
+        if activating { next.enabled = true }
+        if persist(next), activating { refreshMeasuredBasis(at: clock()) }
+    }
+
     func setEnabled(_ enabled: Bool) {
         var next = document
         next.enabled = enabled
@@ -241,10 +268,7 @@ struct MealQuietRules: Equatable {
     }
 
     func setDurationMinutes(_ minutes: Int) {
-        guard Self.validDurationMinutes.contains(minutes) else { return }
-        var next = document
-        next.durationMinutes = minutes
-        _ = persist(next) // The active record's absolute expiry is deliberately untouched.
+        confirmDuration(minutes, activating: false) // Do not move an active period’s expiry.
     }
 
     /// Presentation only: reuse the recorded decision; never reassess a meal from a view.
@@ -529,6 +553,7 @@ struct MealQuietRules: Equatable {
             end(reason: "Prognosegrundlaget kunne ikke bekræftes", at: now); return
         }
         if risk { end(reason: "Risiko for lavt blodsukker", at: now); return }
+        if safety == nil { objectWillChange.send() }
         safety = (outcome, token)
         NotificationCenter.default.post(name: Self.changed, object: self)
     }

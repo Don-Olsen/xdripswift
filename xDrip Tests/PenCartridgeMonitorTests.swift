@@ -5,6 +5,8 @@ import XCTest
 
 @MainActor final class PenCartridgeMonitorTests: XCTestCase {
     private final class Delivery: PenCartridgeNotificationDelivery {
+        var authorization: UNAuthorizationStatus = .authorized
+        func authorizationStatus() async -> UNAuthorizationStatus { authorization }
         var requests = [UNNotificationRequest]()
         var removed = [String]()
         var systemRequests = [String: UNNotificationRequest]()
@@ -153,6 +155,359 @@ import XCTest
         XCTAssertTrue(f.core.saveChangesSynchronously())
         await waitFor { monitor.snapshot.remainingUnits == 6 }
         XCTAssertEqual(f.delivery.requests.count, 1)
+    }
+
+    func testLowStockPreviewIncludesPrimingWithoutDebitingTheActualBalance() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        let monitor = f.monitor()
+        XCTAssertTrue(monitor.start(remaining: 25, threshold: 20))
+        await monitor.refresh()?.value
+        let calculator = f.calculator(monitor)
+        defer { calculator.stop() }
+        let cases: [(String, Double?)] = [("", nil), ("0", nil), ("2,5", nil), ("3", 20),
+                                           ("3,5", 19.5), ("23", 0), ("23,5", nil)]
+        for (text, expected) in cases {
+            calculator.insulinToLogText = text
+            XCTAssertEqual(calculator.lowCartridgeAfterEntry, expected, text)
+            XCTAssertEqual(monitor.snapshot.remainingUnits, 25)
+        }
+        XCTAssertTrue(calculator.cartridgeNeedsReplacement)
+        XCTAssertTrue(f.entries.isEmpty)
+        XCTAssertTrue(f.delivery.requests.isEmpty)
+        XCTAssertEqual(PenCartridgeInventory.projectedRemaining(after: 0.3, remaining: 2.3), 0)
+        XCTAssertNil(PenCartridgeInventory.projectedRemaining(after: 1, remaining: nil))
+        XCTAssertNil(PenCartridgeInventory.projectedRemaining(after: .nan, remaining: 5))
+    }
+
+    func testSpareReceiptSurvivesRelaunchAndDoesNotMaskSecondLevelFromWatch() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        f.now = Date().addingTimeInterval(-120)
+        var first: PenCartridgeMonitor? = f.monitor()
+        XCTAssertTrue(first!.start(remaining: 20, threshold: 20))
+        await first!.refresh()?.value
+        let request = try XCTUnwrap(f.delivery.requests.first)
+        let before = first!.snapshot
+        XCTAssertEqual(first!.nearEmptyThreshold, 10)
+        XCTAssertEqual(first!.lastSubmittedAt, f.now)
+        XCTAssertEqual(PenCartridgeMonitor.category.actions.last?.identifier, PenCartridgeMonitor.packedActionID)
+        first = nil
+
+        let cold = f.monitor(configured: false)
+        let accepted = f.now
+        var replies = 0
+        XCTAssertTrue(cold.handleResponse(request: request, action: PenCartridgeMonitor.packedActionID) { replies += 1 })
+        f.now.addTimeInterval(10)
+        XCTAssertTrue(cold.handleResponse(request: request, action: PenCartridgeMonitor.packedActionID) { replies += 1 })
+        cold.configure(coreDataManager: f.core)
+        await cold.refresh()?.value
+        XCTAssertEqual(replies, 2)
+        XCTAssertEqual(cold.snapshot, before)
+        XCTAssertEqual(cold.packedAt, accepted)
+        XCTAssertFalse(cold.canConfirmSpare)
+        XCTAssertFalse(cold.canRemindLater)
+        XCTAssertTrue(f.entries.isEmpty)
+        XCTAssertTrue(f.delivery.systemRequests.isEmpty)
+
+        let dose = f.dose(8, at: f.now, watch: true)
+        await cold.refresh()?.value
+        let second = try XCTUnwrap(f.delivery.requests.last)
+        XCTAssertEqual(second.content.title, "Ampullen er næsten tom")
+        XCTAssertNotEqual(second.identifier, request.identifier)
+        XCTAssertEqual(cold.lastSubmittedAt, f.now)
+        XCTAssertTrue(cold.isNearEmpty)
+        XCTAssertEqual(cold.snapshot.remainingUnits, 10)
+        XCTAssertTrue(cold.canRemindLater)
+        // The baseline is the same. A delayed tap must still target its own level.
+        XCTAssertTrue(cold.handleResponse(request: request, action: PenCartridgeMonitor.laterActionID) {})
+        XCTAssertTrue(cold.handleResponse(request: request, action: PenCartridgeMonitor.packedActionID) {})
+        await cold.refresh()?.value
+        XCTAssertNil(cold.snoozedUntil)
+        XCTAssertNotNil(f.delivery.systemRequests[second.identifier])
+        XCTAssertEqual(f.delivery.requests.count, 2)
+        XCTAssertEqual(cold.packedAt, accepted)
+        XCTAssertEqual(f.entries.count, 1)
+        XCTAssertEqual(dose.value, 8)
+        let restored = f.monitor()
+        await restored.refresh()?.value
+        XCTAssertEqual(restored.packedAt, accepted)
+        XCTAssertEqual(restored.snapshot.remainingUnits, 10)
+        XCTAssertEqual(f.delivery.requests.count, 2)
+    }
+
+    func testEscalationCancelsEarlierSnoozeEvenIfItsDeadlineHasNotPassed() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        let monitor = f.monitor()
+        XCTAssertTrue(monitor.start(remaining: 20, threshold: 20))
+        await monitor.refresh()?.value
+        monitor.remindLater()
+        await monitor.refresh()?.value
+        let snooze = try XCTUnwrap(f.delivery.requests.last)
+        XCTAssertEqual(monitor.snoozedUntil, f.now.addingTimeInterval(3600))
+        f.now.addTimeInterval(300)
+        f.dose(8, at: f.now)
+        await monitor.refresh()?.value
+        XCTAssertNil(monitor.snoozedUntil)
+        XCTAssertEqual(f.delivery.requests.count, 3)
+        XCTAssertEqual(f.delivery.systemRequests.count, 1)
+        XCTAssertTrue(f.delivery.removed.contains(snooze.identifier))
+        XCTAssertTrue(monitor.isNearEmpty)
+        let visible = await withCheckedContinuation { reply in
+            monitor.willPresent(snooze) { reply.resume(returning: $0) }
+        }
+        XCTAssertTrue(visible.isEmpty)
+        XCTAssertTrue(monitor.handleResponse(request: snooze, action: UNNotificationDefaultActionIdentifier) {})
+        XCTAssertNil(monitor.pendingOpenID)
+    }
+
+    func testReceiptCancelsOnlyCartridgeSnoozeAndCorrectionsKeepPhysicalSwitchTime() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        let monitor = f.monitor()
+        let switched = f.now
+        XCTAssertTrue(monitor.start(remaining: 300, threshold: 20))
+        await monitor.refresh()?.value
+        f.now.addTimeInterval(60)
+        XCTAssertTrue(monitor.setRemaining(15))
+        await monitor.refresh()?.value
+        let original = monitor.snapshot
+        XCTAssertEqual(original.lastReplacement, switched)
+        monitor.remindLater()
+        await monitor.refresh()?.value
+        XCTAssertNotNil(monitor.snoozedUntil)
+        monitor.confirmSpare()
+        monitor.confirmSpare()
+        await monitor.refresh()?.value
+        XCTAssertEqual(monitor.snapshot, original)
+        XCTAssertNil(monitor.snoozedUntil)
+        XCTAssertTrue(f.delivery.systemRequests.isEmpty)
+        XCTAssertEqual(monitor.packedAt, f.now)
+        XCTAssertTrue(monitor.setRemaining(25))
+        await monitor.refresh()?.value
+        XCTAssertTrue(monitor.setRemaining(15))
+        await monitor.refresh()?.value
+        XCTAssertEqual(f.delivery.requests.count, 2)
+        XCTAssertTrue(monitor.setRemaining(9))
+        await monitor.refresh()?.value
+        XCTAssertEqual(f.delivery.requests.count, 3)
+        XCTAssertEqual(monitor.snapshot.lastReplacement, switched)
+        f.now.addTimeInterval(60)
+        XCTAssertTrue(monitor.newCartridge())
+        await monitor.refresh()?.value
+        XCTAssertEqual(monitor.snapshot.lastReplacement, f.now)
+        XCTAssertEqual(monitor.snapshot.remainingUnits, 300)
+        XCTAssertNil(monitor.packedAt)
+        XCTAssertNil(monitor.lastSubmittedAt)
+        XCTAssertTrue(f.delivery.systemRequests.isEmpty)
+        XCTAssertTrue(f.entries.isEmpty)
+    }
+
+    func testDirectJumpToNearEmptyDoesNotEmitBothOrRepeatWhenEdited() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        let monitor = f.monitor()
+        XCTAssertTrue(monitor.start(remaining: 3.75, threshold: 7.5))
+        await monitor.refresh()?.value
+        XCTAssertEqual(monitor.nearEmptyThreshold, 3.75)
+        XCTAssertTrue(monitor.isNearEmpty)
+        XCTAssertEqual(f.delivery.requests.map { $0.content.title }, ["Ampullen er næsten tom"])
+        XCTAssertTrue(monitor.setRemaining(6))
+        await monitor.refresh()?.value
+        XCTAssertFalse(monitor.isNearEmpty)
+        XCTAssertTrue(monitor.setRemaining(0))
+        await monitor.refresh()?.value
+        XCTAssertTrue(monitor.isNearEmpty)
+        XCTAssertEqual(f.delivery.requests.count, 1)
+        monitor.setThreshold(100)
+        XCTAssertEqual(monitor.nearEmptyThreshold, 10)
+        await monitor.refresh()?.value
+        XCTAssertEqual(f.delivery.requests.count, 1)
+    }
+
+    func testLegacy4423ReminderNeverRepeatsCarryAndKeepsNearEmptyArmed() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        let inventory = PenCartridgeInventory(defaults: f.defaults, fileURL: f.directory.appendingPathComponent("baseline.json"))
+        XCTAssertTrue(inventory.beginCartridge(remaining: 20, at: f.now))
+        f.defaults.set(20.0, forKey: "penCartridge.threshold.v1")
+        let legacy: [String: Any] = [
+            "cartridgeID": try XCTUnwrap(inventory.cartridgeID).uuidString,
+            "baselineID": try XCTUnwrap(inventory.baselineID).uuidString,
+            "initialActionAvailable": true, "initialSubmitted": true,
+            "snoozeSubmitted": false, "wantsDetails": false
+        ]
+        f.defaults.set(try JSONSerialization.data(withJSONObject: legacy), forKey: "penCartridge.reminder.v1")
+        let updated = f.monitor()
+        await updated.refresh()?.value
+        XCTAssertTrue(f.delivery.requests.isEmpty)
+        XCTAssertTrue(updated.canConfirmSpare)
+        XCTAssertNil(updated.lastSubmittedAt)
+        updated.confirmSpare()
+        await updated.refresh()?.value
+        XCTAssertTrue(updated.setRemaining(10))
+        await updated.refresh()?.value
+        XCTAssertEqual(f.delivery.requests.map { $0.content.title }, ["Ampullen er næsten tom"])
+    }
+
+    func testEarlyCarryUsesOnlyRecurringRemainingDayConsumptionAndSharesFirstLevel() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        let calendar = Calendar.current
+        f.now = try XCTUnwrap(calendar.date(bySettingHour: 10, minute: 0, second: 0, of: f.now))
+        func past(_ days: Int, _ hour: Int) throws -> Date {
+            let day = try XCTUnwrap(calendar.date(byAdding: .day, value: -days, to: f.now))
+            return try XCTUnwrap(calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day))
+        }
+        for day in 1...3 {
+            f.dose(11, at: try past(day, 13))
+            f.dose(10, at: try past(day, 19), watch: true)
+        }
+        f.dose(25, at: try past(4, 8)) // already in the past at this time of day
+        f.dose(25, at: try past(8, 14)) // not in the last week
+        let deleted = f.dose(25, at: try past(5, 14))
+        deleted.treatmentdeleted = true
+        let duplicate = f.dose(12, at: try past(6, 14), watch: true)
+        let replay = f.dose(12, at: try past(6, 14), watch: true)
+        replay.watchSourceUUID = duplicate.watchSourceUUID
+        let remote = f.dose(28, at: try past(7, 14))
+        remote.healthKitSourceBundleIdentifier = "synthetic-remote"
+        XCTAssertTrue(f.core.saveChangesSynchronously())
+        let monitor = f.monitor()
+        XCTAssertTrue(monitor.start(remaining: 25, threshold: 20))
+        await monitor.refresh()?.value
+        XCTAssertFalse(monitor.snapshot.mayRunOutToday)
+        XCTAssertTrue(f.delivery.requests.isEmpty)
+        f.dose(23, at: try past(4, 18))
+        await monitor.refresh()?.value
+        XCTAssertTrue(monitor.snapshot.mayRunOutToday)
+        XCTAssertFalse(monitor.isNearEmpty)
+        XCTAssertEqual(monitor.snapshot.remainingUnits, 25)
+        XCTAssertEqual(f.delivery.requests.count, 1)
+        XCTAssertTrue(f.delivery.requests.first?.content.body.contains("i dag") == true)
+        f.now.addTimeInterval(600)
+        f.dose(3, at: f.now)
+        await monitor.refresh()?.value
+        XCTAssertEqual(monitor.snapshot.remainingUnits, 20)
+        XCTAssertFalse(monitor.snapshot.mayRunOutToday)
+        XCTAssertEqual(f.delivery.requests.count, 1)
+        f.now.addTimeInterval(600)
+        f.dose(8, at: f.now)
+        await monitor.refresh()?.value
+        XCTAssertEqual(f.delivery.requests.count, 2)
+        XCTAssertTrue(monitor.isNearEmpty)
+    }
+
+    func testExplicitForecastSnoozeSurvivesWindowEndAndRestartButNotNewCartridge() async throws {
+        for replace in [false, true] {
+            let f = Fixture()
+            defer { f.clean() }
+            let calendar = Calendar.current
+            f.now = try XCTUnwrap(calendar.date(bySettingHour: 21, minute: 50, second: 0, of: f.now))
+            for day in 1...4 {
+                let prior = try XCTUnwrap(calendar.date(byAdding: .day, value: -day, to: f.now))
+                f.dose(23, at: prior.addingTimeInterval(30 * 60))
+            }
+            var monitor: PenCartridgeMonitor? = f.monitor()
+            XCTAssertTrue(monitor!.start(remaining: 25, threshold: 20))
+            await monitor!.refresh()?.value
+            XCTAssertTrue(monitor!.snapshot.mayRunOutToday)
+            monitor!.remindLater()
+            await monitor!.refresh()?.value
+            let request = try XCTUnwrap(f.delivery.requests.last)
+            let due = f.now.addingTimeInterval(3600)
+            XCTAssertFalse(request.content.body.contains("i dag"))
+            monitor = nil
+
+            f.now.addTimeInterval(20 * 60)
+            let restored = f.monitor()
+            await restored.refresh()?.value
+            XCTAssertFalse(restored.snapshot.mayRunOutToday)
+            XCTAssertFalse(restored.isLow)
+            XCTAssertTrue(restored.canConfirmSpare)
+            XCTAssertEqual(restored.snoozedUntil, due)
+            if replace {
+                XCTAssertTrue(restored.newCartridge())
+                await restored.refresh()?.value
+                XCTAssertNil(restored.snoozedUntil)
+            }
+
+            f.now = due
+            await restored.refresh()?.value
+            let visible = await withCheckedContinuation { reply in
+                restored.willPresent(request) { reply.resume(returning: $0) }
+            }
+            XCTAssertEqual(visible.contains(.banner), !replace)
+            XCTAssertEqual(f.delivery.systemRequests[request.identifier] != nil, !replace)
+            XCTAssertEqual(f.delivery.requests.count, 2)
+        }
+    }
+
+    func testTestReminderIsIsolatedFromRealReceiptAndSnooze() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        let monitor = f.monitor()
+        XCTAssertTrue(monitor.start(remaining: 20, threshold: 20))
+        await monitor.refresh()?.value
+        monitor.remindLater()
+        await monitor.refresh()?.value
+        let before = monitor.snapshot
+        let due = monitor.snoozedUntil
+        let submitted = monitor.lastSubmittedAt
+        f.now.addTimeInterval(5)
+        try await monitor.testReminder()
+        let test = try XCTUnwrap(f.delivery.requests.last)
+        XCTAssertTrue(test.content.categoryIdentifier.isEmpty)
+        XCTAssertTrue(test.content.userInfo.isEmpty)
+        XCTAssertEqual(test.content.title, "Test af ampulpåmindelse")
+        let visible = await withCheckedContinuation { reply in
+            monitor.willPresent(test) { reply.resume(returning: $0) }
+        }
+        XCTAssertTrue(visible.contains(.banner))
+        XCTAssertTrue(monitor.handleResponse(request: test, action: PenCartridgeMonitor.packedActionID) {})
+        XCTAssertEqual(monitor.snapshot, before)
+        XCTAssertNil(monitor.packedAt)
+        XCTAssertEqual(monitor.snoozedUntil, due)
+        XCTAssertEqual(monitor.lastSubmittedAt, submitted)
+        XCTAssertTrue(f.entries.isEmpty)
+    }
+
+    func testDeniedNotificationPermissionDoesNotConsumeEitherWarningOrReportSubmission() async throws {
+        let f = Fixture()
+        defer { f.clean() }
+        let monitor = f.monitor()
+        f.delivery.authorization = .notDetermined
+        XCTAssertTrue(monitor.start(remaining: 20, threshold: 20))
+        await monitor.refresh()?.value
+        XCTAssertNil(monitor.lastSubmittedAt)
+        XCTAssertNotNil(monitor.issueMessage)
+        f.delivery.authorization = .denied
+        await monitor.refresh()?.value
+        do {
+            try await monitor.testReminder()
+            XCTFail("No test notification should be accepted while notifications are disabled")
+        } catch { XCTAssertEqual((error as? UNError)?.code, .notificationsNotAllowed) }
+        XCTAssertTrue(f.delivery.requests.isEmpty)
+        f.delivery.authorization = .authorized
+        await monitor.refresh()?.value
+        XCTAssertNil(monitor.issueMessage)
+        XCTAssertEqual(monitor.lastSubmittedAt, f.now)
+        let first = f.now
+        f.now.addTimeInterval(60)
+        f.delivery.authorization = .denied
+        XCTAssertTrue(monitor.setRemaining(10))
+        await monitor.refresh()?.value
+        XCTAssertEqual(monitor.lastSubmittedAt, first)
+        XCTAssertTrue(monitor.isNearEmpty)
+        XCTAssertNotNil(monitor.issueMessage)
+        XCTAssertEqual(f.delivery.requests.count, 1)
+        f.delivery.authorization = .authorized
+        await monitor.refresh()?.value
+        await monitor.refresh()?.value
+        XCTAssertNil(monitor.issueMessage)
+        XCTAssertEqual(monitor.lastSubmittedAt, f.now)
+        XCTAssertEqual(f.delivery.requests.map { $0.content.title }, ["Husk en ekstra ampul", "Ampullen er næsten tom"])
     }
 
     func testColdSnoozeUsesOriginalTapTimeAndDuplicateResponsesDoNotReplaceDeadline() async throws {

@@ -156,8 +156,8 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
         center.delegate = self
         center.getNotificationCategories { [weak self] categories in
             guard let self else { return }
-            var updated = categories
-            let action = UNNotificationAction(identifier: self.snoozeAction, title: "Snooze", options: [])
+            var updated = Set(categories.filter { $0.identifier != self.category })
+            let action = UNNotificationAction(identifier: self.snoozeAction, title: "Sæt på pause", options: [])
             updated.insert(UNNotificationCategory(identifier: self.category, actions: [action], intentIdentifiers: [], options: []))
             self.center.setNotificationCategories(updated)
         }
@@ -510,6 +510,13 @@ final class LibreWatchAlarmController: NSObject, UNUserNotificationCenterDelegat
             content.userInfo["selectiveSilenceGeneration"] = String(reading.silenceGeneration)
         }
         content.body = "\(reading.glucose.mgDlToMmolAndToString(mgDl: settings.isMgDl)) \(settings.isMgDl ? "mg/dL" : "mmol/L") · Direkte fra Libre · \(reading.measuredAt.formatted(date: .omitted, time: .shortened))"
+        if rule.allowsSnooze {
+            switch rule.kind {
+            case .high, .veryHigh: content.body += "\n" + AlarmPauseScope.group
+            case .veryLow: content.body += "\n" + AlarmPauseScope.urgentLow
+            case .low, .missed: break
+            }
+        }
         let request = UNNotificationRequest(identifier: identifier(for: rule.kind), content: content, trigger: nil)
         WatchDeliveryEvidenceStore.shared.record(stage: .alarmReadiness, payloadID: reading.id,
             sessionID: settings.sessionID, outcome: "glucoseNotificationRequested", stream: .diagnostic)

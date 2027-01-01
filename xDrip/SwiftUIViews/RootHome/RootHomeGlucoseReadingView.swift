@@ -25,6 +25,15 @@ struct RootHomeGlucoseReadingView: View {
     }
 
     var body: some View {
+        if let message = state.statusMessage {
+            Text(message).font(.headline).multilineTextAlignment(.center)
+                .minimumScaleFactor(0.7).frame(maxWidth: .infinity, minHeight: 44)
+        } else {
+            glucose
+        }
+    }
+
+    private var glucose: some View {
         VStack(spacing: 0) {
             if !isScreenLocked { reading }
             HStack(spacing: 6) {

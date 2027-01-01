@@ -361,6 +361,7 @@ struct RootTabView: View {
     @State private var selectedTab = Tab.home
     @State private var showsWalkReminder = false
     @State private var bluetoothDetailNavigationRequest = 0
+    @State private var requestsSensorSetup = false
 
     private let applicationCoordinator: RootApplicationCoordinator
     private let tabTitles: RootTabTitles
@@ -586,7 +587,11 @@ struct RootTabView: View {
                             && !stateModel.isPreparingIncomingBackup,
                         consumeCalculatorQuickAction: stateModel.consumePenCalculatorQuickAction,
                         showBluetooth: {
-                            bluetoothDetailNavigationRequest += 1
+                            if stateModel.dependencies?.rootHomeStateModel.state.offersSensorSetup == true {
+                                requestsSensorSetup = true
+                            } else {
+                                bluetoothDetailNavigationRequest += 1
+                            }
                             selectedTab = .bluetooth
                         }
                     )
@@ -628,6 +633,7 @@ struct RootTabView: View {
                             coreDataManager: dependencies.coreDataManager,
                             bluetoothPeripheralManager: dependencies.bluetoothPeripheralManager,
                             sensorProvider: stateModel.sensorProvider,
+                            requestsSensorSetup: $requestsSensorSetup,
                             sensorHealthDetailRequest: bluetoothDetailNavigationRequest
                         )
                     }

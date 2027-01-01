@@ -113,7 +113,7 @@ struct DiscreetAlertStatusView: View {
             }
             if controls {
                 AlertRouteLabel()
-                Text("Almindelige varsler følger lydløs og haptik på dine enheder. Ingen oplæsning. Tjek også Fokus.")
+                Text("Diskret dæmper oplæsning og lader systemet styre lyd og vibration. Meget lav, manglende måling og sensorfejl kan stadig give lyd.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -228,11 +228,12 @@ struct SnoozeView: View {
             if let until = silenceUntil, until > now {
                 Section {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Pause for valgte alarmer til \(until.formatted(date: .omitted, time: .shortened))")
+                        Text("Fælles pause til \(until.formatted(date: .omitted, time: .shortened))")
                             .fixedSize(horizontal: false, vertical: true)
-                        Text("Gælder hurtigt fald, høj, meget høj, hurtig stigning, kalibrering, lavt batteri og manglende Loop.")
+                        Text(AlarmPauseScope.group)
                             .font(.footnote).foregroundStyle(.secondary)
-                        Button("Afslut pause for valgte alarmer") { SelectiveAlarmSilence.end() }
+                        Button("Afslut fælles pause") { viewModel.endSharedPause() }
+                            .accessibilityHint("Individuelle pauser fortsætter.")
                             .frame(minHeight: 44)
                             .buttonStyle(.borderless)
                     }
@@ -304,19 +305,35 @@ struct SnoozeView: View {
     }
     
     @ViewBuilder private func alarmRow(for row: SnoozeViewModel.Row, status: SnoozeViewModel.Row.Status, at now: Date) -> some View {
-        Toggle(isOn: Binding(
-            get: { status.isMuted },
-            set: { viewModel.handleAlertToggleChanged(alertKind: row.alertKind, isOn: $0) }
-        )) {
-            if let until = status.effectiveUntil {
-                Text("\(TextsSnooze.snoozed_until) \(formattedDeadline(until, at: now))")
-                    .foregroundStyle(Color(.colorPrimary))
-            } else {
-                Text(TextsSnooze.not_snoozed)
-                    .foregroundStyle(Color(.colorTertiary))
+        let inherited = status.inheritedUntil
+        let separate = status.silenceUntil != nil || inherited != nil
+        VStack(alignment: .leading, spacing: 4) {
+            if let shared = status.silenceUntil {
+                Text("Fælles pause til \(formattedDeadline(shared, at: now))")
+            }
+            if let inherited {
+                let origin = row.alertKind == .low ? "Meget lav" : "Meget høj"
+                Text("Sat på pause med \(origin) til \(formattedDeadline(inherited, at: now))")
+            }
+            // A shared-only row is a status, never a switch that silently unpauses other alarms.
+            if !separate || status.individualUntil != nil {
+                Toggle(isOn: Binding(
+                    get: { status.individualUntil != nil },
+                    set: { viewModel.handleAlertToggleChanged(alertKind: row.alertKind, isOn: $0) }
+                )) {
+                    if let until = status.individualUntil {
+                        let label = separate ? "Individuel pause til" : TextsSnooze.snoozed_until
+                        Text("\(label) \(formattedDeadline(until, at: now))")
+                            .foregroundStyle(Color(.colorPrimary))
+                    } else {
+                        Text(TextsSnooze.not_snoozed)
+                            .foregroundStyle(Color(.colorTertiary))
+                    }
+                }
+                .tint(.green)
+                .accessibilityHint(separate ? "Ændrer kun denne alarm. Den fælles pause fortsætter." : "")
             }
         }
-        .tint(.green)
         .padding(.vertical, 6)
     }
 
@@ -337,20 +354,23 @@ struct SnoozeView: View {
         let alertKind: AlertKind
         let sectionTitle: String
         let individualUntil: Date?
+        var inheritedUntil: Date? = nil
 
         var id: Int { alertKind.rawValue }
 
         struct Status {
             let individualUntil: Date?
             let silenceUntil: Date?
-            var effectiveUntil: Date? { [individualUntil, silenceUntil].compactMap { $0 }.max() }
+            var inheritedUntil: Date? = nil
+            var effectiveUntil: Date? { [individualUntil, silenceUntil, inheritedUntil].compactMap { $0 }.max() }
             var isMuted: Bool { effectiveUntil != nil }
         }
 
         func status(at now: Date, silenceUntil: Date?) -> Status {
             let shared = SelectiveAlarmSilence.kinds.contains(alertKind) ? silenceUntil : nil
             return Status(individualUntil: individualUntil.flatMap { $0 > now ? $0 : nil },
-                          silenceUntil: shared.flatMap { $0 > now ? $0 : nil })
+                          silenceUntil: shared.flatMap { $0 > now ? $0 : nil },
+                          inheritedUntil: inheritedUntil.flatMap { $0 > now ? $0 : nil })
         }
     }
     
@@ -410,6 +430,11 @@ struct SnoozeView: View {
         }
     }
     
+    func endSharedPause() {
+        alertManager.endSharedPause()
+        refresh()
+    }
+
     func handleAlertToggleChanged(alertKind: AlertKind, isOn: Bool) {
         if isOn {
             pickerData = SnoozePickerData(
@@ -425,7 +450,7 @@ struct SnoozeView: View {
             )
         } else {
             // Changing from on to off means user wants to unsnooze.
-            alertManager.unSnooze(alertKind: alertKind, includingSelectiveSilence: true)
+            alertManager.unSnooze(alertKind: alertKind)
             refresh()
         }
     }
@@ -433,15 +458,22 @@ struct SnoozeView: View {
     private func createRows() -> [Row] {
         // This replaces the UITableView section/row building from
         // SnoozeViewController.cellForRowAt and titleForHeaderInSection.
+        let now = Date()
+        func until(_ kind: AlertKind) -> Date? {
+            alertManager.getSnoozeParameters(alertKind: kind).activeSnoozeUntil(at: now, clearExpired: false)
+        }
         return alertManager.enabledAlertKinds().map { alertKind in
-            let snooze = alertManager.getSnoozeParameters(alertKind: alertKind)
-            let until = snooze.snoozePeriodInMinutes > 0
-                ? snooze.snoozeTimeStamp?.addingTimeInterval(TimeInterval(snooze.snoozePeriodInMinutes) * 60)
-                : nil
-            return Row(alertKind: alertKind, sectionTitle: sectionTitle(for: alertKind), individualUntil: until)
+            let inherited: Date?
+            switch alertKind {
+            case .low: inherited = until(.verylow)
+            case .high: inherited = until(.veryhigh)
+            default: inherited = nil
+            }
+            return Row(alertKind: alertKind, sectionTitle: sectionTitle(for: alertKind),
+                       individualUntil: until(alertKind), inheritedUntil: inherited)
         }
     }
-    
+
     private func presentSnoozeAllPicker() {
         // Reused from snoozeAllUISwitchAction(_:) in SnoozeViewController:
         // default to the closest configured Snooze All duration.
@@ -457,7 +489,7 @@ struct SnoozeView: View {
             }
         }
         
-        pickerData = SnoozePickerData(PickerViewData(
+        let picker = PickerViewData(
             withMainTitle: Texts_HomeView.snoozeAllTitle,
             withSubTitle: Texts_Alerts.selectSnoozeTime,
             withData: ConstantsAlerts.snoozeValueStrings,
@@ -479,7 +511,9 @@ struct SnoozeView: View {
                 self.refresh()
             },
             didSelectRowHandler: nil
-        ))
+        )
+        picker.pauseScope = "Gælder også Meget lav, Lav og manglende målinger."
+        pickerData = SnoozePickerData(picker)
     }
     
     private func sectionTitle(for alertKind: AlertKind) -> String {
@@ -737,6 +771,7 @@ private struct LargeSnoozeWheelPicker: UIViewRepresentable {
 
 /// Shared snooze selection and callback handling with presentation-specific content.
 private struct SnoozePickerPresentationView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dismiss) private var dismiss
     @State private var selectedRow: Int
     @State private var actionWasHandled = false
@@ -772,9 +807,19 @@ private struct SnoozePickerPresentationView: View {
             onCancel: cancel,
             onConfirm: confirm
         ) {
+            if let scope = pickerData.pickerViewData.pauseScope {
+                ViewThatFits(in: .vertical) {
+                    Text(scope).fixedSize(horizontal: false, vertical: true)
+                    ScrollView { Text(scope).fixedSize(horizontal: false, vertical: true) }
+                }
+                .font(.subheadline)
+                .foregroundStyle(ConstantsAppColors.primaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             picker
         }
-        .presentationDetents(presentation.detents)
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize || pickerData.pickerViewData.pauseScope != nil
+            ? [.large] : presentation.detents)
         .interactiveDismissDisabled(presentation.isLarge)
         .onDisappear(perform: handleInteractiveDismissal)
     }

@@ -255,16 +255,17 @@ struct LibreDirectView: View {
 private struct WatchLocalNotificationTest: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("libreWatchLocalTestDue") private var due: Double = 0
-    @State private var now = Date()
+    @State private var delivery = AlarmProbeDelivery.scheduled
     @State private var sound = false
     @State private var requesting = false
     @State private var message: String?
 
     var body: some View {
         VStack(spacing: 5) {
-            if due > now.timeIntervalSince1970 {
+            if due > 0 && delivery == .scheduled {
                 Text("Prøven er planlagt. watchOS styrer levering i baggrunden.")
-            } else if due > 0 && now.timeIntervalSince1970 - due < 3600 {
+            } else if due > 0 {
+                Text(delivery.message)
                 Text("Mærkede du et prik?").bold()
                 HStack {
                     Button("Ja") { answer(true) }
@@ -282,14 +283,13 @@ private struct WatchLocalNotificationTest: View {
             }
         }
         .font(.caption2)
-        .onChange(of: scenePhase) { _, phase in if phase == .active { now = Date() } }
-        .task(id: due) {
-            now = Date()
-            let remaining = due - now.timeIntervalSince1970
-            guard remaining > 0 else { return }
-            guard remaining <= LibreWatchAlarmTest.delay + 1 else { due = 0; return }
-            do { try await Task.sleep(nanoseconds: UInt64((remaining + 0.1) * 1e9)) } catch { return }
-            now = Date()
+        .task(id: scenePhase == .active ? due : 0) {
+            let deadline = due
+            guard scenePhase == .active, deadline > 0, delivery != .delivered else { return }
+            let checked = await AlarmProbeDelivery.check(identifier: LibreWatchAlarmTest.identifier, deadline: deadline)
+            guard !Task.isCancelled, due == deadline else { return }
+            if let checked, checked != .scheduled { delivery = checked }
+            else { due = 0 }
         }
     }
 
@@ -302,9 +302,11 @@ private struct WatchLocalNotificationTest: View {
             return
         }
         do {
+            center.removeDeliveredNotifications(withIdentifiers: [LibreWatchAlarmTest.identifier])
+            let deadline = Date().timeIntervalSince1970 + LibreWatchAlarmTest.delay
             try await center.add(LibreWatchAlarmTest.request(sound: sound))
-            now = Date()
-            due = now.timeIntervalSince1970 + LibreWatchAlarmTest.delay
+            delivery = .scheduled
+            due = deadline
         } catch {
             message = "Uret kunne ikke planlægge prøven. Prøv igen."
         }

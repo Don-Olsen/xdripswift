@@ -429,6 +429,12 @@ struct WatchAGP: WatchPayload {
 enum LibreWatchAlarmKind: Int, Codable, CaseIterable {
     case veryLow = 0, low = 1, high = 2, veryHigh = 3, missed = 4
 
+    /// On iPhone pausing Low never disables Very Low. This direction matters:
+    /// repeat throttles and pre-migration receipts still use the full severity group.
+    var manualPauseTargets: [Self] {
+        self == .low ? [.low] : snoozeGroup
+    }
+
     var snoozeGroup: [Self] {
         switch self {
         case .veryLow, .low: return [.veryLow, .low]
@@ -459,6 +465,52 @@ struct LibreWatchAlarmRule: Codable, Equatable {
 struct LibreWatchAlarmSnooze: Codable, Equatable {
     let kind: LibreWatchAlarmKind
     let until: Date
+}
+
+/// The same scope is shown before a shared pause on either device.
+enum AlarmPauseScope {
+    // Describe the action in prose. An alarm title on its own means a current
+    // extra condition, e.g. a rapid rise that actually accompanies Very High.
+    static let group = "Fælles pause omfatter høj, meget høj, højt om lidt, hurtige stigninger og fald, kalibrering, lavt batteri og manglende Loop."
+    static let urgentLow = "Pauser både Meget lav og Lav."
+    static let low = "Pauser kun Lav. Meget lav fortsætter."
+}
+
+/// Elapsed time alone is not delivery evidence. The test ID and its delivery date
+/// must both match. Only a separate, explicit user answer can attest to a tap.
+enum AlarmProbeDelivery: Equatable {
+    case scheduled, unverified, delivered
+
+    static func status(due: Date, now: Date, deliveredAt: Date?) -> Self {
+        guard now >= due else { return .scheduled }
+        guard let deliveredAt, deliveredAt >= due.addingTimeInterval(-1),
+              deliveredAt <= now else { return .unverified }
+        return .delivered
+    }
+
+    var message: String {
+        switch self {
+        case .scheduled: return "Prøven er planlagt."
+        case .unverified: return "Levering kunne ikke bekræftes."
+        case .delivered: return "Prøven blev leveret."
+        }
+    }
+
+    /// One wake-up after the due time. Recheck when returning to the foreground.
+    /// Ignore invalid/stale deadlines after a clock change or an old test.
+    static func check(identifier: String, deadline: Double) async -> Self? {
+        let due = Date(timeIntervalSince1970: deadline)
+        let remaining = due.timeIntervalSinceNow
+        guard deadline > 0, (-3600...16).contains(remaining) else { return nil }
+        if remaining > -0.5 {
+            do {
+                try await Task.sleep(nanoseconds: UInt64((remaining + 0.5) * 1e9))
+            } catch { return nil }
+        }
+        let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
+        let latest = delivered.filter { $0.request.identifier == identifier }.map(\.date).max()
+        return status(due: due, now: Date(), deliveredAt: latest)
+    }
 }
 
 /// This request deliberately carries no live alarm identifiers, snooze action,
@@ -509,12 +561,42 @@ struct LibreWatchAlarmSettings: Codable, Equatable {
     var generatedAt: Date
     let isMgDl: Bool
     let rules: [LibreWatchAlarmRule]
-    let snoozes: [LibreWatchAlarmSnooze]
+    var snoozes: [LibreWatchAlarmSnooze]
     let snoozeAllUntil: Date?
     /// Separate from user snoozes: ending Lydløs must not undo a Watch snooze.
     var selectiveSilenceUntil: Date? = nil
     // Absent in older settings. Never encode a delivery receipt as a user pause.
     var automaticThrottles: [LibreWatchAlarmAutomaticThrottle]? = nil
+
+    // 4423 interprets a .low in the legacy list as a pause of BOTH Low and Very Low.
+    // Send an independent Low deadline. An old Watch may repeat Low, but will not
+    // inadvertently silence Very Low. A new Watch also accepts the old list format.
+    var individualLowUntil: Date? = nil
+    var individualHighUntil: Date? = nil
+    // A replay receipt is never an active snooze. The previous acknowledgement
+    // may have been lost before the user ended this pause on the phone.
+    var endedWatchPauses: [LibreWatchAlarmSnooze]? = nil
+
+    mutating func separateIndividualLow() {
+        for pause in snoozes where pause.kind == .low {
+            individualLowUntil = max(individualLowUntil ?? .distantPast, pause.until)
+        }
+        snoozes.removeAll { $0.kind == .low }
+    }
+
+    mutating func separateIndividualHigh() {
+        for pause in snoozes where pause.kind == .high {
+            individualHighUntil = max(individualHighUntil ?? .distantPast, pause.until)
+        }
+        snoozes.removeAll { $0.kind == .high }
+    }
+
+    var userPauses: [LibreWatchAlarmSnooze] {
+        var result = snoozes
+        if let individualLowUntil { result.append(.init(kind: .low, until: individualLowUntil)) }
+        if let individualHighUntil { result.append(.init(kind: .high, until: individualHighUntil)) }
+        return result
+    }
 
     static let selectivelySilencedKinds: [LibreWatchAlarmKind] = [.high, .veryHigh]
 
@@ -540,7 +622,8 @@ struct LibreWatchAlarmSettings: Codable, Equatable {
             (ownSnoozes == otherSnoozes || (ignoringDuplicateSnoozes &&
                 ownSnoozes.allSatisfy { otherSnoozes.contains($0) } &&
                 otherSnoozes.allSatisfy { ownSnoozes.contains($0) })) &&
-            snoozeAllUntil == other.snoozeAllUntil &&
+            (ignoringHighSnoozes || individualHighUntil == other.individualHighUntil) &&
+            individualLowUntil == other.individualLowUntil && snoozeAllUntil == other.snoozeAllUntil &&
             selectiveSilenceUntil == other.selectiveSilenceUntil &&
             (automaticThrottles ?? []) == (other.automaticThrottles ?? [])
     }
@@ -558,6 +641,19 @@ struct LibreWatchAlarmSettings: Codable, Equatable {
             return comparable.matchesPendingGlucoseSettings(submitted, kind: kind, at: now)
         }
         guard kind == .low || kind == .veryLow else { return false }
+        // A Low-only change (including the legacy representation) cannot invalidate
+        // a queued Very Low. Keep every other check, including the current lease.
+        if kind == .veryLow, individualLowUntil != submitted.individualLowUntil ||
+            snoozes.filter({ $0.kind == .low }) != submitted.snoozes.filter({ $0.kind == .low }) {
+            var current = self
+            var previous = submitted
+            current.individualLowUntil = nil
+            previous.individualLowUntil = nil
+            current.snoozes.removeAll { $0.kind == .low }
+            previous.snoozes.removeAll { $0.kind == .low }
+            return current.sameConfiguration(as: previous, ignoringDuplicateSnoozes: true) ||
+                current.matchesPendingGlucoseSettings(previous, kind: kind, at: now)
+        }
         // A user high snooze changes both the selective pause and high-group snoozes.
         // Neither changes an in-flight low; low/missed snoozes and all other inputs still match.
         let ignoresHighSnoozes = selectiveSilenceUntil != submitted.selectiveSilenceUntil ||
@@ -685,7 +781,10 @@ struct LibreWatchAlarmConfiguration: Codable, Equatable {
             selectiveSilenceUntil: [settings.selectiveSilenceUntil, pendingSettings.selectiveSilenceUntil]
                 .compactMap { $0 }.max(),
             automaticThrottles: settings.automaticThrottles == nil ? pendingSettings.automaticThrottles :
-                (settings.automaticThrottles ?? []) + (pendingSettings.automaticThrottles ?? []))
+                (settings.automaticThrottles ?? []) + (pendingSettings.automaticThrottles ?? []),
+            individualLowUntil: [settings.individualLowUntil, pendingSettings.individualLowUntil].compactMap { $0 }.max(),
+            individualHighUntil: [settings.individualHighUntil, pendingSettings.individualHighUntil].compactMap { $0 }.max(),
+            endedWatchPauses: settings.endedWatchPauses)
     }
 }
 
@@ -719,15 +818,24 @@ struct LibreWatchAlarmState: Codable, Equatable {
         [automaticThrottle].compactMap { $0 } + (otherThrottles ?? [])
     }
 
-    /// Old versions wrote the same expiry for both members as well as a receipt.
-    /// Only migrate the exact, tagged pair. Unattributed dates remain manual.
+    // 4423 emitted identical pairs for both Low and Very Low actions. Without
+    // an explicit scope those are indistinguishable. Keep Low, never infer an
+    // urgent pause. A standalone urgent pause or distinct deadline is unambiguous.
+    private(set) var hasIndependentLowPauses: Bool?
+
     var userSnoozes: [LibreWatchAlarmSnooze] {
-        guard otherThrottles == nil, let receipt = automaticThrottle,
-              receipt.kind != .missed,
-              receipt.kind.snoozeGroup.allSatisfy({ kind in
-                  snoozes.contains { $0.kind == kind && $0.until == receipt.until }
-              }) else { return snoozes }
-        return snoozes.filter { !receipt.kind.snoozeGroup.contains($0.kind) || $0.until != receipt.until }
+        var manual = snoozes
+        // Migrate old automatic receipts before resolving any ambiguous manual pair.
+        if otherThrottles == nil, let receipt = automaticThrottle, receipt.kind != .missed,
+           receipt.kind.snoozeGroup.allSatisfy({ kind in
+               snoozes.contains { $0.kind == kind && $0.until == receipt.until }
+           }) {
+            manual.removeAll { receipt.kind.snoozeGroup.contains($0.kind) && $0.until == receipt.until }
+        }
+        if hasIndependentLowPauses != true, let ordinary = manual.first(where: { $0.kind == .low }) {
+            manual.removeAll { $0.kind == .veryLow && $0.until == ordinary.until }
+        }
+        return manual
     }
     /// Optional for legacy states. Replay must not be mistaken for a new user action.
     var userHighSnooze: LibreWatchUserHighSnooze?
@@ -791,7 +899,11 @@ struct LibreWatchAlarmState: Codable, Equatable {
     }
 
     func snoozedUntil(_ kind: LibreWatchAlarmKind, settings: LibreWatchAlarmSettings) -> Date {
-        (userSnoozes + settings.snoozes).filter { kind.snoozeGroup.contains($0.kind) }.map(\.until).max() ?? .distantPast
+        // The Watch's explicit high action stores both thresholds. A phone
+        // High on its own must not suppress Very High after the shared pause ends.
+        (userSnoozes + settings.userPauses).filter {
+            $0.kind == kind || ($0.kind == .veryLow && kind == .low) || ($0.kind == .veryHigh && kind == .high)
+        }.map(\.until).max() ?? .distantPast
     }
 
     private func throttled(_ kind: LibreWatchAlarmKind, settings: LibreWatchAlarmSettings,
@@ -802,13 +914,16 @@ struct LibreWatchAlarmState: Codable, Equatable {
     }
 
     mutating func snooze(_ kind: LibreWatchAlarmKind, until: Date) {
-        if let episode, kind.snoozeGroup.contains(episode.rule.kind) { invalidateEpisode() }
+        if let episode, kind.manualPauseTargets.contains(episode.rule.kind) { invalidateEpisode() }
         // Explicit snooze must invalidate even an equal/shorter automatic expiry.
         snoozes = userSnoozes
-        let remaining = automaticThrottles.filter { !kind.snoozeGroup.contains($0.kind) }
+        let remaining = automaticThrottles.filter { !kind.manualPauseTargets.contains($0.kind) }
         automaticThrottle = remaining.first
         otherThrottles = Array(remaining.dropFirst())
-        for item in kind.snoozeGroup {
+        // Store only the selected low threshold. Very Low covers Low at
+        // evaluation time without creating an extra independent Low deadline.
+        if kind == .low || kind == .veryLow { hasIndependentLowPauses = true }
+        for item in kind == .veryLow ? [kind] : kind.manualPauseTargets {
             let previous = snoozes.first(where: { $0.kind == item })?.until ?? .distantPast
             snoozes.removeAll { $0.kind == item }
             snoozes.append(LibreWatchAlarmSnooze(kind: item, until: max(previous, until)))
@@ -837,7 +952,8 @@ struct LibreWatchAlarmState: Codable, Equatable {
         // A subsequent explicit phone Unsnooze must not be hidden by an old local overlay.
         snoozes = userSnoozes
         snoozes.removeAll { local in
-            settings.snoozes.contains { $0.kind == local.kind && $0.until >= local.until }
+            settings.endedWatchPauses?.contains(local) == true ||
+                settings.userPauses.contains { $0.kind == local.kind && $0.until >= local.until }
         }
     }
 
@@ -918,7 +1034,7 @@ struct LibreWatchAlarmState: Codable, Equatable {
         return true
     }
 
-    /// A user pause affects both members of a severity group. Reject stale actions
+    /// Use the same directional pause scope as iPhone. Reject stale actions
     /// before touching any snoozes, including notifications from an older app.
     mutating func snoozeNotification(
         kind: LibreWatchAlarmKind, session: String, reading: UUID?, episodeID: UUID?,
