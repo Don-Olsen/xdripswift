@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4426:start -->
+### TestFlight 7.1.1 (4426)
+
+- Kildecommit og tag: `72282c6b813fb72c4e7f8bee221f64839ebdf8bb` / `testflight-7.1.1-4426`.
+- Tests: 2772/2772 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2027-01-02T13:57:34.000687+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/1aca42c6-82a5-4962-b5ff-476f81eef74d).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4426:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Libre efter 4425 · 2. januar 2027
 
 - Telefon og ur bruger samme pakkesamler. Kun rækkefølgen 20, 18 og 8 byte får op til otte sekunder fra første del. Almindelige pakker behandles straks. En påbegyndt pakke kan kort udskyde det eksisterende genforbindelsesforsøg uden at forny fristen. Delpakker ryddes ved afbrydelse. Modtagerskift og sensorskift beskytter også mod forsinket levering på hovedtråden.
