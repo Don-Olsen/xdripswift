@@ -1,3 +1,11 @@
+## Måltidsro efter 4424 · 2. januar 2027
+
+- Med koden fra 4424 og kunstige minutmålinger kunne vi genskabe, at forsinkede prognoser får Måltidsro til at slutte, når prognosegrundlaget er over 330 sekunder gammelt. Målinger kan fortsat ankomme til tiden. Forsinkelserne er observeret i baggrunden. Det er uvist, om iOS satte appen på pause.
+- Ved start, genoptagelse og nye målinger under Måltidsro beder appen kortvarigt om baggrundstid til lagring og vurdering. Den frigiver anmodningen ved afslutning, systemudløb eller en lokal frist på otte sekunder. En nyere måling kan overhale en ældre under lagring. Appen springer da den forældede beregning over og prøver den nyeste måling. Ingen løbende timer mellem målingerne.
+- Syv nye test dækker bl.a. gyldighedsgrænsen, en simuleret periode på 90 minutter, risiko for lavt blodsukker, afvisning og udløb af baggrundstid, fejl ved lagring og en ny måling under lagring. Alarmgrænser, prognosemodel, dosisberegning og sensorlogik er uændrede. En for gammel prognose afslutter fortsat Måltidsro.
+- Lokal kontrol med isolerede data før versionsskiftet bestod med 2.749 XCTest på tidligere kode med de tre første test, derefter 2.753 XCTest på den rettede kode og 144 Node-test. Den nummererede version testes særskilt.
+- Åben fysisk kontrol på iPhone ved et normalt måltid, hvor Måltidsro starter. Følg prognosernes aktualitet med låst skærm, det oprindelige sluttidspunkt og batteriforbruget. Simulatoren kan ikke afgøre, hvor meget tid iOS tildeler i praksis.
+
 <!-- testflight-7.1.1-4424:start -->
 ### TestFlight 7.1.1 (4424)
 

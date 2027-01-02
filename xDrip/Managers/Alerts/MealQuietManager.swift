@@ -56,6 +56,43 @@ struct MealQuietRules: Equatable {
     }
 }
 
+/// Only covers work already in progress. Never grants permission to suppress an alarm.
+/// A separate owner per attempt keeps a late expiration from ending a newer request.
+@MainActor final class MealQuietForecastTask {
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+    private var deadline: Task<Void, Never>?
+    private let release: (UIBackgroundTaskIdentifier) -> Void
+
+    convenience init() {
+        self.init(begin: { expire in
+            UIApplication.shared.beginBackgroundTask(withName: "Meal quiet forecast", expirationHandler: expire)
+        }, end: { UIApplication.shared.endBackgroundTask($0) })
+    }
+
+    init(limit: Duration = .seconds(8),
+         begin: (@escaping @MainActor @Sendable () -> Void) -> UIBackgroundTaskIdentifier,
+         end: @escaping (UIBackgroundTaskIdentifier) -> Void) {
+        release = end
+        identifier = begin { [weak self] in self?.finish() }
+        guard identifier != .invalid else { return }
+        // Keep the owner alive even if a save callback is lost. No repeating timer.
+        let cutoff = ContinuousClock.now.advanced(by: limit)
+        deadline = Task { @MainActor [self] in
+            do { try await Task.sleep(until: cutoff, clock: .continuous) } catch { return }
+            finish()
+        }
+    }
+
+    func finish() {
+        guard identifier != .invalid else { return }
+        let completed = identifier
+        identifier = .invalid
+        deadline?.cancel()
+        deadline = nil
+        release(completed)
+    }
+}
+
 /// One small atomic document. A failed write removes permission to suppress; it never changes
 /// Core Data, the treatment journal, a dose, or an alarm's existing snooze/repeat state.
 @MainActor final class MealQuietManager: ObservableObject {
@@ -86,6 +123,7 @@ struct MealQuietRules: Equatable {
         var contextSignature: (() -> String)?
         var forecast: (@MainActor (CoreDataManager, Date) async -> GlucoseForecastSafetyOutcome)?
         var metadataStore: MealPlanMetadataStore?
+        var beginForecastTask: (@MainActor () -> MealQuietForecastTask)?
     }
 
     /// Only the first engine response may arm a wait. The durable decision remains
@@ -410,11 +448,20 @@ struct MealQuietRules: Equatable {
         evaluateStart(at: now)
     }
 
+    /// Called only when an actual forecast or its durable save is about to start.
+    /// No background time between readings or for unrelated alerts.
+    func beginForecastTask() -> MealQuietForecastTask? {
+        guard start != nil || activePeriod(at: clock()) != nil else { return nil }
+        return inputOverrides.beginForecastTask?() ?? MealQuietForecastTask()
+    }
+
     private func evaluateStart(at now: Date) {
         guard let coreDataManager, let start else { return }
         generation &+= 1
         let attempt = generation
+        let execution = beginForecastTask()
         startTask = Task { @MainActor [weak self] in
+            defer { execution?.finish() }
             guard let self, !Task.isCancelled, generation == attempt else { return }
             let outcome = await forecast(coreDataManager: coreDataManager, at: now)
             guard !Task.isCancelled, generation == attempt,
@@ -736,7 +783,9 @@ struct MealQuietRules: Equatable {
     private func refreshRestoredSafety() {
         guard let coreDataManager, let active = document.active, let token = inputRevisionToken() else { return }
         resumeTask?.cancel()
+        let execution = beginForecastTask()
         resumeTask = Task { @MainActor [weak self] in
+            defer { execution?.finish() }
             guard let self else { return }
             let outcome = await forecast(coreDataManager: coreDataManager, at: clock())
             guard !Task.isCancelled, document.active?.mealID == active.mealID else { return }

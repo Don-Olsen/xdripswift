@@ -634,6 +634,199 @@ final class MealQuietTests: XCTestCase {
         XCTAssertFalse(manager.shouldSuppress(.high, at: inputs.now))
     }
 
+    @MainActor func testProtectedForecastCoversDurableSaveAndEvaluationOnlyWhileQuietIsNeeded() async throws {
+        let inputs = MealQuietInputs()
+        let tasks = ForecastTaskProbe()
+        inputs.beginForecastTask = { tasks.make() }
+        let manager = inputs.manager()
+        XCTAssertNil(manager.beginForecastTask())
+        inputs.consider(manager)
+        XCTAssertEqual(tasks.started, 1, "Request time before the first asynchronous hop")
+        await waitUntil { inputs.requests == 1 }
+        inputs.complete(inputs.waiting())
+        await waitUntil { manager.waitingUntil != nil && tasks.released == [1] }
+
+        inputs.now.addTimeInterval(60)
+        inputs.sample = .init(date: inputs.now, glucoseMgdl: 120, sensorID: "sensor-A")
+        manager.refreshMeasuredBasis(at: inputs.now)
+        await waitUntil { inputs.requests == 2 }
+        inputs.complete()
+        await waitUntil { tasks.released == [1, 2] }
+        let expiry = try XCTUnwrap(manager.watchState.period?.until)
+
+        for minute in 2...9 {
+            inputs.now.addTimeInterval(60)
+            inputs.sample = .init(date: inputs.now, glucoseMgdl: 120, sensorID: "sensor-A")
+            var saved: ((Bool) -> Void)?
+            RootApplicationCoordinator.runSavedReadingForecast(quiet: manager, save: { completion in
+                XCTAssertEqual(tasks.started, minute + 1)
+                XCTAssertEqual(tasks.released.count, minute)
+                saved = completion
+            }, isCurrent: { true }, onSkip: { _ in XCTFail("Unexpected failure") }, evaluate: {
+                await Task.yield()
+                XCTAssertEqual(tasks.released.count, minute)
+                manager.acceptSafetyOutcome(inputs.outcome(), token: inputs.token, at: inputs.now)
+            })
+            inputs.core.saveChanges(completion: try XCTUnwrap(saved))
+            await waitUntil { tasks.released.count == minute + 1 }
+            XCTAssertEqual(tasks.released.last, minute + 1)
+            XCTAssertTrue(manager.shouldSuppress(.high, at: inputs.now))
+            XCTAssertEqual(manager.watchState.period?.until, expiry)
+        }
+        manager.end(reason: "Stop", at: inputs.now)
+        XCTAssertNil(manager.beginForecastTask())
+        XCTAssertEqual(tasks.started, tasks.released.count)
+    }
+
+    @MainActor func testNewReadingDuringSaveSkipsObsoleteForecastAndProtectsReplacement() async throws {
+        let inputs = MealQuietInputs()
+        let tasks = ForecastTaskProbe()
+        inputs.beginForecastTask = { tasks.make() }
+        let manager = inputs.manager()
+        await activate(manager, inputs: inputs)
+        var pending = 1
+        var saved: ((Bool) -> Void)?
+        var replacement: ((Bool) -> Void)?
+        var evaluated = [Int]()
+        RootApplicationCoordinator.runSavedReadingForecast(quiet: manager, save: { saved = $0 },
+            isCurrent: { pending == 1 }, onSkip: { reason in
+                XCTAssertEqual(reason, .superseded)
+                RootApplicationCoordinator.runSavedReadingForecast(quiet: manager, save: { replacement = $0 },
+                    isCurrent: { pending == 2 }, onSkip: { _ in XCTFail("Lost replacement") },
+                    evaluate: { evaluated.append(2) })
+            }, evaluate: { evaluated.append(1) })
+        pending = 2
+        try XCTUnwrap(saved)(true)
+        await waitUntil { replacement != nil }
+        XCTAssertEqual(evaluated, [])
+        XCTAssertEqual(tasks.started, 3)
+        XCTAssertEqual(tasks.released, [1, 2])
+        tasks.expirations[1]()
+        XCTAssertEqual(tasks.released, [1, 2])
+        try XCTUnwrap(replacement)(true)
+        await waitUntil { tasks.released == [1, 2, 3] }
+        XCTAssertEqual(evaluated, [2])
+    }
+
+    @MainActor func testForecastExecutionDenialAndFailedSaveDoNotChangeAlarmDecisions() async {
+        let inputs = MealQuietInputs()
+        let tasks = ForecastTaskProbe()
+        inputs.beginForecastTask = { tasks.make() }
+        let manager = inputs.manager()
+        await activate(manager, inputs: inputs)
+        var failures = 0
+        RootApplicationCoordinator.runSavedReadingForecast(quiet: manager, save: { $0(false) },
+            isCurrent: { XCTFail("Failed save"); return true },
+            onSkip: { XCTAssertEqual($0, .saveFailed); failures += 1 },
+            evaluate: { XCTFail("Failed save must not run a forecast") })
+        XCTAssertEqual(failures, 1)
+        XCTAssertEqual(tasks.released, [1, 2])
+
+        tasks.deny = true
+        RootApplicationCoordinator.runSavedReadingForecast(quiet: manager, save: { $0(true) },
+            isCurrent: { true }, onSkip: { _ in XCTFail("Unexpected failure") }, evaluate: {
+                manager.acceptSafetyOutcome(inputs.outcome(risk: true), token: inputs.token, at: inputs.now)
+            })
+        await waitUntil { manager.watchState.period == nil }
+        XCTAssertEqual(tasks.started, 3)
+        XCTAssertEqual(tasks.released, [1, 2], "Invalid system identifiers must never be ended")
+        XCTAssertFalse(manager.shouldSuppressHighSoon(at: inputs.now))
+        XCTAssertEqual(manager.document.records["meal"]?.reason, "Risiko for lavt blodsukker")
+    }
+
+    @MainActor func testForecastSystemExpirationAndTimeLimitReleaseOnlyTheirOwnTaskOnce() async {
+        let tasks = ForecastTaskProbe()
+        let old = tasks.make()
+        tasks.expirations[0]()
+        let current = tasks.make()
+        old.finish()
+        tasks.expirations[0]()
+        XCTAssertEqual(tasks.released, [1])
+        current.finish()
+        tasks.expirations[1]()
+        XCTAssertEqual(tasks.released, [1, 2])
+        let timed = tasks.make(limit: .milliseconds(10))
+        await waitUntil { tasks.released == [1, 2, 3] }
+        timed.finish()
+        tasks.expirations[2]()
+        XCTAssertEqual(tasks.released, [1, 2, 3])
+    }
+
+    @MainActor func testLateForecastsCannotKeepQuietBeyond330SecondsEvenWithFreshMinuteReadings() async {
+        let inputs = MealQuietInputs()
+        let manager = inputs.manager()
+        await activate(manager, inputs: inputs)
+        let origin = inputs.now
+        var late = inputs.outcome()
+        for minute in 1...5 {
+            inputs.now = origin.addingTimeInterval(Double(minute * 60))
+            inputs.sample = .init(date: inputs.now, glucoseMgdl: 120, sensorID: "sensor-A")
+            // Each result arrives after the next sample, even though glucose is unchanged.
+            manager.acceptSafetyOutcome(late, token: inputs.token, at: inputs.now)
+            XCTAssertTrue(manager.shouldSuppress(.high, at: inputs.now))
+            late = inputs.outcome()
+        }
+        inputs.now = origin.addingTimeInterval(330)
+        XCTAssertTrue(manager.shouldSuppressHighSoon(at: inputs.now))
+        inputs.now = origin.addingTimeInterval(331)
+        XCTAssertFalse(manager.shouldSuppressHighSoon(at: inputs.now))
+        XCTAssertEqual(manager.document.records["meal"]?.reason, "Prognosegrundlaget er ikke længere aktuelt")
+        XCTAssertEqual(manager.document.records["meal"]?.endedAt, inputs.now)
+        XCTAssertNil(manager.watchState.period)
+
+        inputs.now = origin.addingTimeInterval(360)
+        inputs.sample = .init(date: inputs.now, glucoseMgdl: 120, sensorID: "sensor-A")
+        manager.acceptSafetyOutcome(late, token: inputs.token, at: inputs.now)
+        manager.acceptSafetyOutcome(inputs.outcome(), token: inputs.token, at: inputs.now)
+        XCTAssertFalse(manager.shouldSuppress(.high, at: inputs.now))
+        XCTAssertNil(manager.watchState.period)
+        XCTAssertEqual(manager.document.records["meal"]?.decision, .ended)
+    }
+
+    @MainActor func testTimelyMinuteForecastsKeepQuietUntilOriginalNinetyMinuteDeadline() async throws {
+        let inputs = MealQuietInputs()
+        let manager = inputs.manager()
+        manager.setDurationMinutes(90)
+        await activate(manager, inputs: inputs)
+        let original = try XCTUnwrap(manager.activePeriod(at: inputs.now))
+        XCTAssertEqual(original.until, inputs.now.addingTimeInterval(90 * 60))
+        for minute in 1..<90 {
+            let measured = original.startedAt.addingTimeInterval(Double(minute * 60))
+            inputs.sample = .init(date: measured, glucoseMgdl: 120, sensorID: "sensor-A")
+            inputs.now = measured.addingTimeInterval(3)
+            manager.acceptSafetyOutcome(inputs.outcome(), token: inputs.token, at: inputs.now)
+            XCTAssertTrue(manager.shouldSuppressHighSoon(at: inputs.now), "Minute \(minute)")
+            XCTAssertFalse(manager.shouldSuppress(.low, at: inputs.now))
+            XCTAssertFalse(manager.shouldSuppress(.veryhigh, at: inputs.now))
+            XCTAssertEqual(manager.watchState.period, original)
+        }
+        XCTAssertEqual(inputs.clearCalls, 1)
+        inputs.now = original.until.addingTimeInterval(-1)
+        XCTAssertTrue(manager.shouldSuppress(.high, at: inputs.now))
+        inputs.now = original.until
+        XCTAssertFalse(manager.shouldSuppress(.high, at: inputs.now))
+        XCTAssertEqual(manager.document.records["meal"]?.endedAt, original.until)
+        XCTAssertNil(manager.watchState.period)
+    }
+
+    @MainActor func testRenewalBeforeExpiryStillWithdrawsQuietForCurrentLowRisk() async {
+        let inputs = MealQuietInputs()
+        let manager = inputs.manager()
+        await activate(manager, inputs: inputs)
+        inputs.now = inputs.now.addingTimeInterval(300)
+        inputs.sample = .init(date: inputs.now, glucoseMgdl: 120, sensorID: "sensor-A")
+        let previous = inputs.outcome()
+        manager.acceptSafetyOutcome(previous, token: inputs.token, at: inputs.now)
+        inputs.now = inputs.now.addingTimeInterval(60)
+        inputs.sample = .init(date: inputs.now, glucoseMgdl: 120, sensorID: "sensor-A")
+        XCTAssertTrue(manager.shouldSuppress(.high, at: inputs.now))
+        manager.acceptSafetyOutcome(inputs.outcome(risk: true), token: inputs.token, at: inputs.now)
+        manager.acceptSafetyOutcome(previous, token: inputs.token, at: inputs.now)
+        XCTAssertFalse(manager.shouldSuppressHighSoon(at: inputs.now))
+        XCTAssertEqual(manager.document.records["meal"]?.reason, "Risiko for lavt blodsukker")
+        XCTAssertNil(manager.watchState.period)
+    }
+
     @MainActor func testChangedIdentityOrInputRevisionCannotReusePriorSafety() async {
         let mutations: [(MealQuietInputs) -> Void] = [
             { $0.sample = .init(date: $0.now, glucoseMgdl: 121, sensorID: "sensor-A") },
@@ -1150,7 +1343,23 @@ final class MealQuietTests: XCTestCase {
     }
 }
 
+@MainActor private final class ForecastTaskProbe {
+    var deny = false
+    var started = 0
+    var released = [Int]()
+    var expirations = [@MainActor @Sendable () -> Void]()
+
+    func make(limit: Duration = .seconds(8)) -> MealQuietForecastTask {
+        MealQuietForecastTask(limit: limit, begin: { [self] expire in
+            started += 1
+            expirations.append(expire)
+            return deny ? .invalid : UIBackgroundTaskIdentifier(rawValue: started)
+        }, end: { [self] in released.append($0.rawValue) })
+    }
+}
+
 @MainActor private final class MealQuietInputs {
+    var beginForecastTask: (@MainActor () -> MealQuietForecastTask)?
     let core = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     var sample: GlucoseForecastSample?
@@ -1182,7 +1391,7 @@ final class MealQuietTests: XCTestCase {
                 }
                 returned += 1
                 return result
-            })
+            }, beginForecastTask: beginForecastTask)
         let manager = MealQuietManager(load: { [self] in data }, save: { [self] saved in
             if failWrites { throw CocoaError(.fileWriteUnknown) }
             data = saved

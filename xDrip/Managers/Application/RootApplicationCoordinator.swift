@@ -2702,6 +2702,31 @@ struct InitialCalibrationRequestGate {
         }
     }
 
+    enum ForecastSkip { case saveFailed, superseded }
+
+    /// Request time before the main/writer queue hops. A denial or expiration only
+    /// releases the request. The usual freshness and risk checks still decide the result.
+    static func runSavedReadingForecast(quiet: MealQuietManager,
+                                        save: (@escaping (Bool) -> Void) -> Void,
+                                        isCurrent: @escaping @MainActor () -> Bool,
+                                        onSkip: @escaping @MainActor (ForecastSkip) -> Void,
+                                        evaluate: @escaping @MainActor () async -> Void) {
+        let execution = quiet.beginForecastTask()
+        save { saved in
+            guard saved else {
+                execution?.finish()
+                onSkip(.saveFailed)
+                return
+            }
+            Task { @MainActor in
+                defer { execution?.finish() }
+                // Compare the entire pending reference, including same-ID corrections.
+                guard isCurrent() else { onSkip(.superseded); return }
+                await evaluate()
+            }
+        }
+    }
+
     private func retryLowSoonIfPending(using fresh: LowSoonReadingReference? = nil) {
         guard lowSoonPendingReference != nil,
               let current = fresh ?? currentLowSoonReference(),
@@ -2714,33 +2739,34 @@ struct InitialCalibrationRequestGate {
               pending.id != lowSoonCompletedID,
               lowSoonInFlightID == nil else { return }
         lowSoonInFlightID = pending.id
-        coreDataManager.saveChanges { [weak self] saved in
-            guard let self else { return }
-            guard saved else {
+        Self.runSavedReadingForecast(quiet: .shared, save: coreDataManager.saveChanges(completion:),
+            isCurrent: { [weak self] in self?.lowSoonPendingReference == pending },
+            onSkip: { [weak self] reason in
+                guard let self else { return }
                 self.lowSoonInFlightID = nil
                 let retry = self.lowSoonRetryAfterFlight
                 self.lowSoonRetryAfterFlight = false
-                if retry { self.retryLowSoonIfPending() }
-                return
-            }
-            let adapter: GlucoseForecastDataAdapter
-            if let existing = self.lowSoonForecastAdapter {
-                adapter = existing
-            } else {
-                adapter = GlucoseForecastDataAdapter(coreDataManager: coreDataManager)
-                self.lowSoonForecastAdapter = adapter
-            }
-            // Prospective transition evidence follows the same durable saved-reading event
-            // in master and follower mode. This utility task never waits on the sensor path.
-            Task.detached(priority: .utility) {
-                await adapter.monitorTransitionAfterSavedReading(at: .now)
-            }
-            Task { @MainActor [weak self] in
+                if reason == .superseded {
+                    pending.record(at: .now, highLimit: nil, outcome: nil, sharedSkip: "referenceNoLongerCurrent")
+                }
+                if retry || reason == .superseded { self.retryLowSoonIfPending() }
+            }, evaluate: { [weak self] in
+                guard let self else { return }
+                let adapter: GlucoseForecastDataAdapter
+                if let existing = self.lowSoonForecastAdapter {
+                    adapter = existing
+                } else {
+                    adapter = GlucoseForecastDataAdapter(coreDataManager: coreDataManager)
+                    self.lowSoonForecastAdapter = adapter
+                }
+                // Transition monitoring is independent and never awaited by the alarm path.
+                Task.detached(priority: .utility) {
+                    await adapter.monitorTransitionAfterSavedReading(at: .now)
+                }
                 let includeHigh = HighSoonAdvisoryPolicy.isEnabled()
                 let mealQuietToken = MealQuietManager.shared.inputRevisionToken()
                 let outcome = await adapter.engineOnlyForecast(horizonMinutes: 60, at: .now,
                     includeHighAdvisory: includeHigh, observePersonalModel: true)
-                guard let self else { return }
                 self.lowSoonInFlightID = nil
                 let retry = self.lowSoonRetryAfterFlight
                 self.lowSoonRetryAfterFlight = false
@@ -2806,8 +2832,7 @@ struct InitialCalibrationRequestGate {
                     // snapshot was being calculated. Re-evaluate once against the newer state.
                     self.retryLowSoonIfPending()
                 }
-            }
-        }
+            })
     }
     
     /// a long function just to get the timestamp of the last disconnect or reconnect. If not known then returns 1 1 1970
