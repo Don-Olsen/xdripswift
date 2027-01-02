@@ -1,3 +1,15 @@
+<!-- testflight-7.1.1-4425:start -->
+### TestFlight 7.1.1 (4425)
+
+- Kildecommit og tag: `747d1b4d4d0a2d195d10054c05ac3df52066a6c9` / `testflight-7.1.1-4425`.
+- Tests: 2753/2753 bestået; 0 fejlet; 0 skipped. iPhone- og Watch-simulatorbuilds bestod.
+- Apple-status (2027-01-02T11:22:58.399979+00:00): [Internal / Testing](https://appstoreconnect.apple.com/apps/6795645396/testflight/ios/6372caf0-64bc-4505-9177-41badb793c38).
+- Eksisterende intern gruppe: Ole Internal er bekræftet tilknyttet.
+- Åbne problemer og fysisk testbehov: se de øvrige afsnit i dette dokument; TestFlight-uploaden løser dem ikke.
+<!-- testflight-7.1.1-4425:end -->
+
+De følgende afsnit bevarer integrations- og testhistorikken før denne udgivelse.
+
 ## Måltidsro efter 4424 · 2. januar 2027
 
 - Med koden fra 4424 og kunstige minutmålinger kunne vi genskabe, at forsinkede prognoser får Måltidsro til at slutte, når prognosegrundlaget er over 330 sekunder gammelt. Målinger kan fortsat ankomme til tiden. Forsinkelserne er observeret i baggrunden. Det er uvist, om iOS satte appen på pause.
