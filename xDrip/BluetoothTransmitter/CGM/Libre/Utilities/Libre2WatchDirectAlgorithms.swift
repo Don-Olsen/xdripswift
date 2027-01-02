@@ -6,7 +6,6 @@ enum Libre2WatchDirectConstants {
     static let receiveCharacteristicUUIDString = "F002"
     static let encryptedFrameLength = 46
     static let decryptedFrameLength = 44
-    static let maximumFragmentGap: TimeInterval = 3
 }
 
 enum Libre2WatchDirectAlgorithmError: LocalizedError, Equatable {
@@ -69,50 +68,34 @@ struct Libre2WatchDirectReading: Equatable {
 }
 
 struct Libre2WatchDirectFrameAssembler: Equatable {
-    private(set) var buffer = Data()
+    private var assembly = Libre2FrameAssembler(timeoutBetweenFragments: true)
     private(set) var fragmentCount = 0
     private(set) var completeFrameCount = 0
     private(set) var lastCompleteFrameAt: Date?
-    private var lastFragmentAt: Date?
+    private(set) var lastAppendTimedOut = false
+    var pendingDeadline: ContinuousClock.Instant? { assembly.pendingDeadline }
+    var assembledByteCount: Int { assembly.buffer.count }
 
-    var assembledByteCount: Int { buffer.count }
-
-    mutating func append(fragment: Data, at date: Date) throws -> Data? {
-        if let lastFragmentAt,
-           date.timeIntervalSince(lastFragmentAt) > Libre2WatchDirectConstants.maximumFragmentGap {
-            buffer.removeAll(keepingCapacity: true)
-        }
-
-        lastFragmentAt = date
+    mutating func append(fragment: Data, at date: Date, arrival: ContinuousClock.Instant = .now) throws -> Data? {
+        let result = assembly.append(fragment, arrival: arrival)
+        lastAppendTimedOut = result.timedOutPartialFrame != nil
         fragmentCount += 1
-        buffer.append(fragment)
-
-        guard buffer.count <= Libre2WatchDirectConstants.encryptedFrameLength else {
-            let invalidLength = buffer.count
-            resetCurrentFrame()
-            throw Libre2WatchDirectAlgorithmError.badEncryptedFrameLength(invalidLength)
+        switch result.frameResult {
+        case .incomplete: return nil
+        case let .oversized(count): throw Libre2WatchDirectAlgorithmError.badEncryptedFrameLength(count)
+        case let .complete(frame, _):
+            completeFrameCount += 1
+            lastCompleteFrameAt = date
+            return frame
         }
+    }
 
-        guard buffer.count == Libre2WatchDirectConstants.encryptedFrameLength else { return nil }
-
-        let frame = buffer
-        completeFrameCount += 1
-        lastCompleteFrameAt = date
-        resetCurrentFrame()
-        return frame
+    mutating func recoverRejectedFramePrefix() -> Bool {
+        assembly.recoverRejectedFramePrefix()
     }
 
     mutating func reset() {
-        buffer.removeAll(keepingCapacity: false)
-        fragmentCount = 0
-        completeFrameCount = 0
-        lastCompleteFrameAt = nil
-        lastFragmentAt = nil
-    }
-
-    private mutating func resetCurrentFrame() {
-        buffer.removeAll(keepingCapacity: true)
-        lastFragmentAt = nil
+        self = Self()
     }
 }
 

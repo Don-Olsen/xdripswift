@@ -197,6 +197,20 @@ struct DexcomManualSensorCodeEntry {
         return max(0, ceil(minutes))
     }
 
+    /// Re-evaluated by the existing visible-list refresh. Only a source change or
+    /// a save asks Core Data for another reading.
+    var readingSource: DeviceReadingSource? {
+        guard UserDefaults.standard.isMaster,
+              let manager = bluetoothPeripheralManager,
+              let current = manager.getCGMTransmitter() as? BluetoothTransmitter,
+              let device = manager.getBluetoothPeripheral(for: current),
+              DeviceReadingSource.applies(to: device.bluetoothPeripheralType(),
+                  enabled: device.blePeripheral.shouldconnect,
+                  owner: (current as? CGMLibre2Transmitter)?.displayedCollectorOwnership ?? .iphone)
+        else { return nil }
+        return DeviceReadingSource(peripheralID: device.blePeripheral.objectID, sensor: sensorProvider?.activeSensor)
+    }
+
     var receiverTitle: String {
         if !UserDefaults.standard.isMaster { return UserDefaults.standard.followerDataSourceType.description }
         guard let transmitter = bluetoothPeripheralManager?.getCGMTransmitter() else {
@@ -402,6 +416,77 @@ extension BluetoothPeripheralsViewModel: @preconcurrency BluetoothTransmitterDel
             bluetoothTransmitter: bluetoothTransmitter
         )
         reload()
+    }
+}
+
+/// The radio state belongs to a peripheral. The measurement belongs to a
+/// specific sensor session, which can change while the same row stays visible.
+struct DeviceReadingSource: Equatable {
+    let peripheralID: NSManagedObjectID
+    let sensorID: String?
+    let started: Date?
+
+    @MainActor init(peripheralID: NSManagedObjectID, sensor: Sensor?) {
+        self.peripheralID = peripheralID
+        let live = sensor.flatMap { !$0.isDeleted && $0.endDate == nil && !$0.id.isEmpty ? $0 : nil }
+        sensorID = live?.id
+        started = live?.startDate
+    }
+
+    static func applies(to type: BluetoothPeripheralType, enabled: Bool, owner: LibreWatchOwnership) -> Bool {
+        enabled && owner == .iphone && type.category() == .CGM && !type.usesIntermittentConnection
+    }
+
+    @MainActor func latest(in context: NSManagedObjectContext) -> DeviceReading {
+        guard let sensorID, let started else { return .missing }
+        // Filter before limiting the fetch. A reading from a previous sensor
+        // or a follower can otherwise hide the last measurement of this one.
+        let request = BgReading.fetchRequest()
+        request.fetchLimit = 1
+        request.sortDescriptors = [NSSortDescriptor(key: #keyPath(BgReading.timeStamp), ascending: false)]
+        request.predicate = NSPredicate(format: "sensor.id == %@ AND timeStamp >= %@ AND isSuppressedByFiveMinuteCadence == NO AND calculatedValue != 0",
+                                        sensorID, started as NSDate)
+        do {
+            guard let row = try context.fetch(request).first, row.isValidForDownstream else { return .waiting }
+            return .received(row.timeStamp)
+        } catch {
+            return .unavailable
+        }
+    }
+
+    func notice(for id: NSManagedObjectID, connection: BluetoothPeripheralDisplayStatus,
+                reading: DeviceReading, now: Date) -> DeviceReading.Notice? {
+        guard id == peripheralID, connection == .connected else { return nil }
+        return reading.notice(at: now)
+    }
+}
+
+enum DeviceReading: Equatable {
+    case missing, waiting, unavailable, received(Date)
+
+    enum Notice: Equatable {
+        case missing, waiting, stale, future, unavailable
+
+        var message: String {
+            switch self {
+            case .missing: return BluetoothPeripheralsViewModel.text("noActiveSensor", fallback: "No active sensor")
+            case .waiting: return BluetoothPeripheralsViewModel.text("awaiting", fallback: "Waiting for a reading")
+            case .stale: return BluetoothPeripheralsViewModel.text("stale", fallback: "No recent readings")
+            case .future: return BluetoothPeripheralsViewModel.text("future", fallback: "Check reading time")
+            case .unavailable: return BluetoothPeripheralsViewModel.text("unavailable", fallback: "Could not load readings")
+            }
+        }
+    }
+
+    func notice(at now: Date) -> Notice? {
+        switch self {
+        case .missing: return .missing
+        case .waiting: return .waiting
+        case .unavailable: return .unavailable
+        case .received(let date):
+            if date > now { return .future }
+            return RootHomeGlucoseState.isStale(date, now: now) ? .stale : nil
+        }
     }
 }
 

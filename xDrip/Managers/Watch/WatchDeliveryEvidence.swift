@@ -52,34 +52,27 @@ struct LibreWatchFrameGapTracker {
     private var decodeFailures: UInt16 = 0
     private var linkInterruptions: UInt16 = 0
     private var runtimeInvalidated = false
-    private var lastPartialFragmentAt: Date?
 
     mutating func reset() { self = Self() }
 
     mutating func notification() { Self.increment(&notificationCallbacks) }
 
-    mutating func fragmentArrived(at date: Date, bufferedPartial: Bool, maximumFragmentGap: TimeInterval) {
-        if bufferedPartial, let lastPartialFragmentAt,
-           date.timeIntervalSince(lastPartialFragmentAt) > maximumFragmentGap {
-            Self.increment(&abandonedPartialFrames)
-            self.lastPartialFragmentAt = nil
-        }
+    /// Trust the assembler's monotonic clock and packet shape. Recomputing a
+    /// timeout from wall-clock gaps between callbacks can report false losses.
+    mutating func fragmentArrived(timedOut: Bool) {
+        if timedOut { Self.increment(&abandonedPartialFrames) }
     }
 
-    mutating func partialFragment(at date: Date) {
-        Self.increment(&partialFragments)
-        lastPartialFragmentAt = date
-    }
+    mutating func partialFragment(at _: Date) { Self.increment(&partialFragments) }
 
     mutating func assemblerReset(hadPartial: Bool) {
         if hadPartial { Self.increment(&abandonedPartialFrames) }
-        lastPartialFragmentAt = nil
     }
 
     mutating func emptyCallback() { Self.increment(&emptyCallbacks) }
     mutating func notificationError() { Self.increment(&notificationErrors) }
-    mutating func assemblyFailure() { Self.increment(&assemblyFailures); lastPartialFragmentAt = nil }
-    mutating func decodeFailure() { Self.increment(&decodeFailures); lastPartialFragmentAt = nil }
+    mutating func assemblyFailure() { Self.increment(&assemblyFailures) }
+    mutating func decodeFailure() { Self.increment(&decodeFailures) }
     mutating func linkInterrupted() { Self.increment(&linkInterruptions) }
     mutating func runtimeDidInvalidate() { runtimeInvalidated = true }
 
@@ -119,7 +112,6 @@ struct LibreWatchFrameGapTracker {
         decodeFailures = 0
         linkInterruptions = 0
         runtimeInvalidated = false
-        lastPartialFragmentAt = nil
         return gap
     }
 

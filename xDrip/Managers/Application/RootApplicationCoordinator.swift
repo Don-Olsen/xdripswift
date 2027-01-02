@@ -2369,6 +2369,10 @@ struct InitialCalibrationRequestGate {
         requestCalibration(userRequested: false, expectedDexcomInitialCalibrationState: state)
     }
 
+    static func canPublishReadingBadge(measuredAt: Date, now: Date) -> Bool {
+        (0...270).contains(now.timeIntervalSince(measuredAt))
+    }
+
     /// creates bgreading notification, and set app badge to value of reading
     /// - parameters:
     ///     - if overrideShowReadingInNotification then badge counter will be set (if enabled off course) with function UIApplication.shared.applicationIconBadgeNumber. To be used if badge counter is  to be set eg when UserDefaults.standard.showReadingInAppBadge is changed
@@ -2391,9 +2395,8 @@ struct InitialCalibrationRequestGate {
             return
         }
         
-        // if reading is older than 4.5 minutes, then also no reason to continue - this may happen eg in case of follower mode
-        if Date().timeIntervalSince(lastReading[0].timeStamp) > 4.5 * 60 {
-            trace("in createBgReadingNotificationAndSetAppBadge, timestamp of last reading > 4.5 * 60", log: log, category: ConstantsLog.categoryRootView, type: .info)
+        guard Self.canPublishReadingBadge(measuredAt: lastReading[0].timeStamp, now: Date()) else {
+            trace("in createBgReadingNotificationAndSetAppBadge, future or stale reading", log: log, category: ConstantsLog.categoryRootView, type: .info)
             
             // remove the application badge number. Possibly the previous value is still shown
             UIApplication.shared.applicationIconBadgeNumber = 0

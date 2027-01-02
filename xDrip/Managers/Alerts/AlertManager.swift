@@ -284,13 +284,18 @@ public class AlertManager: NSObject {
     static func readingAlertRefresh(latest: Date?, now: Date, maximumAge: TimeInterval,
                                     identifiers: [String], snoozeAllUntil: Date?,
                                     phoneCanWarn: @autoclosure () -> Bool) -> (evaluate: Bool, clear: [String]) {
-        let fresh = latest.map { abs($0.timeIntervalSince(now)) < maximumAge } ?? false
-        // A pending individual snooze already carries its own deadline. Snooze All cancels it.
-        guard !fresh, (snoozeAllUntil ?? .distantPast) <= now, phoneCanWarn() else {
+        let fresh = latest.map { date in
+            let age = now.timeIntervalSince(date)
+            return age >= 0 && age < maximumAge
+        } ?? false
+        // A fresh reading replaces the pending loss request under its existing identifier.
+        // Leave it in place until the system accepts that replacement. A deliberate pause,
+        // disabled rule or change of owner still cancels it.
+        guard (snoozeAllUntil ?? .distantPast) <= now, fresh || phoneCanWarn() else {
             return (fresh, identifiers)
         }
         let missed = AlertKind.missedreading.notificationIdentifier()
-        return (false, identifiers.filter { $0 != missed })
+        return (fresh, identifiers.filter { $0 != missed })
     }
 
     /// Only consulted on stale input. Never schedule an alert or move its deadline here.
@@ -314,8 +319,15 @@ public class AlertManager: NSObject {
             UNUserNotificationCenter.current().add(request, withCompletionHandler: completion)
         }
         var scheduleDate: () -> Date = { Date() }
+        var clearDelivered: ([String]) -> Void = { _ in }
     }
     private let readingNotifications: ReadingNotifications
+    private var lossRequestID: UUID?
+
+    private func clearReadingRequests(_ identifiers: [String]) {
+        if identifiers.contains(AlertKind.missedreading.notificationIdentifier()) { lossRequestID = nil }
+        readingNotifications.clear(identifiers)
+    }
     private(set) var repeats = PhoneAlarmRepeats()
 
     /// permanent reference to notificationcenter
@@ -343,7 +355,9 @@ public class AlertManager: NSObject {
     // MARK: - initializer
     
     init(coreDataManager: CoreDataManager, soundPlayer: SoundPlayer?, silenceDefaults: UserDefaults = .standard,
-         readingNotifications: ReadingNotifications = ReadingNotifications()) {
+         readingNotifications: ReadingNotifications = ReadingNotifications(clearDelivered: {
+             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: $0)
+         })) {
         self.readingNotifications = readingNotifications
         self.silenceDefaults = silenceDefaults
         // initialize properties
@@ -386,8 +400,7 @@ public class AlertManager: NSObject {
             let delegatedKinds = LibreWatchAlarmStore.delegation()?.enabledKinds ?? []
             delegatedKinds.compactMap { AlertKind(rawValue: $0.rawValue) }.forEach { self.repeats.cancel($0) }
             let identifiers = delegatedKinds.compactMap { AlertKind(rawValue: $0.rawValue)?.notificationIdentifier() }
-            self.uNUserNotificationCenter.removePendingNotificationRequests(withIdentifiers: identifiers)
-            self.uNUserNotificationCenter.removeDeliveredNotifications(withIdentifiers: identifiers)
+            self.clearReadingRequests(identifiers)
         }
         discreetObserver = NotificationCenter.default.addObserver(
             forName: DiscreetAlertPeriod.changed, object: nil, queue: .main
@@ -465,7 +478,7 @@ public class AlertManager: NSObject {
             latest: latestBgReadings.first?.timeStamp, now: now, maximumAge: maxAgeOfLastBgReadingInSeconds,
             identifiers: alertNotificationIdentifers, snoozeAllUntil: UserDefaults.standard.snoozeAllAlertsUntilDate,
             phoneCanWarn: phoneCanKeepMissedReading(at: now))
-        readingNotifications.clear(refresh.clear)
+        clearReadingRequests(refresh.clear)
         
         // all alerts will only be created if there's a reading, less than maxAgeOfLastBgReadingInSeconds seconds old
         if latestBgReadings.count > 0 {
@@ -505,7 +518,9 @@ public class AlertManager: NSObject {
                 }
 
                 // the missed reading alert will be a future planned alert
-                _ = checkAlertAndFireHelper(.missedreading)
+                if !checkAlertAndFireHelper(.missedreading) {
+                    clearReadingRequests([AlertKind.missedreading.notificationIdentifier()])
+                }
                 
             } else {
                 trace("in checkAlerts, latestBgReadings is older than %{public}@ seconds", log: log, category: ConstantsLog.categoryAlertManager, type: .info, maxAgeOfLastBgReadingInSeconds.description)
@@ -1207,7 +1222,7 @@ public class AlertManager: NSObject {
             endSnoozeAll()
             return
         }
-        readingNotifications.clear([AlertKind.missedreading.notificationIdentifier()])
+        clearReadingRequests([AlertKind.missedreading.notificationIdentifier()])
         let resume: @MainActor @Sendable () -> Void = { [weak self] in self?.refreshSnoozeAllDeadline() }
         let timer = Timer(fire: until, interval: 0, repeats: false) { _ in
             MainActor.assumeIsolated { resume() }
@@ -1292,7 +1307,7 @@ public class AlertManager: NSObject {
                                   self.coreDataManager.saveChanges()
                                   self.silenceAfterUserGroupSnooze(alertKind: alertKind)
             
-                                  if alertKind == .missedreading { self.rescheduleMissedReadingAlert() }
+                                  if alertKind == .missedreading { self.rescheduleMissedReadingAlert(pausing: true) }
 
                                   // if actionHandler supplied by caller not nil, then execute it
                                   actionHandler?()
@@ -1377,7 +1392,7 @@ public class AlertManager: NSObject {
         getSnoozeParameters(alertKind: alertKind).snooze(snoozePeriodInMinutes: snoozePeriodInMinutes, at: notificationActionAt ?? Date())
         coreDataManager.saveChanges()
         if alertKind == .missedreading {
-            rescheduleMissedReadingAlert()
+            rescheduleMissedReadingAlert(pausing: true)
         } else {
             trace("Snoozing alert '%{public}@' for %{public}@ minutes (2)", log: log, category: ConstantsLog.categoryAlertManager, type: .info, alertKind.descriptionForLogging(), snoozePeriodInMinutes.description)
         }
@@ -1446,17 +1461,34 @@ public class AlertManager: NSObject {
 
     /// A notification action may arrive after a new reading or a Watch handoff.
     /// Rebuild from current rules and the latest stored value, even during a long gap.
-    private func rescheduleMissedReadingAlert() {
-        readingNotifications.clear([AlertKind.missedreading.notificationIdentifier()])
+    private func rescheduleMissedReadingAlert(pausing: Bool = false, retryLoss: Bool = true) {
+        // Legacy snooze and KVO callbacks may arrive outside the main queue.
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.rescheduleMissedReadingAlert(pausing: pausing, retryLoss: retryLoss)
+            }
+            return
+        }
+        let ids = [AlertKind.missedreading.notificationIdentifier()]
+        // A previously scheduled warning must never sound inside a newly requested pause.
+        if pausing { clearReadingRequests(ids) }
+        let now = readingNotifications.scheduleDate()
         guard let latest = bgReadingsAccessor.getLatestBgReadings(
             limit: 1, howOld: nil, forSensor: nil, ignoreRawData: true, ignoreCalculatedValue: false
-        ).first else { return }
-        _ = checkAlertAndFire(alertKind: .missedreading, lastBgReading: latest, lastButOneBgReading: nil,
-                              lastCalibration: nil, transmitterBatteryInfo: nil)
+        ).first, latest.timeStamp <= now else {
+            if !phoneCanKeepMissedReading(at: now) || (UserDefaults.standard.snoozeAllAlertsUntilDate ?? .distantPast) > now {
+                clearReadingRequests(ids)
+            }
+            return
+        }
+        if !checkAlertAndFire(alertKind: .missedreading, lastBgReading: latest, lastButOneBgReading: nil,
+                              lastCalibration: nil, transmitterBatteryInfo: nil, retryLoss: retryLoss) {
+            clearReadingRequests(ids)
+        }
     }
 
     /// will check if the alert of type alertKind needs to be fired and also fires it, plays the sound, and if yes returns true, otherwise false
-    private func checkAlertAndFire(alertKind: AlertKind, lastBgReading: BgReading?, lastButOneBgReading: BgReading?, lastCalibration: Calibration?, transmitterBatteryInfo: TransmitterBatteryInfo?, deviceStatus: NotLoopingDeviceStatus? = nil) -> Bool {
+    private func checkAlertAndFire(alertKind: AlertKind, lastBgReading: BgReading?, lastButOneBgReading: BgReading?, lastCalibration: Calibration?, transmitterBatteryInfo: TransmitterBatteryInfo?, deviceStatus: NotLoopingDeviceStatus? = nil, retryLoss: Bool = true) -> Bool {
         let isMgDl = UserDefaults.standard.bloodGlucoseUnitIsMgDl
         let snoozeValue = getSnoozeParameters(alertKind: alertKind).getSnoozeValue()
         let snoozeAllIsActive = UserDefaults.standard.snoozeAllAlertsUntilDate.map { $0 > Date() } ?? false
@@ -1803,7 +1835,7 @@ public class AlertManager: NSObject {
             let reservation = immediate ? reserveImmediate(alertKind, at: scheduleDate,
                 sessionID: sessionID, includedTrend: includedTrend) : nil
             submitReadingAlert(notificationRequest, kind: alertKind, reservation: reservation,
-                               context: quietRequest, onAccepted: offerHighReview)
+                               context: quietRequest, retryLoss: retryLoss, onAccepted: offerHighReview)
 
             if Self.directVibration(selected: currentAlertEntry.alertType.vibrate, delay: delayInSecondsToUse,
                                     discreet: discreet, systemSound: content.sound != nil,
@@ -1813,11 +1845,6 @@ public class AlertManager: NSObject {
                 AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
             }
             
-            if delayInSecondsToUse > 0 {
-                let delayInMinutes = Int(round(Double(delayInSecondsToUse) / 60.0))
-                trace("in checkAlert, scheduling future alert '%{public}@' with a delay of %{public}@ minutes", log: log, category: ConstantsLog.categoryAlertManager, type: .info, troubleshooting: .standard(.alert(kindRawValue: alertKind.rawValue, activity: .scheduled(minutes: delayInMinutes))), alertKind.descriptionForLogging(), (Int(round(Double(delayInSecondsToUse) / 60 * 10)) / 10).description)
-            }
-
             // check if app is allowed to send local notification and if not write info to trace
             UNUserNotificationCenter.current().getNotificationSettings { notificationSettings in
                 
@@ -1857,10 +1884,30 @@ public class AlertManager: NSObject {
     func submitReadingAlert(_ request: UNNotificationRequest, kind: AlertKind,
                             reservation: PhoneAlarmRepeats.Reservation?,
                             context: (id: UUID, generation: Int, silenceRevision: String?)?,
-                            onAccepted: (@Sendable () -> Void)? = nil) {
+                            retryLoss: Bool = true, onAccepted: (@Sendable () -> Void)? = nil) {
+        let lossID = kind == .missedreading ? UUID() : nil
+        if let lossID {
+            lossRequestID = lossID
+            readingNotifications.clearDelivered([request.identifier])
+        }
         trace("notification requested, kind=%{public}d", log: log, category: ConstantsLog.categoryAlertManager, type: .info, kind.rawValue)
         let receive: @MainActor (Error?) -> Void = { [weak self] error in
             guard let self else { return }
+            if let lossID {
+                guard self.lossRequestID == lossID else {
+                    // A late success after cancellation cannot revive a paused or delegated
+                    // warning. Never clear a newer request under the same notification ID.
+                    if error == nil && self.lossRequestID == nil { self.clearReadingRequests([request.identifier]) }
+                    return
+                }
+                let defaults = UserDefaults.standard
+                if (defaults.snoozeAllAlertsUntilDate ?? .distantPast) > Date() ||
+                    (!defaults.isMaster && defaults.followerBackgroundKeepAliveType == .disabled) ||
+                    Self.watchOwnsAlarm(.missedreading) {
+                    self.clearReadingRequests([request.identifier])
+                    return
+                }
+            }
             if let reservation, !self.repeats.owns(reservation) { return }
             self.handleNotificationReply(for: kind, context: context, discarded: {
                 if let reservation { self.repeats.finish(reservation, accepted: false, defaults: self.silenceDefaults) }
@@ -1879,7 +1926,19 @@ public class AlertManager: NSObject {
                 if let error {
                     trace("notification rejected, kind=%{public}d code=%{public}d", log: self.log,
                           category: ConstantsLog.categoryAlertManager, type: .error, kind.rawValue, (error as NSError).code)
+                    if lossID != nil && retryLoss {
+                        // One retry from the latest stored reading, current owner, pause and
+                        // profile. Do not shift the deadline by replaying the old interval.
+                        self.rescheduleMissedReadingAlert(retryLoss: false)
+                    }
                 } else {
+                    if let trigger = request.trigger as? UNTimeIntervalNotificationTrigger {
+                        let minutes = Int((trigger.timeInterval / 60).rounded())
+                        trace("scheduled alert '%{public}@' with a delay of %{public}@ minutes", log: self.log,
+                              category: ConstantsLog.categoryAlertManager, type: .info,
+                              troubleshooting: .standard(.alert(kindRawValue: kind.rawValue, activity: .scheduled(minutes: minutes))),
+                              kind.descriptionForLogging(), minutes.description)
+                    }
                     trace("notification accepted by system, kind=%{public}d", log: self.log,
                           category: ConstantsLog.categoryAlertManager, type: .info, kind.rawValue)
                     if reservation != nil {

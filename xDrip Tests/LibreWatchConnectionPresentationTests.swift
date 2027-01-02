@@ -133,7 +133,7 @@ final class LibreWatchConnectionPresentationTests: XCTestCase {
                                    stage: LibreWatchDirectStage = .receiving) -> LibreWatchConnectionPresentation {
         LibreWatchConnectionPresentation(ownership: .watch, stage: stage,
             directReadingAt: measuredAt,
-            directReadingIsCurrent: ComplicationReadingSource.directLibre.isCurrent(measuredAt: measuredAt, at: renderedAt),
+            directReadingIsCurrent: ComplicationReadingSource.directLibre.canPresent(measuredAt: measuredAt, at: renderedAt),
             at: renderedAt)
     }
 
@@ -162,12 +162,16 @@ final class LibreWatchConnectionPresentationTests: XCTestCase {
         XCTAssertEqual(expired.emphasis, .attention)
     }
 
-    func testActualRenderTimePreservesFutureTimestampTolerance() {
-        XCTAssertEqual(timedPresentation(measuredAt: now.addingTimeInterval(20), renderedAt: now).reading, .current)
-        let future = timedPresentation(measuredAt: now.addingTimeInterval(20.001), renderedAt: now)
-        XCTAssertEqual(future.connection, .connected)
-        XCTAssertEqual(future.reading, .stale)
-        XCTAssertEqual(future.emphasis, .attention)
+    func testTransportClockToleranceDoesNotMarkAFutureReadingHealthy() {
+        for offset in [0.001, 10, 20, 20.001] {
+            let stamp = now.addingTimeInterval(offset)
+            XCTAssertEqual(ComplicationReadingSource.directLibre.isCurrent(measuredAt: stamp, at: now), offset <= 20)
+            let future = timedPresentation(measuredAt: stamp, renderedAt: now)
+            XCTAssertEqual(future.connection, .connected)
+            XCTAssertEqual(future.reading, .stale)
+            XCTAssertEqual(future.emphasis, .attention)
+            XCTAssertEqual(timedPresentation(measuredAt: stamp, renderedAt: stamp).emphasis, .healthy)
+        }
     }
 
     func testClockRollbackMustNotSubstituteLaterDisplayTickForActualTime() {

@@ -61,6 +61,7 @@ final class ReadingAlertRefreshTests: XCTestCase {
         let missed = AlertKind.missedreading.notificationIdentifier()
         XCTAssertTrue(ids.contains(missed))
         for date in [nil, now.addingTimeInterval(-maximumAge), now.addingTimeInterval(-24 * 60),
+                     now.addingTimeInterval(1), now.addingTimeInterval(maximumAge - 1),
                      now.addingTimeInterval(maximumAge)] {
             let refresh = AlertManager.readingAlertRefresh(latest: date, now: now, maximumAge: maximumAge,
                                                           identifiers: ids, snoozeAllUntil: now,
@@ -82,7 +83,7 @@ final class ReadingAlertRefreshTests: XCTestCase {
         }
     }
 
-    func testFreshReadingStillRebuildsAllOwnedAlertsIncludingMissedReading() {
+    func testFreshReadingPreservesLossRequestDuringReplacement() {
         let ids = AlertManager.ownedPendingNotificationIdentifiers
         func unexpectedLookup() -> Bool {
             XCTFail("No second settings lookup for fresh readings")
@@ -93,7 +94,7 @@ final class ReadingAlertRefreshTests: XCTestCase {
                                                           maximumAge: maximumAge, identifiers: ids, snoozeAllUntil: nil,
                                                           phoneCanWarn: unexpectedLookup())
             XCTAssertTrue(refresh.evaluate)
-            XCTAssertEqual(refresh.clear, ids)
+            XCTAssertEqual(refresh.clear, ids.filter { $0 != AlertKind.missedreading.notificationIdentifier() })
         }
     }
 
@@ -103,6 +104,16 @@ final class ReadingAlertRefreshTests: XCTestCase {
         var scheduleDate: Date?
         var clears: [[String]] = []
         var submissions = 0
+        var hold = false
+        var attempts: [(UNNotificationRequest, @Sendable (Error?) -> Void)] = []
+        var deliveredClears = [[String]]()
+
+        func respond(success: Bool) throws {
+            let (attempt, reply) = try XCTUnwrap(attempts.first)
+            attempts.removeFirst()
+            if success { request = attempt }
+            reply(success ? nil : NSError(domain: "Synthetic refusal", code: 1))
+        }
 
         var delivery: AlertManager.ReadingNotifications {
             .init(clear: { ids in
@@ -110,10 +121,12 @@ final class ReadingAlertRefreshTests: XCTestCase {
                 if ids.contains(self.id) { self.request = nil }
             }, add: { request, completion in
                 XCTAssertEqual(request.identifier, self.id)
-                self.request = request
                 self.submissions += 1
-                completion(nil)
-            }, scheduleDate: { self.scheduleDate ?? Date() })
+                if self.hold { self.attempts.append((request, completion)) }
+                else { self.request = request; completion(nil) }
+            }, scheduleDate: { self.scheduleDate ?? Date() }, clearDelivered: {
+                self.deliveredClears.append($0)
+            })
         }
 
         func delay() throws -> TimeInterval {
@@ -155,6 +168,105 @@ final class ReadingAlertRefreshTests: XCTestCase {
         silence.set(["until": Date().addingTimeInterval(3600)], forKey: SelectiveAlarmSilence.stateKey)
         XCTAssertTrue(SelectiveAlarmSilence.isActive(defaults: silence))
         return (manager, reading, missed, pending)
+    }
+
+    @MainActor private func flushReplies() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    @MainActor func testFutureReadingCannotAdvanceLossDeadlineOrPublishBadge() throws {
+        let (manager, reading, _, pending) = try makeAlert()
+        manager.unSnooze(alertKind: .missedreading)
+        let previous = try XCTUnwrap(pending.request)
+        let clock = Date()
+        reading.timeStamp = clock.addingTimeInterval(120)
+        XCTAssertFalse(manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: maximumAge))
+        manager.unSnooze(alertKind: .missedreading)
+        XCTAssertTrue(pending.request === previous)
+        XCTAssertEqual(pending.submissions, 1)
+        for age in [-239.0, -1, 0, 269.9, 270, 270.01, 900] {
+            let date = clock.addingTimeInterval(-age)
+            XCTAssertEqual(RootApplicationCoordinator.canPublishReadingBadge(measuredAt: date, now: clock),
+                           age >= 0 && age <= 270)
+        }
+    }
+
+    @MainActor func testTwoRefusalsKeepPreviousLossRequestAndStopRetrying() async throws {
+        let (manager, reading, _, pending) = try makeAlert()
+        manager.unSnooze(alertKind: .missedreading)
+        let previous = try XCTUnwrap(pending.request)
+        pending.hold = true
+        reading.timeStamp = Date().addingTimeInterval(-10)
+        _ = manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: maximumAge)
+        XCTAssertTrue(pending.request === previous)
+        for _ in 0..<2 {
+            try pending.respond(success: false)
+            await flushReplies()
+            XCTAssertTrue(pending.request === previous)
+        }
+        XCTAssertEqual(pending.submissions, 3)
+        XCTAssertTrue(pending.attempts.isEmpty)
+        XCTAssertTrue(pending.clears.allSatisfy { !$0.contains(pending.id) })
+    }
+
+    @MainActor func testRetryRecalculatesRemainingDelayFromOriginalReading() async throws {
+        let (manager, reading, _, pending) = try makeAlert()
+        let clock = Date()
+        reading.timeStamp = clock.addingTimeInterval(-10)
+        pending.scheduleDate = clock
+        pending.hold = true
+        _ = manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: maximumAge)
+        pending.scheduleDate = clock.addingTimeInterval(15)
+        try pending.respond(success: false)
+        await flushReplies()
+        try pending.respond(success: true)
+        await flushReplies()
+        XCTAssertEqual(try pending.delay(), 1775)
+        XCTAssertEqual(pending.submissions, 2)
+        XCTAssertFalse(pending.clears.contains([pending.id]))
+    }
+
+    @MainActor func testLateFailureCannotUndoNewerIndividualPause() async throws {
+        let (manager, reading, _, pending) = try makeAlert()
+        pending.hold = true
+        reading.timeStamp = Date().addingTimeInterval(-10)
+        _ = manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: maximumAge)
+        pending.hold = false
+        manager.snooze(alertKind: .missedreading, snoozePeriodInMinutes: 120, response: nil)
+        let replacement = try XCTUnwrap(pending.request)
+        try pending.respond(success: false)
+        await flushReplies()
+        XCTAssertTrue(pending.request === replacement)
+        XCTAssertEqual(try pending.delay(), 7200, accuracy: 2)
+        XCTAssertEqual(pending.submissions, 2)
+    }
+
+    @MainActor func testLateSystemAcceptanceCannotReviveCancelledLossRequest() async throws {
+        let (manager, reading, entry, pending) = try makeAlert()
+        pending.hold = true
+        reading.timeStamp = Date().addingTimeInterval(-10)
+        _ = manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: maximumAge)
+        entry.isDisabled = true
+        _ = manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: maximumAge)
+        try pending.respond(success: true)
+        await flushReplies()
+        XCTAssertNil(pending.request)
+        XCTAssertEqual(pending.submissions, 1)
+    }
+
+    @MainActor func testRefusalWhileGloballyPausedDoesNotRetry() async throws {
+        let (manager, reading, _, pending) = try makeAlert()
+        pending.hold = true
+        reading.timeStamp = Date().addingTimeInterval(-10)
+        _ = manager.checkAlerts(maxAgeOfLastBgReadingInSeconds: maximumAge)
+        UserDefaults.standard.snoozeAllAlertsUntilDate = Date().addingTimeInterval(90)
+        manager.refreshSnoozeAllDeadline()
+        try pending.respond(success: false)
+        await flushReplies()
+        XCTAssertNil(pending.request)
+        XCTAssertEqual(pending.submissions, 1)
     }
 
     @MainActor private func addPeriod(to first: AlertEntry, start: Int, minutes: Int) throws -> AlertEntry {
@@ -250,7 +362,8 @@ final class ReadingAlertRefreshTests: XCTestCase {
         }
         reading.timeStamp = Date().addingTimeInterval(-35 * 60)
         manager.unSnooze(alertKind: .missedreading)
-        XCTAssertEqual(pending.clears.last, [pending.id])
+        XCTAssertFalse(try XCTUnwrap(pending.clears.last).contains(pending.id))
+        XCTAssertEqual(pending.deliveredClears.last, [pending.id])
         XCTAssertEqual(try pending.delay(), 60)
         XCTAssertFalse(manager.getSnoozeParameters(alertKind: .missedreading).getSnoozeValue().isSnoozed)
     }

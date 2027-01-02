@@ -362,6 +362,7 @@
 		4D7F00023018000100000001 /* DexcomG7CalibrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D7F00013018000100000001 /* DexcomG7CalibrationTests.swift */; };
 		4D7F00043018000100000001 /* DexcomG7CalibrationMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D7F00033018000100000001 /* DexcomG7CalibrationMessages.swift */; };
 		4D8000023019000100000001 /* DexcomG7ExtendedVersionMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D8000013019000100000001 /* DexcomG7ExtendedVersionMessage.swift */; };
+		4D800002301F000100000BA1 /* Libre2FrameAssembler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D800001301F000100000001 /* Libre2FrameAssembler.swift */; };
 		4D800002301F000100000001 /* Libre2FrameAssembler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D800001301F000100000001 /* Libre2FrameAssembler.swift */; };
 		4D800004301F000100000001 /* Libre2FrameAssemblerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D800003301F000100000001 /* Libre2FrameAssemblerTests.swift */; };
 		4D810002301A000100000001 /* DexcomG7DiagnosticMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D810001301A000100000001 /* DexcomG7DiagnosticMessages.swift */; };
@@ -4724,6 +4725,7 @@
 				1E6DF2E22D45569E7BA60103 /* WatchDeliveryEvidenceTransfer.swift in Sources */,
 				D1B700012026090100000002 /* LibreWatchDirectSession.swift in Sources */,
 				D72500012026092500000002 /* LibreWatchConnectionPresentation.swift in Sources */,
+				4D800002301F000100000BA1 /* Libre2FrameAssembler.swift in Sources */,
 				D1B700012026090100000004 /* Libre2WatchDirectAlgorithms.swift in Sources */,
 				D1B700012026090100000005 /* LibreWatchDirectState.swift in Sources */,
 				D1B700012026090100000006 /* LibreWatchDirectCollector.swift in Sources */,

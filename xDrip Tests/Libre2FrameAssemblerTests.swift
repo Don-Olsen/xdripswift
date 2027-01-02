@@ -61,6 +61,134 @@ final class LibreNFCScanReadTests: XCTestCase {
 }
 
 final class Libre2FrameAssemblerTests: XCTestCase {
+    func testStandardFrameHasOneFixedDeadlineForBothCollectors() throws {
+        let start = ContinuousClock.now
+        let date = Date(timeIntervalSinceReferenceDate: 0)
+        let bytes = Data(repeating: 3, count: 46)
+        for x in stride(from: 0, through: 8000, by: 100) {
+            for y in stride(from: 0, through: 8000, by: 100) {
+                var phone = Libre2FrameAssembler()
+                var watch = Libre2WatchDirectFrameAssembler()
+                var phoneFrame: Data?
+                var watchFrame: Data?
+                for (offset, count) in [(0, 20), (x, 18), (x + y, 8)] {
+                    let arrival = start.advanced(by: .milliseconds(offset))
+                    let part = Data(repeating: 3, count: count)
+                    if case let .complete(frame, _) = phone.append(part, arrival: arrival).frameResult {
+                        phoneFrame = frame
+                    }
+                    watchFrame = try watch.append(fragment: part, at: date, arrival: arrival)
+                }
+                let expected = x + y <= 8000 ? bytes : nil
+                guard phoneFrame == expected && watchFrame == expected else {
+                    return XCTFail("Unexpected assembly at \(x) + \(y) ms")
+                }
+            }
+        }
+    }
+
+    func testOnlyExactNotificationBoundariesCanExtendAssembly() {
+        let start = ContinuousClock.now
+        for onWatch in [false, true] {
+            for parts in [[(0, 10), (100, 10), (3200, 18), (6300, 8)],
+                          [(0, 20), (3100, 20), (6200, 6)],
+                          [(0, 20), (3100, 18), (3200, 4), (3300, 4)],
+                          [(0, 20), (3100, 18), (8001, 8)],
+                          [(0, 20), (100, 0), (200, 18), (300, 8)]] {
+                var collector = Libre2FrameAssembler(timeoutBetweenFragments: onWatch)
+                for (offset, length) in parts {
+                    let part = Data(repeating: 1, count: length)
+                    let result = collector.append(part, arrival: start.advanced(by: .milliseconds(offset)))
+                    XCTAssertEqual(result.frameResult, .incomplete)
+                }
+                let full = Data(repeating: 2, count: 46)
+                let independent = collector.append(full, arrival: start.advanced(by: .seconds(9)))
+                XCTAssertEqual(independent.frameResult, .complete(frame: full, assemblyDuration: 0))
+            }
+        }
+    }
+
+    func testRejectedCandidateCanRecoverOnlyItsTrailingStartOnce() {
+        var collector = Libre2FrameAssembler()
+        let start = ContinuousClock.now
+        let next = Data(repeating: 2, count: 46)
+        for length in [18, 8] {
+            _ = collector.append(Data(repeating: 1, count: length), arrival: start)
+        }
+        let mixed = collector.append(next.prefix(20), arrival: start)
+        guard case .complete = mixed.frameResult else { return XCTFail("Expected candidate for validation") }
+        XCTAssertTrue(collector.recoverRejectedFramePrefix())
+        XCTAssertFalse(collector.recoverRejectedFramePrefix())
+        _ = collector.append(next.prefix(18), arrival: start.advanced(by: .seconds(4)))
+        let final = collector.append(next.prefix(8), arrival: start.advanced(by: .seconds(7)))
+        XCTAssertEqual(final.frameResult, .complete(frame: next, assemblyDuration: 7))
+        XCTAssertNil(collector.pendingDeadline)
+        XCTAssertFalse(collector.recoverRejectedFramePrefix())
+    }
+
+    func testNewStartAndExplicitResetCannotRecycleAnOlderPrefix() {
+        var collector = Libre2FrameAssembler()
+        let start = ContinuousClock.now
+        let new = Data(repeating: 2, count: 46)
+        _ = collector.append(Data(repeating: 1, count: 20), arrival: start)
+        _ = collector.append(new.prefix(20), arrival: start.advanced(by: .seconds(1)))
+        _ = collector.append(new.prefix(18), arrival: start.advanced(by: .seconds(2)))
+        let result = collector.append(new.prefix(8), arrival: start.advanced(by: .seconds(3)))
+        XCTAssertEqual(result.frameResult, .complete(frame: new, assemblyDuration: 2))
+        _ = collector.append(new.prefix(20), arrival: start)
+        collector.reset()
+        XCTAssertNil(collector.pendingDeadline)
+        _ = collector.append(new.prefix(18), arrival: start)
+        XCTAssertEqual(collector.append(new.prefix(8), arrival: start).frameResult, .incomplete)
+    }
+
+    func testStartupWaitsOnlyForRemainderOfPendingDeadline() {
+        var collector = Libre2FrameAssembler()
+        let start = ContinuousClock.now
+        let check = start.advanced(by: .seconds(4))
+        XCTAssertNil(Libre2StreamStartup.retryDelay(deadline: collector.pendingDeadline, now: check))
+        _ = collector.append(Data(repeating: 1, count: 20), arrival: start)
+        let deadline = collector.pendingDeadline
+        _ = collector.append(Data(repeating: 1, count: 18), arrival: check)
+        XCTAssertEqual(deadline, collector.pendingDeadline)
+        XCTAssertEqual(Libre2StreamStartup.retryDelay(deadline: deadline, now: check), 4)
+        XCTAssertNil(Libre2StreamStartup.retryDelay(deadline: deadline, now: start.advanced(by: .seconds(8))))
+    }
+
+    func testRadioResetAllowsFinalFrameOnlyForSameReceiverAndSensor() throws {
+        let session = Libre2DeliverySession()
+        let current = try XCTUnwrap(session.phoneGeneration)
+        let uid = Data(repeating: 1, count: 8)
+        var assembler = Libre2FrameAssembler()
+        let data = Data(repeating: 1, count: 46)
+        guard case .complete = assembler.append(data, arrival: .now).frameResult else {
+            return XCTFail("Missing last packet")
+        }
+        _ = assembler.append(data.prefix(20), arrival: .now)
+        assembler.reset()
+        XCTAssertNil(assembler.pendingDeadline)
+        XCTAssertTrue(session.accepts(current, sensorUID: uid, currentUID: uid))
+        XCTAssertFalse(session.accepts(current, sensorUID: uid, currentUID: nil))
+        XCTAssertFalse(session.accepts(current, sensorUID: uid, currentUID: Data(repeating: 2, count: 8)))
+        session.watchID = UUID()
+        session.watchID = nil
+        XCTAssertFalse(session.accepts(current, sensorUID: uid, currentUID: uid))
+    }
+
+    func testHandoffAndTeardownInvalidatePreviouslyQueuedPhoneFrames() throws {
+        let session = Libre2DeliverySession()
+        let initial = try XCTUnwrap(session.phoneGeneration)
+        session.watchID = nil
+        XCTAssertEqual(session.phoneGeneration, initial)
+        session.watchID = UUID()
+        XCTAssertNil(session.phoneGeneration)
+        session.watchID = nil
+        let reclaimed = try XCTUnwrap(session.phoneGeneration)
+        XCTAssertNotEqual(initial, reclaimed)
+        session.invalidate()
+        XCTAssertNotEqual(reclaimed, session.phoneGeneration)
+    }
+
     func testConsecutiveFramesCompleteWithoutWaitingForTimeout() {
         var assembler = Libre2FrameAssembler(expectedByteCount: 6)
         let start = ContinuousClock.now

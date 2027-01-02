@@ -135,6 +135,72 @@ final class BluetoothPeripheralDisplayStatusTests: XCTestCase {
         XCTAssertTrue(RootHomeGlucoseState.isStale(now.addingTimeInterval(-661), now: now))
     }
 
+    func testOnlyEnabledContinuousPhoneCGMUsesReadingStatus() {
+        XCTAssertTrue(DeviceReadingSource.applies(to: .Libre2Type, enabled: true, owner: .iphone))
+        XCTAssertFalse(DeviceReadingSource.applies(to: .Libre2Type, enabled: false, owner: .iphone))
+        for owner in [LibreWatchOwnership.releasingToWatch, .watch, .releasingToPhone, .recovery] {
+            XCTAssertFalse(DeviceReadingSource.applies(to: .Libre2Type, enabled: true, owner: owner))
+        }
+        for other in [BluetoothPeripheralType.DexcomType, .DexcomG7Type, .Libre3HeartBeatType, .M5StackType] {
+            XCTAssertFalse(DeviceReadingSource.applies(to: other, enabled: true, owner: .iphone))
+        }
+    }
+
+    @MainActor func testConnectedRowExplainsStaleMissingAndFutureWithoutChangingOtherRadioStates() {
+        let stack = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let context = stack.mainManagedObjectContext
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let active = Sensor(startDate: now.addingTimeInterval(-3600), nsManagedObjectContext: context)
+        let other = Sensor(startDate: now.addingTimeInterval(-7200), nsManagedObjectContext: context)
+        let source = DeviceReadingSource(peripheralID: active.objectID, sensor: active)
+        let stale = DeviceReading.received(now.addingTimeInterval(-15 * 60))
+        func connected(_ reading: DeviceReading) -> DeviceReading.Notice? {
+            source.notice(for: active.objectID, connection: .connected, reading: reading, now: now)
+        }
+        XCTAssertEqual(connected(stale), .stale)
+        XCTAssertEqual(connected(.waiting), .waiting)
+        XCTAssertEqual(connected(.missing), .missing)
+        XCTAssertEqual(connected(.unavailable), .unavailable)
+        XCTAssertEqual(connected(.received(now.addingTimeInterval(1))), .future)
+        XCTAssertNil(connected(.received(now.addingTimeInterval(-660))))
+        XCTAssertNil(connected(.received(now)))
+        XCTAssertNil(source.notice(for: other.objectID, connection: .connected, reading: stale, now: now))
+        for radio in [BluetoothPeripheralDisplayStatus.connecting, .reconnecting, .notScanning, .waitingForNextReading, .discovering] {
+            XCTAssertNil(source.notice(for: active.objectID, connection: radio, reading: stale, now: now))
+        }
+    }
+
+    @MainActor func testDeviceReadingTracksOnlyVisibleReadingsOfCurrentSensorSession() {
+        let stack = CoreDataManager(inMemoryModelName: ConstantsCoreData.modelName)
+        let context = stack.mainManagedObjectContext
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let active = Sensor(startDate: now.addingTimeInterval(-3600), nsManagedObjectContext: context)
+        let other = Sensor(startDate: now.addingTimeInterval(-7200), nsManagedObjectContext: context)
+        let source = DeviceReadingSource(peripheralID: active.objectID, sensor: active)
+        func add(_ sensor: Sensor?, _ time: Date, hidden: Bool = false) {
+            let reading = BgReading(timeStamp: time, sensor: sensor, calibration: nil, rawData: 85,
+                deviceName: nil, nsManagedObjectContext: context)
+            reading.calculatedValue = 85
+            reading.ageAdjustedRawValue = 85
+            reading.isSuppressedByFiveMinuteCadence = hidden
+        }
+        add(other, now)
+        add(nil, now)
+        add(active, now.addingTimeInterval(-3700))
+        add(active, now.addingTimeInterval(-10), hidden: true)
+        XCTAssertEqual(source.latest(in: context), .waiting)
+        let previous = now.addingTimeInterval(-900)
+        add(active, previous)
+        XCTAssertEqual(source.latest(in: context), .received(previous))
+        add(active, now)
+        XCTAssertEqual(source.latest(in: context), .received(now))
+        active.endDate = now
+        let ended = DeviceReadingSource(peripheralID: active.objectID, sensor: active)
+        XCTAssertNotEqual(source, ended)
+        XCTAssertEqual(ended.latest(in: context), .missing)
+        XCTAssertEqual(DeviceReadingSource(peripheralID: active.objectID, sensor: nil).latest(in: context), .missing)
+    }
+
     func testConnectedTakesPrecedenceOverEveryOtherInput() {
         XCTAssertEqual(status(isConnected: true), .connected)
     }

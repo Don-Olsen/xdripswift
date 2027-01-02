@@ -1483,10 +1483,11 @@ final class WatchStateModel: NSObject, ObservableObject {
 
     func directLibrePresentation(stage: LibreWatchDirectStage, at date: Date) -> LibreWatchConnectionPresentation {
         let waiting = libreWatchOwnership == .iphone && phoneReturnCheck != nil && phoneReturnCheck?.confirmedAt == nil
+        let visibleDate = isShowingDirectLibreReading && !offlineTakeoverNeedsFreshFrame ? bgReadingDate() : nil
+        let current = visibleDate.map { ComplicationReadingSource.directLibre.canPresent(measuredAt: $0, at: date) } ?? false
         return LibreWatchConnectionPresentation(ownership: waiting ? .releasingToPhone : libreWatchOwnership,
             stage: offlineTakeoverNeedsFreshFrame && stage == .receiving ? .connecting : stage,
-            directReadingAt: isShowingDirectLibreReading && !offlineTakeoverNeedsFreshFrame ? bgReadingDate() : nil,
-            directReadingIsCurrent: directLibreReadingIsCurrent(at: date), at: date)
+            directReadingAt: visibleDate, directReadingIsCurrent: current, at: date)
     }
 
     func directLibreReadingIsCurrent(at date: Date = Date()) -> Bool {

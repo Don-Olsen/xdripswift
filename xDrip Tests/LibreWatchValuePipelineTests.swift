@@ -4128,6 +4128,87 @@ final class LibreWatchValuePipelineTests: XCTestCase {
                                         retiredPeripheralIsReleased: true))
     }
 
+    func testWatchReceivingTimeoutWaitsOnlyForTheOriginalPartialFrame() throws {
+        for limit in [120.0, 180.0] {
+            var timing = LibreWatchConnectionTiming()
+            timing.receivedPacketOrEnabledNotifications(at: receivedAt)
+            timing.recordReceivingProgress(at: receivedAt, timeout: limit, executionIsAvailable: true, monotonicTime: 0)
+            let expiry = try XCTUnwrap(timing.deadline)
+            let due = receivedAt.addingTimeInterval(limit)
+            let instant = pendingConnectionTestInstant(limit)
+            var assembler = Libre2WatchDirectFrameAssembler()
+            XCTAssertEqual(timing.remainingFrameGrace(until: assembler.pendingDeadline, now: instant), 0)
+            XCTAssertNil(try assembler.append(fragment: Data(repeating: 1, count: 20), at: due.addingTimeInterval(-1),
+                                              arrival: instant.advanced(by: .seconds(-1))))
+            let cutoff = try XCTUnwrap(assembler.pendingDeadline)
+            timing.notePartialFrame(until: cutoff, at: due.addingTimeInterval(-1), monotonicTime: limit - 1)
+            XCTAssertEqual(timing.deadline, expiry, "A partial frame must not replenish the receiving budget")
+            XCTAssertTrue(timing.timeoutIsCurrent(expiry, ownership: .watch, cancelling: false, at: due, monotonicTime: limit))
+            XCTAssertEqual(timing.remainingFrameGrace(until: cutoff, now: instant), 7)
+            for owner in [LibreWatchOwnership.iphone, .releasingToWatch, .releasingToPhone, .recovery] {
+                XCTAssertFalse(timing.timeoutIsCurrent(expiry, ownership: owner, cancelling: false, at: due, monotonicTime: limit))
+            }
+            XCTAssertFalse(timing.timeoutIsCurrent(expiry, ownership: .watch, cancelling: true, at: due, monotonicTime: limit))
+
+            // A second part arrives after the original timeout. A backwards wall clock
+            // adjustment must change neither the assembly cutoff nor the receiving budget.
+            XCTAssertNil(try assembler.append(fragment: Data(repeating: 2, count: 18), at: due.addingTimeInterval(-60),
+                                              arrival: instant.advanced(by: .seconds(2))))
+            timing.notePartialFrame(until: assembler.pendingDeadline, at: due.addingTimeInterval(-60), monotonicTime: limit + 2)
+            XCTAssertEqual(assembler.pendingDeadline, cutoff)
+            XCTAssertEqual(timing.remainingFrameGrace(until: assembler.pendingDeadline, now: instant.advanced(by: .seconds(2))), 5)
+            XCTAssertEqual(timing.remainingFrameGrace(until: cutoff, now: cutoff), 0)
+            let result = try assembler.append(fragment: Data(repeating: 3, count: 8), at: due.addingTimeInterval(-57),
+                                              arrival: instant.advanced(by: .seconds(5)))
+            XCTAssertEqual(result?.count, 46)
+            XCTAssertEqual(timing.remainingFrameGrace(until: assembler.pendingDeadline, now: instant.advanced(by: .seconds(5))), 0)
+            timing.recordReceivingProgress(at: due, timeout: limit, executionIsAvailable: true, monotonicTime: limit + 5)
+            XCTAssertFalse(timing.timeoutIsCurrent(expiry, ownership: .watch, cancelling: false, at: due, monotonicTime: limit + 5))
+            XCTAssertEqual(timing.remainingFrameGrace(until: cutoff, now: instant), 0)
+        }
+    }
+
+    func testWatchPartialFrameCannotExtendRecoveryAfterExpiryPauseOrHandoff() throws {
+        var timing = LibreWatchConnectionTiming()
+        timing.receivedPacketOrEnabledNotifications(at: receivedAt)
+        timing.recordReceivingProgress(at: receivedAt, timeout: 120, executionIsAvailable: true, monotonicTime: 0)
+        let due = receivedAt.addingTimeInterval(120)
+        let instant = pendingConnectionTestInstant(120)
+        let original = instant.advanced(by: .seconds(7))
+        let replacement = instant.advanced(by: .seconds(9))
+        timing.notePartialFrame(until: original, at: due.addingTimeInterval(-1), monotonicTime: 119)
+        timing.notePartialFrame(until: replacement, at: due.addingTimeInterval(1), monotonicTime: 121)
+        XCTAssertEqual(timing.remainingFrameGrace(until: replacement, now: instant), 0)
+        XCTAssertEqual(timing.remainingFrameGrace(until: nil, now: instant), 0)
+        let captured = try XCTUnwrap(timing.deadline)
+        timing.setExecutionAvailable(false, at: due, monotonicTime: 121)
+        timing.setExecutionAvailable(true, at: due.addingTimeInterval(60), monotonicTime: 121)
+        XCTAssertEqual(timing.remainingFrameGrace(until: original, now: instant.advanced(by: .seconds(60))), 0)
+        XCTAssertFalse(timing.timeoutIsCurrent(captured, ownership: .watch, cancelling: false, at: due, monotonicTime: 121))
+        timing.invalidate()
+        XCTAssertEqual(timing.remainingFrameGrace(until: original, now: instant), 0)
+    }
+
+    func testWatchFragmentEvidenceCountsActualTimeoutDespiteWallClockChange() throws {
+        let state = WatchDeliveryEvidenceFrameState(applicationState: "active", runtimeRunning: true,
+            connectionPhase: "receiving", peripheralState: "connected", connectionGeneration: UUID())
+        var tracker = LibreWatchFrameGapTracker()
+        var assembler = Libre2WatchDirectFrameAssembler()
+        XCTAssertNil(tracker.decoded(minute: 10, at: receivedAt, state: state))
+        for (elapsed, size) in [(0.0, 20), (3.1, 18), (6.2, 8), (60.0, 20), (68.1, 20), (71.2, 18), (74.3, 8)] {
+            let wallTime = receivedAt.addingTimeInterval(-elapsed)
+            let frame = try assembler.append(fragment: Data(repeating: 0, count: size), at: wallTime,
+                                             arrival: pendingConnectionTestInstant(elapsed))
+            tracker.fragmentArrived(timedOut: assembler.lastAppendTimedOut)
+            if frame == nil { tracker.partialFragment(at: wallTime) }
+            XCTAssertEqual(assembler.lastAppendTimedOut, elapsed == 68.1)
+            XCTAssertEqual(frame != nil, elapsed == 6.2 || elapsed == 74.3)
+        }
+        let gap = try XCTUnwrap(tracker.decoded(minute: 13, at: receivedAt.addingTimeInterval(180), state: state))
+        XCTAssertEqual(gap.abandonedPartialFrames, 1)
+        XCTAssertEqual(gap.partialFragments, 5)
+    }
+
     func testInvalidFrameKeepsTechnicalNoDataMonitoringAndResetsAssembly() throws {
         var timing = LibreWatchConnectionTiming()
         timing.receivedPacketOrEnabledNotifications(at: receivedAt)

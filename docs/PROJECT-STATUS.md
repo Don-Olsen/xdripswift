@@ -1,3 +1,12 @@
+## Libre efter 4425 · 2. januar 2027
+
+- Telefon og ur bruger samme pakkesamler. Kun rækkefølgen 20, 18 og 8 byte får op til otte sekunder fra første del. Almindelige pakker behandles straks. En påbegyndt pakke kan kort udskyde det eksisterende genforbindelsesforsøg uden at forny fristen. Delpakker ryddes ved afbrydelse. Modtagerskift og sensorskift beskytter også mod forsinket levering på hovedtråden.
+- Enheder skelner mellem en aktiv Bluetooth-forbindelse og friske målinger fra den aktuelle sensor. Ved almindelig fornyelse beholder telefonen den tidligere tilladte frist for manglende måling, mens systemet behandler erstatningen. Ved afvisning genberegnes fristen én gang. Pause og overdragelse af alarmansvar har fortsat forrang.
+- Fremtidige tidsstempler må ikke se aktuelle ud i Enheder, på appikonet eller i urets direkte forbindelsesstatus og må ikke udskyde varslet. Grænser, dosisberegning og validering af måledata er uændrede.
+- Isoleret Swift-simulering med kunstige byte og forsinket levering gav 0 af 40 komplette pakker i 4425 og 40 af 40 på begge modtagere efter ændringen. Begge klarede 6.561 tidskombinationer og 12.000 simulerede forløb med 8.000 forventede komplette pakker i korrekt rækkefølge. Ved manglende del kom næste pakke frem i 168 af 168 forsøg. Simuleringen brugte kunstige pakke-id'er til at skelne mellem sammenblandede og komplette testdata.
+- Åben fysisk kontrol på iPhone og ved direkte modtagelse på Apple Watch. Kontrollér målingernes alder under samtale med headset og bil parkeret, efter genforbindelse og ved overdragelse. Kontrollér varsler ved naturlige udfald. Simuleringerne siger intet sikkert om årsagen til radioforsinkelsen, faktisk modtagelse i baggrunden eller mærkbar alarm.
+- Før versionsskiftet bestod 2.771 XCTest, 296 Python-test og 144 Node-test. Den sidste afgrænsning af en allerede godkendt pakkes levetid ved radioudfald har fået en ekstra test til den fulde kørsel på udgivelsens kildekode. SwiftUI gav sporadiske advarsler om rammestørrelse under test af måltidsark og ampulvisning. Begge test bestod. Kontrollér disse visninger på en fysisk enhed.
+
 <!-- testflight-7.1.1-4425:start -->
 ### TestFlight 7.1.1 (4425)
 

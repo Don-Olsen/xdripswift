@@ -20,6 +20,13 @@ struct Libre2StreamStartup {
     private(set) var pending: Attempt?
     private var retriedSensor: Data?
 
+    /// One extension at the ordinary retry point. Subsequent fragments cannot move this cutoff.
+    static func retryDelay(deadline: ContinuousClock.Instant?, now: ContinuousClock.Instant) -> TimeInterval? {
+        guard let deadline, deadline > now else { return nil }
+        let remaining = now.duration(to: deadline).components
+        return Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18
+    }
+
     static func supports(_ patch: Data) -> Bool {
         guard patch.count >= 6 else { return false }
         let type = LibreSensorType.type(patchInfo: patch.hexEncodedString().uppercased())
@@ -53,6 +60,28 @@ struct Libre2StreamStartup {
     }
 }
 
+/// Serial BLE callbacks can enqueue work on main just before a handoff, NFC
+/// change or teardown. A radio reconnect alone does not change delivery ownership.
+final class Libre2DeliverySession {
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+    private var owner: UUID?
+    var watchID: UUID? {
+        get { lock.withLock { owner } }
+        set {
+            lock.withLock {
+                if owner != newValue { generation &+= 1 }
+                owner = newValue
+            }
+        }
+    }
+    var phoneGeneration: UInt64? { lock.withLock { owner == nil ? generation : nil } }
+    func invalidate() { lock.withLock { generation &+= 1 } }
+    func accepts(_ captured: UInt64, sensorUID: Data, currentUID: Data?) -> Bool {
+        currentUID == sensorUID && phoneGeneration == captured
+    }
+}
+
 @objcMembers
 class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     // MARK: - properties
@@ -80,6 +109,9 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     
     /// Reassembles complete Libre frames and clears each completed frame immediately.
     private var frameAssembler = Libre2FrameAssembler()
+    private let deliverySession = Libre2DeliverySession()
+    private var assemblingFor: UInt64?
+    private var assemblingUID: Data?
 
     // Confined to bt.central, including the completion of a delayed check.
     private var startup = Libre2StreamStartup()
@@ -109,7 +141,10 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     private var expectedBluetoothNameFromNFC: String?
 
     /// Non-nil only while this exact sensor is deliberately owned by Apple Watch.
-    private var watchOwnershipSessionID: UUID?
+    private var watchOwnershipSessionID: UUID? {
+        get { deliverySession.watchID }
+        set { deliverySession.watchID = newValue }
+    }
 
     /// Read-only presentation of the collector assigned to this transmitter.
     var displayedCollectorOwnership: LibreWatchOwnership {
@@ -163,7 +198,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
             activePatchInfo: UserDefaults.standard.librePatchInfo
         )
         preparedWatchSessionID = startupDecision.session?.id
-        watchOwnershipSessionID = startupDecision.phoneConnectionIsBlocked
+        deliverySession.watchID = startupDecision.phoneConnectionIsBlocked
             ? startupDecision.session?.id
             : nil
         if persistedOwnership != startupDecision.ownership {
@@ -308,6 +343,10 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         startupCheck?.cancel()
         startupCheck = nil
         startup.invalidate()
+        // Drop partial bytes on any disconnect. A completed and validated frame
+        // queued on main still belongs to the same receiver and sensor.
+        assemblingFor = nil
+        assemblingUID = nil
         frameAssembler.reset()
     }
 
@@ -316,11 +355,13 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         // acceptance log, so don't synchronously write each encrypted fragment too.
         handleValueUpdate(peripheral, characteristic: characteristic, error: error, logPayload: false)
 
-        guard watchOwnershipSessionID == nil, error == nil, isSelectedPeripheral(peripheral),
+        guard watchOwnershipSessionID == nil, isSelectedPeripheral(peripheral),
               characteristic.uuid == CBUUID(string: CBUUID_ReceiveCharacteristic_Libre2) else { return }
         
+        guard error == nil else { frameAssembler.reset(); return }
         // there should be already stored a value for libreSensorUID in the userdefaults at this moment, otherwise processing is not possible
         guard let libreSensorUID = UserDefaults.standard.libreSensorUID else {
+            frameAssembler.reset()
             trace("in peripheral didUpdateValueFor but libreSensorUID is not known, no further processing", log: log, category: ConstantsLog.categoryCGMLibre2, type: .info)
             
             return
@@ -330,6 +371,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
             processValue(value: value, sensorUID: libreSensorUID)
             
         } else {
+            frameAssembler.reset()
             trace("in peripheral didUpdateValueFor, value is nil, no further processing", log: log, category: ConstantsLog.categoryCGMLibre2, type: .error)
         }
     }
@@ -393,24 +435,39 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
             // When iOS resumes us, give queued callbacks and a partial frame one assembly
             // window to finish. Recheck the attempt even if cancellation raced the wake.
             self?.runOnCentralQueue(after: 3) { [weak self, weak peripheral] in
-                guard let self, let peripheral, self.startup.pending == attempt else { return }
-                let defaults = UserDefaults.standard
-                let active = self.watchOwnershipSessionID == nil && self.isActiveStreamingConnection(peripheral)
-                guard self.startup.takeRetry(attempt, sensorUID: defaults.libreSensorUID,
-                                             patch: defaults.librePatchInfo, counter: defaults.libreActiveSensorUnlockCount,
-                                             owner: LibreWatchSessionStore.loadOwnership(), phoneActive: active,
-                                             suppressed: defaults.suppressUnLockPayLoad) else { return }
-
-                // Keep the selected peripheral. The normal disconnect callback handles the
-                // reconnect and honours any intervening Watch handoff or manual removal.
-                self.disconnect()
-                trace("Libre 2 Plus first frame missing, requested one reconnect", log: self.log,
-                      category: ConstantsLog.categoryCGMLibre2, type: .info)
+                guard let self, let peripheral else { return }
+                self.retrySilentStream(attempt, peripheral: peripheral, canWaitForFrame: true)
             }
         }
     }
 
+    private func retrySilentStream(_ attempt: Libre2StreamStartup.Attempt, peripheral: CBPeripheral,
+                                   canWaitForFrame: Bool) {
+        assertOnCentral()
+        guard startup.pending == attempt else { return }
+        let defaults = UserDefaults.standard
+        let active = watchOwnershipSessionID == nil && isActiveStreamingConnection(peripheral)
+        if canWaitForFrame, active, assemblingFor == deliverySession.phoneGeneration,
+           assemblingUID == attempt.sensorUID,
+           let delay = Libre2StreamStartup.retryDelay(deadline: frameAssembler.pendingDeadline, now: .now) {
+            runOnCentralQueue(after: delay) { [weak self, weak peripheral] in
+                guard let self, let peripheral else { return }
+                self.retrySilentStream(attempt, peripheral: peripheral, canWaitForFrame: false)
+            }
+            return
+        }
+        guard startup.takeRetry(attempt, sensorUID: defaults.libreSensorUID,
+                                patch: defaults.librePatchInfo, counter: defaults.libreActiveSensorUnlockCount,
+                                owner: LibreWatchSessionStore.loadOwnership(), phoneActive: active,
+                                suppressed: defaults.suppressUnLockPayLoad) else { return }
+        // Normal disconnect handling honours a subsequent handoff or manual removal.
+        disconnect()
+        trace("Libre 2 Plus first frame missing, requested one reconnect", log: log,
+              category: ConstantsLog.categoryCGMLibre2, type: .info)
+    }
+
     override func prepareForRelease() {
+        deliverySession.invalidate()
         runOnCentralQueue { self.resetStream() }
         super.prepareForRelease()
         // Libre2-specific transient state cleanup
@@ -736,12 +793,19 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     
     /// process value received from transmitter
     public func processValue(value: Data, sensorUID: Data) {
+        guard let generation = deliverySession.phoneGeneration else { return }
         runOnCentralQueue { [weak self] in
-            self?.appendFragment(value, sensorUID: sensorUID)
+            guard let self, self.deliverySession.phoneGeneration == generation else { return }
+            if self.assemblingFor != generation || self.assemblingUID != sensorUID {
+                self.frameAssembler.reset()
+                self.assemblingFor = generation
+                self.assemblingUID = sensorUID
+            }
+            self.appendFragment(value, sensorUID: sensorUID, generation: generation)
         }
     }
 
-    private func appendFragment(_ value: Data, sensorUID: Data) {
+    private func appendFragment(_ value: Data, sensorUID: Data, generation: UInt64) {
         let arrival = frameAssemblyClock.now
         let frameArrivalDate = Date()
         let appendResult = frameAssembler.append(value, arrival: arrival)
@@ -768,6 +832,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
         case let .complete(encryptedFrame, assemblyDuration):
             processCompleteFrame(
                 encryptedFrame,
+                generation: generation,
                 sensorUID: sensorUID,
                 frameArrivalDate: frameArrivalDate,
                 assemblyDuration: assemblyDuration
@@ -781,6 +846,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
     /// wall-clock time to decide whether an otherwise valid frame should be accepted.
     private func processCompleteFrame(
         _ encryptedFrame: Data,
+        generation: UInt64,
         sensorUID: Data,
         frameArrivalDate: Date,
         assemblyDuration: TimeInterval
@@ -803,7 +869,8 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
             // arrival date above prevents a scheduling delay here from giving the frame a later
             // timestamp, without guessing its age from the sensor-minute counter.
             DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
+                guard let self, self.deliverySession.accepts(generation, sensorUID: sensorUID,
+                    currentUID: UserDefaults.standard.libreSensorUID) else { return }
 
                 self.processFrameOnMain(
                     decryptedFrame,
@@ -818,6 +885,7 @@ class CGMLibre2Transmitter: BluetoothTransmitter, CGMTransmitter {
                       category: ConstantsLog.categoryCGMLibre2, type: .info, firstFrameDelay.description)
             }
         } catch {
+            frameAssembler.recoverRejectedFramePrefix()
             trace("in peripheral didUpdateValueFor, error while parsing/decrypting data = %{public}@", log: log, category: ConstantsLog.categoryCGMLibre2, type: .error, error.localizedDescription)
         }
     }
@@ -946,6 +1014,8 @@ extension CGMLibre2Transmitter: LibreNFCDelegate {
     
     func received(sensorUID: Data, patchInfo: Data) {
         if let previousUID = UserDefaults.standard.libreSensorUID, previousUID != sensorUID {
+            deliverySession.invalidate()
+            runOnCentralQueue { [weak self] in self?.resetStream() }
             let wasOwnedByWatch = watchOwnershipSessionID != nil ||
                 LibreWatchSessionStore.loadOwnership() == .watch
             watchOwnershipSessionID = nil

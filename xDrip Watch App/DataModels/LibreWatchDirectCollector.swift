@@ -188,6 +188,8 @@ final class LibreWatchDirectCollector: NSObject, ObservableObject {
 
         preparedSession = resolvedSession
         if previousSessionID != resolvedSession?.id || previousSensorUID != resolvedSession?.sensorUID {
+            frameAssembler.reset()
+            frameLiveness = LibreWatchFrameLiveness()
             frameGapTracker.reset()
             discoveryHandoff.invalidate()
             knownPeripheralRecovery.invalidate()
@@ -239,6 +241,8 @@ final class LibreWatchDirectCollector: NSObject, ObservableObject {
 
     func ownershipDidChange(_ ownership: LibreWatchOwnership) {
         if ownership != .watch {
+            frameAssembler.reset()
+            frameLiveness = LibreWatchFrameLiveness()
             frameGapTracker.reset()
             discoveryHandoff.invalidate()
             knownPeripheralRecovery.invalidate()
@@ -1392,7 +1396,8 @@ final class LibreWatchDirectCollector: NSObject, ObservableObject {
         case .noAdditionalWork:
             return
         case .restartConfirmedSensorScan:
-            remaining = 0
+            remaining = peripheral.state == .connected
+                ? connectionTiming.remainingFrameGrace(until: frameAssembler.pendingDeadline) : 0
         case let .wait(delay):
             remaining = min(delay, remainingPendingAge ?? delay)
         }
@@ -1461,6 +1466,13 @@ final class LibreWatchDirectCollector: NSObject, ObservableObject {
                     self.reconcileRecoveryState(at: Date(), source: .executionBudgetExpired)
                 case .beginControlledRecovery:
                     let isReceivingTimeout = deadline.phase == .receiving
+                    if isReceivingTimeout,
+                       self.connectionTiming.remainingFrameGrace(until: self.frameAssembler.pendingDeadline) > 0 {
+                        // Reuse the one-shot. Its normal identity, ownership and deadline
+                        // checks still apply and a valid frame invalidates this attempt.
+                        self.scheduleReconnectFallback(for: currentPeripheral)
+                        return
+                    }
                     self.beginControlledSensorRecovery(
                         for: currentPeripheral,
                         error: isReceivingTimeout
@@ -3253,6 +3265,7 @@ extension LibreWatchDirectCollector: CBPeripheralDelegate {
         frameGapTracker.notification()
         if let error {
             frameGapTracker.notificationError()
+            resetFrameAssembler()
             let errorAction = notificationErrorAction(for: error)
             reportCoreBluetoothCallback(
                 "didUpdateValue",
@@ -3276,19 +3289,19 @@ extension LibreWatchDirectCollector: CBPeripheralDelegate {
         }
         guard let fragment = characteristic.value, !fragment.isEmpty else {
             frameGapTracker.emptyCallback()
+            resetFrameAssembler()
             return
         }
 
+        let arrival = ContinuousClock.now
         let fragmentAt = Date()
-        frameGapTracker.fragmentArrived(
-            at: fragmentAt,
-            bufferedPartial: frameAssembler.assembledByteCount > 0,
-            maximumFragmentGap: Libre2WatchDirectConstants.maximumFragmentGap
-        )
         var assembledFrame = false
-
         do {
-            guard let frame = try frameAssembler.append(fragment: fragment, at: fragmentAt) else {
+            let frame = try frameAssembler.append(fragment: fragment, at: fragmentAt, arrival: arrival)
+            frameGapTracker.fragmentArrived(timedOut: frameAssembler.lastAppendTimedOut)
+            guard let frame else {
+                connectionTiming.notePartialFrame(until: frameAssembler.pendingDeadline,
+                                                  at: fragmentAt, monotonicTime: monotonicNow)
                 frameGapTracker.partialFragment(at: fragmentAt)
                 return
             }
@@ -3355,11 +3368,17 @@ extension LibreWatchDirectCollector: CBPeripheralDelegate {
             if assembledFrame {
                 frameGapTracker.decodeFailure()
             } else {
+                frameGapTracker.fragmentArrived(timedOut: frameAssembler.lastAppendTimedOut)
                 frameGapTracker.assemblyFailure()
             }
             WatchDeliveryEvidenceStore.shared.record(stage: .rejected, sessionID: preparedSession?.id,
                 outcome: "frameDecodeFailed:\(WatchDeliveryEvidenceStore.errorClass(error))")
-            resetFrameAssembler()
+            if !assembledFrame || !frameAssembler.recoverRejectedFramePrefix() {
+                resetFrameAssembler()
+            } else {
+                connectionTiming.notePartialFrame(until: frameAssembler.pendingDeadline,
+                                                  at: fragmentAt, monotonicTime: monotonicNow)
+            }
             state.fail(.invalidFrame, error: error.localizedDescription)
             if frameLiveness.invalidFrame() {
                 beginControlledSensorRecovery(

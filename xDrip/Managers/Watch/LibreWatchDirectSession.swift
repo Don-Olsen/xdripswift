@@ -2771,6 +2771,10 @@ struct LibreWatchConnectionTiming {
         private(set) var expiresAt: Date?
         private(set) var monotonicExpiresAt: TimeInterval?
 
+        // A qualifying partial frame can finish across the receiving deadline. The
+        // absolute cutoff survives pauses but is discarded along with this budget.
+        fileprivate var partialFrameDeadline: ContinuousClock.Instant?
+
         init(
             phase: Phase,
             duration: TimeInterval,
@@ -3075,6 +3079,25 @@ struct LibreWatchConnectionTiming {
             }
         }
         return true
+    }
+
+    /// Remember only a frame that was already in progress before this receiving
+    /// budget expired. Neither a fragment nor a resume may replenish the budget.
+    mutating func notePartialFrame(until cutoff: ContinuousClock.Instant?, at date: Date,
+                                   monotonicTime: TimeInterval) {
+        guard phase == .receiving, let budget = executionBudget,
+              budget.remainingExecutionTime(at: date, monotonicTime: monotonicTime) > 0 else { return }
+        executionBudget?.partialFrameDeadline = cutoff
+    }
+
+    /// The assembler owns the deadline. Replacement bytes, new budgets and clock
+    /// changes cannot move the cutoff once the original deadline has elapsed.
+    func remainingFrameGrace(until cutoff: ContinuousClock.Instant?,
+                             now: ContinuousClock.Instant = .now) -> TimeInterval {
+        guard phase == .receiving, let cutoff, executionBudget?.partialFrameDeadline == cutoff,
+              now < cutoff else { return 0 }
+        let delta = now.duration(to: cutoff).components
+        return Double(delta.seconds) + Double(delta.attoseconds) / 1e18
     }
 
     func timeoutIsCurrent(_ captured: Deadline, ownership: LibreWatchOwnership,

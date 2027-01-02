@@ -254,23 +254,28 @@ struct BluetoothPeripheralsView: View {
     @ObservedObject var router: BluetoothPeripheralsRouter
 
     let coreDataManager: CoreDataManager
-    @State private var lastReading: Date?
+    @State private var loadedSource: DeviceReadingSource?
+    @State private var lastReading: DeviceReading = .waiting
 
     private var addDeviceTitle: String {
         BluetoothPeripheralsViewModel.text("add", fallback: "Add device")
     }
 
     private func refreshLastReading() {
-        lastReading = BgReadingsAccessor(coreDataManager: coreDataManager)
-            .getLatestBgReadings(limit: 1, howOld: nil, forSensor: nil, ignoreRawData: true,
-                                 ignoreCalculatedValue: false).first?.timeStamp
+        loadedSource = viewModel.readingSource
+        if let source = loadedSource {
+            lastReading = source.latest(in: coreDataManager.mainManagedObjectContext)
+        } else {
+            let latest = BgReadingsAccessor(coreDataManager: coreDataManager)
+                .getLatestBgReadings(limit: 1, howOld: nil, forSensor: nil, ignoreRawData: true,
+                                     ignoreCalculatedValue: false).first?.timeStamp
+            lastReading = latest.map(DeviceReading.received) ?? .missing
+        }
     }
 
-    // The existing status refresh updates this view. A connected radio does
-    // not necessarily mean that a recent reading has arrived on this iPhone.
-    private var readingSummary: some View {
-        let now = Date()
-        let outdated = lastReading.map { RootHomeGlucoseState.isStale($0, now: now) || $0 > now } ?? true
+    private func readingSummary(_ reading: DeviceReading, scoped: Bool, now: Date) -> some View {
+        let notice = reading.notice(at: now)
+        let outdated = notice != nil
         return HStack(spacing: 12) {
             Image(systemName: outdated ? "clock.badge.exclamationmark" : "waveform.path.ecg")
                 .font(.title2)
@@ -281,7 +286,11 @@ struct BluetoothPeripheralsView: View {
                 Text(BluetoothPeripheralsViewModel.text("last", fallback: "Latest reading on iPhone"))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                if let lastReading {
+                if case .received(let lastReading) = reading {
+                    if notice == .future {
+                        Text(DeviceReading.Notice.future.message)
+                            .font(.headline)
+                    }
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             readingTime(lastReading, now: now)
@@ -291,7 +300,8 @@ struct BluetoothPeripheralsView: View {
                         }
                     }
                 } else {
-                    Text(BluetoothPeripheralsViewModel.text("missing", fallback: "No reading available"))
+                    Text(scoped ? (notice?.message ?? "") :
+                        BluetoothPeripheralsViewModel.text("missing", fallback: "No reading available"))
                         .font(.headline)
                 }
             }
@@ -312,9 +322,13 @@ struct BluetoothPeripheralsView: View {
     }
 
     var body: some View {
+        let source = viewModel.readingSource
+        let now = Date()
+        // Never show a cached value under another receiver during a handoff.
+        let reading = loadedSource == source ? lastReading : .waiting
         List {
             Section {
-                readingSummary
+                readingSummary(reading, scoped: source != nil, now: now)
                 LabeledContent(BluetoothPeripheralsViewModel.text("receiver", fallback: "Sensor receiver")) {
                     Text(viewModel.receiverTitle)
                         .font(.subheadline.weight(.medium))
@@ -350,14 +364,16 @@ struct BluetoothPeripheralsView: View {
                 ForEach(viewModel.sections) { section in
                     Section {
                         ForEach(section.rows) { row in
+                            let notice = source?.notice(for: row.bluetoothPeripheral.blePeripheral.objectID,
+                                connection: row.connectionStatus, reading: reading, now: now)
                             Button {
                                 open(row: row)
                             } label: {
-                                BluetoothPeripheralListRowView(row: row)
+                                BluetoothPeripheralListRowView(row: row, notice: notice)
                             }
                             .buttonStyle(.plain)
                             .contentShape(Rectangle())
-                            .listRowBackground(row.connectionStatus.rowBackgroundColor)
+                            .listRowBackground(notice == nil ? row.connectionStatus.rowBackgroundColor : Color.orange.opacity(0.13))
                         }
                     } header: {
                         if section.showsHeader {
@@ -394,6 +410,7 @@ struct BluetoothPeripheralsView: View {
             refreshLastReading()
             startStatusUpdates()
         }
+        .onChange(of: source) { _ in refreshLastReading() }
         .onReceive(NotificationCenter.default.publisher(for: .NSManagedObjectContextDidSave,
                                                         object: coreDataManager.mainManagedObjectContext)) { note in
             let changed = [NSInsertedObjectsKey, NSUpdatedObjectsKey, NSDeletedObjectsKey].contains { key in
@@ -812,13 +829,17 @@ extension SensorStartCodeView.Configuration {
 /// Configured peripheral title, connection state and disclosure presentation.
 private struct BluetoothPeripheralListRowView: View {
     let row: BluetoothPeripheralListRow
+    let notice: DeviceReading.Notice?
+
+    private var statusColor: Color { notice == nil ? row.connectionStatus.tintColor : .orange }
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: row.connectionStatus.antennaSystemImage)
                 .font(.system(size: 20, weight: .regular))
-                .foregroundStyle(row.connectionStatus.tintColor)
+                .foregroundStyle(statusColor)
                 .frame(width: 24)
+                .accessibilityHidden(true)
 
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -838,9 +859,11 @@ private struct BluetoothPeripheralListRowView: View {
             Image(systemName: "chevron.right")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(ConstantsAppColors.tertiaryText)
+                .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 
     private var deviceTitle: some View {
@@ -862,12 +885,14 @@ private struct BluetoothPeripheralListRowView: View {
     }
 
     private var status: some View {
-        Text(row.connectionStatus.statusText)
+        let connected = BluetoothPeripheralsViewModel.text("radioConnected", fallback: "Bluetooth connected")
+        return Text(notice.map { "\(connected) · \($0.message)" } ?? row.connectionStatus.statusText)
             .font(.subheadline.weight(.medium))
+            .fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(ConstantsAppColors.rowTitleText)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
-            .background(row.connectionStatus.tintColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            .background(statusColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func dexcomModeAccessibilityLabel(_ mode: DexcomConnectionMode) -> String {

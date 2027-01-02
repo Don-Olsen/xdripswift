@@ -15,3 +15,9 @@
 "devices.summary.lifetime" = "Sensorens levetid";
 "devices.summary.scanSensor" = "Scan sensor";
 "devices.summary.add" = "Tilføj enhed";
+"devices.summary.radioConnected" = "Bluetooth forbundet";
+"devices.summary.noActiveSensor" = "Ingen aktiv sensor";
+"devices.summary.awaiting" = "Venter på måling";
+"devices.summary.stale" = "Ingen nye målinger";
+"devices.summary.future" = "Kontrollér målingens tidspunkt";
+"devices.summary.unavailable" = "Kunne ikke hente målinger";

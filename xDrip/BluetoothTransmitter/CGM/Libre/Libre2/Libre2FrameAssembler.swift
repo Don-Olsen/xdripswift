@@ -12,7 +12,7 @@ import Foundation
 ///
 /// A completed buffer is cleared immediately. This allows a following frame to start without
 /// waiting for the normal three-second inter-frame gap.
-struct Libre2FrameAssembler {
+struct Libre2FrameAssembler: Equatable {
     enum Result: Equatable {
         case incomplete
         case complete(frame: Data, assemblyDuration: TimeInterval)
@@ -34,60 +34,116 @@ struct Libre2FrameAssembler {
 
     private let expectedByteCount: Int
     private let assemblyTimeout: Duration
-
-    private var buffer = Data()
+    private let timeoutBetweenFragments: Bool
+    private(set) var buffer = Data()
     private var firstFragmentArrival: ContinuousClock.Instant?
+    private var lastArrival: ContinuousClock.Instant?
+    private var extended = false
 
-    init(expectedByteCount: Int = 46, assemblyTimeout: Duration = .seconds(3)) {
+    // A plausible start may overlap the end of a damaged, fast frame. Keep at most
+    // two fragments, and only reuse that prefix after an explicit validation failure.
+    private struct Prefix: Equatable {
+        static let maximumDuration: Duration = .seconds(8)
+        let start: ContinuousClock.Instant
+        var bytes: Data
+        var deadline: ContinuousClock.Instant { start.advanced(by: Self.maximumDuration) }
+    }
+    private var prefix: Prefix?
+    private var rejectedFallback: Prefix?
+    var pendingDeadline: ContinuousClock.Instant? { prefix?.deadline }
+
+    init(expectedByteCount: Int = 46, assemblyTimeout: Duration = .seconds(3),
+         timeoutBetweenFragments: Bool = false) {
         self.expectedByteCount = expectedByteCount
         self.assemblyTimeout = assemblyTimeout
+        self.timeoutBetweenFragments = timeoutBetweenFragments
     }
 
     mutating func append(_ fragment: Data, arrival: ContinuousClock.Instant) -> AppendResult {
-        var timedOutPartialFrame: TimedOutPartialFrame?
+        rejectedFallback = nil
+        if let lastArrival, arrival < lastArrival { reset() }
+        guard !fragment.isEmpty else {
+            reset()
+            return AppendResult(frameResult: .incomplete, timedOutPartialFrame: nil)
+        }
 
-        if let firstFragmentArrival,
-           firstFragmentArrival.duration(to: arrival) > assemblyTimeout
-        {
-            timedOutPartialFrame = TimedOutPartialFrame(
-                discardedByteCount: buffer.count,
-                assemblyDuration: firstFragmentArrival.duration(to: arrival).timeInterval
-            )
+        // Fast formats retain their original timing. Only three whole notifications
+        // of 20, 18 and 8 bytes can use the extended window from the FIRST byte.
+        let followsPrefix = prefix.map {
+            arrival <= $0.deadline &&
+                (($0.bytes.count == 20 && fragment.count == 18) ||
+                 ($0.bytes.count == 38 && fragment.count == 8))
+        } ?? false
+        var timedOut: TimedOutPartialFrame?
+        if let first = firstFragmentArrival {
+            let since = timeoutBetweenFragments ? (lastArrival ?? first) : first
+            let elapsed = first.duration(to: arrival)
+            let expired = extended || since.duration(to: arrival) > assemblyTimeout || elapsed > Prefix.maximumDuration
+            let wouldOverflow = buffer.count + fragment.count > expectedByteCount
+            if followsPrefix, let prefix, expired || wouldOverflow {
+                extended = expired
+                buffer = prefix.bytes
+                firstFragmentArrival = prefix.start
+            } else if expired {
+                timedOut = TimedOutPartialFrame(discardedByteCount: buffer.count, assemblyDuration: elapsed.timeInterval)
+                reset()
+            }
+        }
+
+        // A complete single notification is independent. A new 20-byte start
+        // that would overflow an incomplete packet can still begin the next one.
+        if expectedByteCount == 46 && (fragment.count == 46 ||
+            (fragment.count == 20 && buffer.count + fragment.count > expectedByteCount)) {
             reset()
         }
-
-        if firstFragmentArrival == nil {
-            firstFragmentArrival = arrival
+        if expectedByteCount == 46 && fragment.count == 20 {
+            prefix = Prefix(start: arrival, bytes: fragment)
+        } else if followsPrefix && fragment.count == 18 {
+            prefix?.bytes.append(fragment)
+        } else {
+            prefix = nil
         }
 
+        if firstFragmentArrival == nil { firstFragmentArrival = arrival }
+        lastArrival = arrival
         buffer.append(fragment)
-
         guard buffer.count >= expectedByteCount else {
-            return AppendResult(frameResult: .incomplete, timedOutPartialFrame: timedOutPartialFrame)
+            return AppendResult(frameResult: .incomplete, timedOutPartialFrame: timedOut)
         }
-
         guard buffer.count == expectedByteCount else {
-            let receivedByteCount = buffer.count
+            let count = buffer.count
             reset()
-            return AppendResult(
-                frameResult: .oversized(receivedByteCount: receivedByteCount),
-                timedOutPartialFrame: timedOutPartialFrame
-            )
+            return AppendResult(frameResult: .oversized(receivedByteCount: count), timedOutPartialFrame: timedOut)
         }
 
-        let completedFrame = buffer
-        let assemblyDuration = firstFragmentArrival?.duration(to: arrival).timeInterval ?? 0
+        let frame = buffer
+        let elapsed = firstFragmentArrival?.duration(to: arrival).timeInterval ?? 0
+        let tail = prefix
         reset()
+        rejectedFallback = tail
+        return AppendResult(frameResult: .complete(frame: frame, assemblyDuration: elapsed),
+                            timedOutPartialFrame: timedOut)
+    }
 
-        return AppendResult(
-            frameResult: .complete(frame: completedFrame, assemblyDuration: assemblyDuration),
-            timedOutPartialFrame: timedOutPartialFrame
-        )
+    /// Synchronous, only following rejection of the just-returned candidate.
+    @discardableResult
+    mutating func recoverRejectedFramePrefix() -> Bool {
+        guard let tail = rejectedFallback else { return false }
+        rejectedFallback = nil
+        prefix = tail
+        buffer = tail.bytes
+        firstFragmentArrival = tail.start
+        lastArrival = tail.start
+        return true
     }
 
     mutating func reset() {
         buffer.removeAll(keepingCapacity: true)
         firstFragmentArrival = nil
+        lastArrival = nil
+        extended = false
+        prefix = nil
+        rejectedFallback = nil
     }
 }
 
